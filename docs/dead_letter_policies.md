@@ -47,7 +47,7 @@ Publishing needs a producer, and the consumer owns it:
 
 - It is created with the consumer, whether or not a message ever fails
 - It does not need the dead letter topic to be reachable at startup; discovery retries in the background
-- A partitioned consumer has **one** producer for the whole subscription, not one per partition
+- Each named consumer has **one** producer shared by all its partitions
 - It is not registered, so it cannot be reached with `Pulsar.Producer.send/3` or stopped by name
 
 ## Configuration Options
@@ -164,7 +164,7 @@ A dead letter topic that cannot be published to — it does not exist and auto-c
 unreachable, the payload exceeds its maximum message size — takes the consumer worker down:
 
 - The refused message is not acknowledged, so the subscription still owes it
-- The worker crashes, and its group restarts it and retries the whole delivery
+- The worker crashes, and its partition's supervisor restarts it and retries the whole delivery
 - A dead letter topic that stays unavailable exhausts the restart budget, and the failure reaches whatever
   supervises the client
 
