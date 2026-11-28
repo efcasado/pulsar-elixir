@@ -51,8 +51,8 @@ defmodule Pulsar.ClientTest do
       assert first_id != second_id
 
       for id <- [first_id, second_id] do
-        assert byte_size(id) == 22
-        assert {:ok, <<_::128>>} = Base.url_decode64(id, padding: false)
+        assert byte_size(id) == 8
+        assert {:ok, <<_::48>>} = Base.url_decode64(id, padding: false)
       end
     end
 

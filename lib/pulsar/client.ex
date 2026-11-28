@@ -188,7 +188,7 @@ defmodule Pulsar.Client do
       broker_opts: build_broker_opts(opts),
       connection_slot_counter: :atomics.new(1, []),
       connections_per_broker: Keyword.fetch!(opts, :connections_per_broker),
-      instance_id: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
+      instance_id: Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false),
       restart_intensity: [
         worker: Keyword.fetch!(opts, :worker_restart_intensity),
         resource: Keyword.fetch!(opts, :resource_restart_intensity)
