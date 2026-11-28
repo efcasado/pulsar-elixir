@@ -34,7 +34,7 @@ defmodule Pulsar.TopologyTest do
       ]
 
       {:ok, root} =
-        Root.start_link(StubWorker, nil, :consumers, opts, resolver: fn _topic, _opts -> Process.sleep(:infinity) end)
+        Root.start_link(StubWorker, [], :consumers, opts, resolver: fn _topic, _opts -> Process.sleep(:infinity) end)
 
       {:reply, root, state}
     end
@@ -189,11 +189,13 @@ defmodule Pulsar.TopologyTest do
         do: Keyword.put_new(topology_opts, :consumer_count, 1),
         else: topology_opts
 
+    registration = [name: {:via, Registry, {registry, Keyword.fetch!(topology_opts, :name)}}]
+    controller_opts = Keyword.put(controller_opts, :resolver, resolver)
+
     root =
       start_supervised!(%{
         id: {:root, System.unique_integer([:positive])},
-        start:
-          {Root, :start_link, [worker, registry, kind, topology_opts, Keyword.put(controller_opts, :resolver, resolver)]},
+        start: {Root, :start_link, [worker, registration, kind, topology_opts, controller_opts]},
         type: :supervisor
       })
 
@@ -837,11 +839,12 @@ defmodule Pulsar.TopologyTest do
     start_supervised!({Registry, keys: :unique, name: registry})
 
     opts = [topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false, consumer_count: 1]
+    registration = [name: {:via, Registry, {registry, @name}}]
     controller_opts = [resolver: fn _topic, _opts -> {:ok, 0} end]
 
     %{
       id: {:root, System.unique_integer([:positive])},
-      start: {Root, :start_link, [worker, registry, :consumers, opts, controller_opts]},
+      start: {Root, :start_link, [worker, registration, :consumers, opts, controller_opts]},
       restart: :permanent,
       type: :supervisor
     }

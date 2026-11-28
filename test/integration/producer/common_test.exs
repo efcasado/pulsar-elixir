@@ -43,6 +43,43 @@ defmodule Pulsar.Integration.Producer.CommonTest do
     assert :ok = Pulsar.Producer.stop(producer, client: @client)
   end
 
+  @tag telemetry_listen: [@opened]
+  test "the same default name works from separate clients and survives producer recreation", %{broker: broker} do
+    other = Module.concat(@client, Other)
+    start_supervised!({Pulsar.Client, name: other, host: broker.service_url})
+    topic = @topic <> "-default-name"
+    name = "#{topic}-producer"
+
+    [{first, first_name}, {_second, second_name}] =
+      for client <- [@client, other] do
+        {:ok, producer} = Pulsar.Producer.start(topic, client: client)
+        on_exit(fn -> Pulsar.Producer.stop(producer) end)
+
+        assert :ok = Pulsar.Producer.await_ready(name, client: client)
+
+        assert_receive {:telemetry_event,
+                        %{event: @opened, metadata: %{topic: ^topic, success: true, producer_name: broker_name}}}
+
+        {producer, broker_name}
+      end
+
+    assert first_name != second_name
+
+    for client <- [@client, other] do
+      assert {:ok, _message_id} = Pulsar.Producer.send(name, "hello", client: client)
+    end
+
+    assert :ok = Pulsar.Producer.stop(first)
+    {:ok, replacement} = Pulsar.Producer.start(topic, client: @client)
+    on_exit(fn -> Pulsar.Producer.stop(replacement) end)
+    assert :ok = Pulsar.Producer.await_ready(name, client: @client)
+
+    assert_receive {:telemetry_event,
+                    %{event: @opened, metadata: %{topic: ^topic, success: true, producer_name: ^first_name}}}
+
+    assert {:ok, _message_id} = Pulsar.Producer.send(name, "hello again", client: @client)
+  end
+
   @tag telemetry_listen: [@opened, @closed, @published]
   test "reports opening, publishing and closing as it goes" do
     producer_group_name = "my-producer"
@@ -56,6 +93,7 @@ defmodule Pulsar.Integration.Producer.CommonTest do
     :ok = Pulsar.Producer.await_ready(group_pid)
     [producer] = Topology.workers(group_pid)
     worker_name = :sys.get_state(producer).producer_name
+    assert worker_name == "#{producer_group_name}-1"
 
     assert_receive {:telemetry_event, %{event: @opened, metadata: %{success: true, producer_name: ^worker_name}}}
 

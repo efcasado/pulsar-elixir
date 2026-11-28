@@ -38,11 +38,16 @@ defmodule Pulsar.Consumer.DeadLetter do
         []
 
       topic ->
+        consumer_name = Keyword.fetch!(opts, :name)
+        # The registry treats an atom and a string with the same text as separate consumer names.
+        name_type = if is_atom(consumer_name), do: "atom", else: "string"
+        name = "#{consumer_name}-dead-letter-producer-#{name_type}"
+
         producer_opts =
           opts
           |> policy()
           |> Keyword.get(:producer, [])
-          |> Keyword.merge(topic: topic, client: Keyword.fetch!(opts, :client), name: producer_name(opts))
+          |> Keyword.merge(topic: topic, client: Keyword.fetch!(opts, :client), name: name)
 
         [
           %{
@@ -88,9 +93,8 @@ defmodule Pulsar.Consumer.DeadLetter do
     # topic that will not take a message is fatal rather than something to carry on from.
     case Producer.send(producer, message.payload, opts) do
       # {:ok, :deduplicated} is acknowledged along with the rest. An error would nack the message
-      # into a divert that is still over the redelivery threshold, so it would divert again, and
-      # this producer's name is shared by every node running the consumer -- a collision between
-      # them need not clear. The producer already logs and reports what the broker discarded.
+      # into a divert that is still over the redelivery threshold, so it would divert again. The
+      # producer already logs and reports what the broker discarded.
       {:ok, _message_id} -> :ok
       {:error, _reason} = error -> error
     end
@@ -144,15 +148,6 @@ defmodule Pulsar.Consumer.DeadLetter do
       policy ->
         Keyword.get(policy, :topic) ||
           "#{Keyword.fetch!(opts, :topic)}-#{Keyword.fetch!(opts, :subscription_name)}-DLQ"
-    end
-  end
-
-  # Named after the consumer, not the dead letter topic: two subscriptions may be configured to
-  # divert into the same topic, and the name keys this one's producer epochs and telemetry.
-  defp producer_name(opts) do
-    case topic(opts) do
-      nil -> nil
-      _topic -> "#{Keyword.fetch!(opts, :name)}-dead-letter-producer"
     end
   end
 end

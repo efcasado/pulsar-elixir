@@ -45,6 +45,15 @@ defmodule Pulsar.ClientTest do
 
       assert Process.alive?(Process.whereis(:first_of_several))
       assert Process.alive?(Process.whereis(:second_of_several))
+
+      assert {:ok, first_id} = Client.instance_id(:first_of_several)
+      assert {:ok, second_id} = Client.instance_id(:second_of_several)
+      assert first_id != second_id
+
+      for id <- [first_id, second_id] do
+        assert byte_size(id) == 8
+        assert {:ok, <<_::48>>} = Base.url_decode64(id, padding: false)
+      end
     end
 
     test "refuses a name another client is already running under" do

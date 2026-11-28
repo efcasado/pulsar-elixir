@@ -86,7 +86,8 @@ defmodule Pulsar.Consumer do
       end)
       |> Keyword.put(:companions, &DeadLetter.attach/2)
 
-    Root.start_link(Worker, Client.registry(:consumers, client), :consumers, opts)
+    registration = {:via, Registry, {Client.registry(:consumers, client), Keyword.fetch!(opts, :name)}}
+    Root.start_link(Worker, [name: registration], :consumers, opts)
   end
 
   @doc """

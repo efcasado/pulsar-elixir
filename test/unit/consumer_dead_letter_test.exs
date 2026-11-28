@@ -9,6 +9,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
   alias Pulsar.Topology
   alias Pulsar.Topology.Root
 
+  @client __MODULE__
   @topic "persistent://public/default/orders"
   @subscription "billing"
   @consumer_name "#{@topic}-#{@subscription}"
@@ -19,7 +20,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       [
         topic: @topic,
         name: @consumer_name,
-        client: :test,
+        client: @client,
         subscription_name: @subscription,
         consumer_count: 1,
         partition_discovery_interval_ms: false,
@@ -70,24 +71,15 @@ defmodule Pulsar.Consumer.DeadLetterTest do
 
       assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(producer_opts, :topic) == @default_dlq
-      assert Keyword.fetch!(producer_opts, :client) == :test
-      assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer"
+      assert Keyword.fetch!(producer_opts, :client) == @client
+      assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer-string"
     end
 
-    # Two subscriptions may be configured to divert into the same topic, and each still gets
-    # its own producer with its own identity.
-    test "names the producer after the consumer rather than the dead letter topic" do
-      explicit = [max_redelivery: 3, topic: "persistent://public/default/parked"]
+    test "distinct consumer registry names get distinct dead letter producer names" do
+      {_opts, [%{start: {_, _, [atom_opts]}}]} = attach(name: :orders)
+      {_opts, [%{start: {_, _, [string_opts]}}]} = attach(name: "orders")
 
-      names =
-        for name <- [@consumer_name, "#{@consumer_name}-other"] do
-          {_opts, [%{start: {_module, _fun, [producer_opts]}}]} =
-            attach(name: name, dead_letter_policy: explicit)
-
-          Keyword.fetch!(producer_opts, :name)
-        end
-
-      assert names == Enum.uniq(names)
+      refute atom_opts[:name] == string_opts[:name]
     end
   end
 
@@ -126,9 +118,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
 
   describe "under a consumer topology" do
     setup do
-      start_supervised!({Registry, keys: :unique, name: Client.registry(:producers, :test)})
-      start_supervised!({Registry, keys: :unique, name: Client.registry(:consumers, :test)})
-
+      start_supervised!({Client, name: @client, host: "pulsar://127.0.0.1:1"})
       :ok
     end
 
@@ -182,8 +172,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert root() |> dead_letter_producer() |> is_pid()
 
       # Registering would tie a consumer's startup to a branch that restarts separately from it.
-      assert Client.lookup(:producers, "#{@consumer_name}-dead-letter-producer", :test) ==
-               {:error, :not_found}
+      assert Registry.count(Client.registry(:producers, @client)) == 0
     end
 
     test "a consumer without a dead letter policy has no such child" do
@@ -199,8 +188,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
 
     # The controller never resolves, so no consumer worker is started and none of this needs a broker.
     defp root(overrides \\ []) do
-      registry = :"consumer-topology-#{System.unique_integer([:positive])}"
-      start_supervised!({Registry, keys: :unique, name: registry})
+      registry = Client.registry(:consumers, @client)
+      opts = Keyword.put(opts(overrides), :companions, &DeadLetter.attach/2)
+      registration = [name: {:via, Registry, {registry, Keyword.fetch!(opts, :name)}}]
 
       start_supervised!(%{
         id: {:root, System.unique_integer([:positive])},
@@ -210,9 +200,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
           {Root, :start_link,
            [
              ConsumerWorker,
-             registry,
+             registration,
              :consumers,
-             Keyword.put(opts(overrides), :companions, &DeadLetter.attach/2),
+             opts,
              [resolver: fn _topic, _opts -> Process.sleep(:infinity) end]
            ]}
       })

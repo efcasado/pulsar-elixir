@@ -15,6 +15,32 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     :ok
   end
 
+  test "the same shared consumer can use its dead letter topic from separate clients", %{broker: broker} do
+    other = Module.concat(@client, Other)
+    start_supervised!({Pulsar.Client, name: other, host: broker.service_url})
+    topic = "#{@topic}-shared"
+
+    producers =
+      for client <- [@client, other] do
+        {:ok, consumer} =
+          Pulsar.Consumer.start(topic, "shared-dlq", DummyConsumer,
+            client: client,
+            subscription_type: :shared,
+            dead_letter_policy: [max_redelivery: 1]
+          )
+
+        on_exit(fn -> Pulsar.Consumer.stop(consumer) end)
+        assert :ok = Pulsar.Consumer.await_ready(consumer)
+        assert {:ok, producer} = DeadLetter.producer(consumer)
+        assert :ok = Pulsar.Producer.await_ready(producer)
+        producer
+      end
+
+    for producer <- producers do
+      assert {:ok, _message_id} = Pulsar.Producer.send(producer, "dead letter")
+    end
+  end
+
   test "an invalid message reaches the DLQ carrying its payload and is acknowledged" do
     topic = "persistent://public/default/dlq-invalid-topic"
     subscription = "invalid"
