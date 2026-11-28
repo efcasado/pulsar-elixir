@@ -59,11 +59,13 @@ defmodule Pulsar.Producer do
     opts = Options.validate!(opts)
     client = Keyword.fetch!(opts, :client)
 
-    name = id(opts)
-    registration = {:via, Registry, {Client.registry(:producers, client), name}}
-    opts = Keyword.put_new_lazy(opts, :name, fn -> "#{name}-#{Uniq.UUID.uuid4()}" end)
+    with {:ok, scope} <- Client.producer_name_scope(client) do
+      name = id(opts)
+      registration = {:via, Registry, {Client.registry(:producers, client), name}}
+      opts = Keyword.put_new_lazy(opts, :name, fn -> "#{name}-#{scope}" end)
 
-    Root.start_link(Worker, [name: registration], :producers, opts)
+      Root.start_link(Worker, [name: registration], :producers, opts)
+    end
   end
 
   @doc false
@@ -71,7 +73,12 @@ defmodule Pulsar.Producer do
   # and it must not depend on a registry belonging to a branch that restarts separately from it.
   @spec start_link_unregistered(keyword()) :: Supervisor.on_start()
   def start_link_unregistered(opts) do
-    Root.start_link(Worker, [], :producers, Options.validate!(opts))
+    opts = Options.validate!(opts)
+    client = Keyword.fetch!(opts, :client)
+
+    with {:ok, scope} <- Client.producer_name_scope(client) do
+      Root.start_link(Worker, [], :producers, Keyword.put(opts, :name, "#{id(opts)}-#{scope}"))
+    end
   end
 
   @doc """

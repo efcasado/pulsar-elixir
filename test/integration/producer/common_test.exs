@@ -31,7 +31,7 @@ defmodule Pulsar.Integration.Producer.CommonTest do
   end
 
   @tag telemetry_listen: [@opened]
-  test "the same default name works from separate clients and survives a worker restart", %{broker: broker} do
+  test "the same default name works from separate clients and survives producer recreation", %{broker: broker} do
     other = Module.concat(@client, Other)
     start_supervised!({Pulsar.Client, name: other, host: broker.service_url})
     topic = @topic <> "-default-name"
@@ -56,14 +56,15 @@ defmodule Pulsar.Integration.Producer.CommonTest do
       assert {:ok, _message_id} = Pulsar.Producer.send(name, "hello", client: client)
     end
 
-    [{0, group}] = Topology.groups(first)
-    [{worker_id, _pid, :worker, _modules}] = Supervisor.which_children(group)
-    assert :ok = Supervisor.terminate_child(group, worker_id)
-    assert {:ok, _replacement} = Supervisor.restart_child(group, worker_id)
+    assert :ok = Pulsar.Producer.stop(first)
+    {:ok, replacement} = Pulsar.Producer.start(topic, client: @client)
+    on_exit(fn -> Pulsar.Producer.stop(replacement) end)
     assert :ok = Pulsar.Producer.await_ready(name, client: @client)
 
     assert_receive {:telemetry_event,
                     %{event: @opened, metadata: %{topic: ^topic, success: true, producer_name: ^first_name}}}
+
+    assert {:ok, _message_id} = Pulsar.Producer.send(name, "hello again", client: @client)
   end
 
   @tag telemetry_listen: [@opened, @closed, @published]

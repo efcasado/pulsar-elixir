@@ -35,6 +35,27 @@ defmodule Pulsar.Integration.AccessModesTest do
     Pulsar.Producer.stop(group_pid_2)
   end
 
+  test "recreating a default fencing producer preserves its broker name and topic epoch" do
+    topic = @exclusive_with_fencing_topic <> "-recreated"
+    opts = [access_mode: :exclusive_with_fencing, client: @client]
+
+    [{first_name, first_epoch}, {second_name, second_epoch}] =
+      for _start <- 1..2 do
+        {:ok, producer} = Pulsar.Producer.start(topic, opts)
+        assert :ok = Pulsar.Producer.await_ready(producer)
+
+        [worker] = Topology.workers(producer)
+        %{producer_name: name, topic_epoch: epoch} = :sys.get_state(worker)
+
+        assert :ok = Pulsar.Producer.stop(producer)
+        {name, epoch}
+      end
+
+    assert is_integer(first_epoch)
+    assert second_name == first_name
+    assert second_epoch == first_epoch
+  end
+
   @tag telemetry_listen: [@opened]
   test ":exclusive fences a second producer until the first releases the topic", %{broker: broker} do
     contender = Utils.start_isolated_client(:access_modes_contender, broker)

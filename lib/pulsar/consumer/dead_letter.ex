@@ -38,7 +38,10 @@ defmodule Pulsar.Consumer.DeadLetter do
         []
 
       topic ->
-        name = "#{Keyword.fetch!(opts, :name)}-dead-letter-producer-#{Uniq.UUID.uuid4()}"
+        consumer_name = Keyword.fetch!(opts, :name)
+        # The registry treats an atom and a string with the same text as separate consumer names.
+        name_type = if is_atom(consumer_name), do: "atom", else: "string"
+        name = "#{consumer_name}-dead-letter-producer-#{name_type}"
 
         producer_opts =
           opts
