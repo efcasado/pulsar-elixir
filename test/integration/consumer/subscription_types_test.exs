@@ -64,17 +64,29 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     assert MapSet.size(key_overlap) == 0
   end
 
-  test ":failover delivers to one consumer and leaves the rest standing by", %{expected_count: expected_count} do
-    [consumer1, consumer2] = start_consumers("failover", :failover, 2, &subscription_options/1)
+  test ":failover promotes the standby after stopping the active named consumer" do
+    topic = "#{@topic}-failover"
+    :ok = System.create_topic(topic, 1)
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
+    :ok = Pulsar.Producer.await_ready(producer)
 
-    delivered = receive_messages(expected_count)
+    # For partition zero, the first name stays active when the second consumer joins.
+    [{active_root, active}, {_standby_root, standby}] =
+      for name <- ["failover-1", "failover-2"] do
+        start_consumer(topic, "failover", [name: name] ++ subscription_options(:failover))
+      end
 
-    assert [{active, messages}] = Map.to_list(delivered)
-    assert length(messages) == expected_count
-    assert active in [consumer1, consumer2]
-
+    assert {:ok, _message_id} = Pulsar.Producer.send(producer, "before promotion")
     assert_receive {:consumer_active, ^active, true}
-    refute_receive {:consumer_active, _pid, true}
+    assert_receive {:consumer, ^active, %{payload: "before promotion"}}
+    refute_receive {:consumer, ^standby, %{payload: "before promotion"}}
+    refute_received {:consumer_active, ^standby, true}
+
+    assert :ok = Pulsar.Consumer.stop(active_root)
+    assert_receive {:consumer_active, ^standby, true}
+
+    assert {:ok, _message_id} = Pulsar.Producer.send(producer, "after promotion")
+    assert_receive {:consumer, ^standby, %{payload: "after promotion"}}
   end
 
   test ":exclusive delivers everything to the one consumer it admits", %{expected_count: expected_count} do
@@ -131,18 +143,16 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
 
   defp start_consumers(subscription, type, count, options) do
     for index <- 1..count do
-      {:ok, root} =
-        Pulsar.Consumer.start(
-          @topic,
-          subscription,
-          @consumer_callback,
-          [name: "#{subscription}-#{index}"] ++ options.(type)
-        )
-
-      :ok = Pulsar.Consumer.await_ready(root)
-      [worker] = Topology.workers(root)
+      {_root, worker} = start_consumer(@topic, subscription, [name: "#{subscription}-#{index}"] ++ options.(type))
       worker
     end
+  end
+
+  defp start_consumer(topic, subscription, opts) do
+    {:ok, root} = Pulsar.Consumer.start(topic, subscription, @consumer_callback, opts)
+    :ok = Pulsar.Consumer.await_ready(root)
+    [worker] = Topology.workers(root)
+    {root, worker}
   end
 
   defp subscription_options(type) do

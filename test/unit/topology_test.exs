@@ -240,6 +240,48 @@ defmodule Pulsar.TopologyTest do
       assert length(Topology.partitions(root)) == 2
     end
 
+    for target <- [:root, :controller, :partition] do
+      test "consumer readiness respects its timeout while the #{target} supervisor is suspended" do
+        {root, _registry} = start_topology(1)
+
+        target =
+          case unquote(target) do
+            :root -> root
+            :controller -> discovery(root)
+            :partition -> Map.fetch!(partition_supervisors(root), 0)
+          end
+
+        :ok = :sys.suspend(target)
+
+        try do
+          waiter = Task.async(fn -> Pulsar.Consumer.await_ready(root, timeout: 25) end)
+          assert Task.yield(waiter, 250) == {:ok, {:error, :timeout}}
+        after
+          :ok = :sys.resume(target)
+        end
+      end
+    end
+
+    test "consumer readiness skips later supervisors when an earlier partition is unavailable" do
+      {root, _registry} = start_topology(2)
+
+      [{first_id, _first, :supervisor, _}, {_later_id, later, :supervisor, _}] =
+        Enum.filter(Supervisor.which_children(root), &match?({{:partition, _}, _, :supervisor, _}, &1))
+
+      :ok = Supervisor.terminate_child(root, first_id)
+      :ok = :sys.suspend(later)
+
+      try do
+        waiter = Task.async(fn -> Pulsar.Consumer.await_ready(root, timeout: 25) end)
+        assert Task.yield(waiter, 250) == {:ok, {:error, :timeout}}
+
+        {:messages, messages} = Process.info(later, :messages)
+        refute Enum.any?(messages, &match?({:"$gen_call", _, :which_children}, &1))
+      after
+        :ok = :sys.resume(later)
+      end
+    end
+
     test "await_ready/2 rejects a stale pid" do
       root = spawn(fn -> :ok end)
       ref = Process.monitor(root)
@@ -253,6 +295,15 @@ defmodule Pulsar.TopologyTest do
       :ok = Topology.await_ready(root, 1_000)
 
       assert Topology.await_ready(root, :consumers, timeout: 100) == {:error, :not_found}
+
+      :ok = :sys.suspend(root)
+
+      try do
+        waiter = Task.async(fn -> Pulsar.Consumer.await_ready(root, timeout: 0) end)
+        assert Task.yield(waiter, 250) == {:ok, {:error, :not_found}}
+      after
+        :ok = :sys.resume(root)
+      end
     end
 
     test "starts and registers the stable root before metadata resolves" do
@@ -728,6 +779,24 @@ defmodule Pulsar.TopologyTest do
       assert Keyword.fetch!(opts, :base_topic) == @topic
       assert Keyword.fetch!(opts, :partition) == nil
       assert Keyword.fetch!(opts, :name) == "named_worker-1"
+    end
+
+    test "sequential named consumers can share the same slot for each partition" do
+      client = :topology_named_consumers
+      start_supervised!({Client, name: client, host: "pulsar://127.0.0.1:1", connections_per_broker: 2})
+
+      [first, second] =
+        for name <- [:first, :second] do
+          {root, _registry} =
+            start_async_topology(fn _topic, _opts -> {:ok, 4} end, [client: client, name: name], worker: OptsWorker)
+
+          :ok = Topology.await_ready(root, 1_000)
+          Map.new(worker_opts(root), fn {index, opts} -> {index, Keyword.fetch!(opts, :connection_slot)} end)
+        end
+
+      assert map_size(first) == 4
+      assert Enum.sort(Map.values(first)) == [0, 0, 1, 1]
+      assert second == first
     end
 
     test "retains round-robin connection slots across worker and partition supervisor restarts" do

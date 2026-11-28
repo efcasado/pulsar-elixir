@@ -40,6 +40,7 @@ defmodule Pulsar.Topology.Root do
 
   @impl true
   def init({config, controller_opts}) do
+    :proc_lib.set_label({__MODULE__, config.kind})
     {config, companions} = attach_companions(config, self())
     %{worker: worker, opts: opts} = config
     topic = Keyword.fetch!(opts, :topic)

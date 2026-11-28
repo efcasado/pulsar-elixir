@@ -20,68 +20,66 @@ defmodule Pulsar.Topology do
 
   @doc false
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
-  def await_ready(root, timeout) when is_pid(root), do: await_resource(root, timeout, &topology_readiness/2)
+  def await_ready(root, timeout) when is_pid(root) do
+    await(fn -> {:ok, root} end, nil, timeout, &(&1 == :not_ready))
+  end
 
   @doc false
   @spec await_ready(pid() | String.t() | atom(), :consumers | :producers, keyword()) ::
           :ok | {:error, :not_found | :timeout}
   def await_ready(resource, kind, opts) when kind in [:consumers, :producers] do
-    opts = await_options!(opts)
+    opts = NimbleOptions.validate!(opts, @await_options_schema)
     timeout = Keyword.fetch!(opts, :timeout)
-    readiness = fn resolve, deadline -> resource_readiness(resolve, kind, deadline) end
 
     case resource do
-      # A root of the other kind would answer its workers' readiness all the same.
       root when is_pid(root) ->
-        if resource?(root, kind), do: await_resource(root, timeout, readiness), else: {:error, :not_found}
+        await(fn -> {:ok, root} end, kind, timeout, &(&1 == :not_ready))
 
       name when is_binary(name) or is_atom(name) ->
         resolve = fn -> Client.lookup(kind, name, Keyword.fetch!(opts, :client)) end
-        await(resolve, timeout, &(&1 in [:not_found, :not_ready]), readiness)
+        await(resolve, kind, timeout, &(&1 in [:not_found, :not_ready]))
     end
   end
 
-  defp await_resource(root, timeout, readiness) do
-    if root?(root) do
-      await(fn -> {:ok, root} end, timeout, &(&1 == :not_ready), readiness)
-    else
-      {:error, :not_found}
-    end
-  end
-
-  defp await_options!(opts), do: NimbleOptions.validate!(opts, @await_options_schema)
-
-  defp await(resolve, timeout, retryable?, readiness) do
+  defp await(resolve, expected_kind, timeout, retryable?) do
     deadline = deadline(timeout)
 
-    case Backoff.run(fn -> readiness.(resolve, deadline) end, retryable?, timeout) do
+    case Backoff.run(fn -> readiness(resolve, expected_kind, deadline) end, retryable?, timeout) do
       {:error, :not_ready} -> {:error, :timeout}
       result -> result
     end
   end
 
-  defp topology_readiness(resolve, deadline) do
-    case resolve.() do
-      {:ok, root} -> root_readiness(root, remaining(deadline))
+  defp readiness(resolve, expected_kind, deadline) do
+    with {:ok, root} <- resolve.(),
+         :root <- kind(root),
+         true <- matching_root_kind?(root, expected_kind),
+         children = supervisor_children(root, remaining(deadline)),
+         %{kind: kind, pid: controller} <- controller_child(children),
+         true <- expected_kind in [nil, kind],
+         :ok <- controller_ready(controller, deadline) do
+      if is_nil(expected_kind), do: :ok, else: workers_readiness(root, kind, deadline)
+    else
       {:error, _reason} = error -> error
+      _not_a_matching_root -> {:error, :not_found}
     end
+  catch
+    :exit, {:timeout, {GenServer, :call, _call}} -> {:error, :timeout}
   end
 
-  defp resource_readiness(resolve, kind, deadline) do
-    case resolve.() do
-      {:ok, root} ->
-        case root_readiness(root, remaining(deadline)) do
-          :ok -> workers_readiness(root, kind, deadline)
-          {:error, _reason} = error -> error
-        end
+  defp matching_root_kind?(_root, nil), do: true
 
-      {:error, _reason} = error ->
-        error
+  defp matching_root_kind?(root, expected_kind) do
+    case :proc_lib.get_label(root) do
+      {Root, kind} -> kind == expected_kind
+      # The controller's child ID still identifies a root started before it had a label.
+      _unlabelled -> true
     end
   end
 
   defp workers_readiness(root, kind, deadline) do
-    partitions = partitions(root)
+    # Discovery can finish while we wait for its status, so take the partition snapshot afterward.
+    partitions = root |> supervisor_children(remaining(deadline)) |> partitions_from()
     worker_module = worker_module(kind)
 
     if partitions != [] and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) do
@@ -91,11 +89,10 @@ defmodule Pulsar.Topology do
     end
   end
 
-  defp partition_ready?({_index, worker}, worker_module, deadline) when is_pid(worker) do
-    worker_ready?(worker_module, worker, deadline)
+  defp partition_ready?({_index, partition}, worker_module, deadline) do
+    worker = partition_worker(partition, remaining(deadline))
+    is_pid(worker) and worker_ready?(worker_module, worker, deadline)
   end
-
-  defp partition_ready?({_index, _not_running}, _worker_module, _deadline), do: false
 
   defp worker_ready?(worker_module, worker, deadline) do
     worker_module.ready?(worker, remaining(deadline))
@@ -106,41 +103,26 @@ defmodule Pulsar.Topology do
   defp worker_module(:consumers), do: ConsumerWorker
   defp worker_module(:producers), do: ProducerWorker
 
-  defp root_readiness(root, timeout) do
-    if root?(root) do
-      case status(root, timeout) do
-        :initializing -> {:error, :not_ready}
-        {:ready, _shape} -> :ok
-        {:error, :timeout} = error -> error
-      end
-    else
-      {:error, :not_found}
-    end
-  end
-
-  defp root?(root), do: Process.alive?(root) and kind(root) == :root
-
   defp deadline(:infinity), do: :infinity
   defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
 
   defp remaining(:infinity), do: :infinity
   defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
-  defp status(root, timeout) do
-    case controller(root) do
-      {:ok, controller} -> GenServer.call(controller, :status, timeout)
-      _not_running -> :initializing
+  defp controller_ready(controller, deadline) when is_pid(controller) do
+    case GenServer.call(controller, :status, remaining(deadline)) do
+      :initializing -> {:error, :not_ready}
+      {:ready, _shape} -> :ok
     end
   catch
-    :exit, {:timeout, {GenServer, :call, _call}} ->
-      {:error, :timeout}
-
     :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      :initializing
+      {:error, :not_ready}
 
     :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
-      :initializing
+      {:error, :not_ready}
   end
+
+  defp controller_ready(_not_running, _deadline), do: {:error, :not_ready}
 
   defp controller_child(children) do
     Enum.find_value(children, fn
@@ -150,13 +132,6 @@ defmodule Pulsar.Topology do
       _child ->
         false
     end)
-  end
-
-  defp controller(root) do
-    case controller_child(supervisor_children(root)) do
-      %{pid: pid} when is_pid(pid) -> {:ok, pid}
-      _not_running -> {:error, :not_found}
-    end
   end
 
   @doc false
@@ -236,14 +211,16 @@ defmodule Pulsar.Topology do
 
   @doc false
   @spec partition_worker(pid() | :restarting | :undefined) :: pid() | :restarting | :undefined
-  def partition_worker(partition) when is_pid(partition) do
-    case supervisor_children(partition) do
+  def partition_worker(partition), do: partition_worker(partition, :infinity)
+
+  defp partition_worker(partition, timeout) when is_pid(partition) do
+    case supervisor_children(partition, timeout) do
       [{_id, worker, :worker, _modules}] -> worker
       [] -> :restarting
     end
   end
 
-  def partition_worker(not_running), do: not_running
+  defp partition_worker(not_running, _timeout), do: not_running
 
   defp partitions_from(children) do
     Enum.flat_map(children, fn
@@ -254,8 +231,10 @@ defmodule Pulsar.Topology do
   end
 
   @doc false
-  def supervisor_children(supervisor) do
-    Supervisor.which_children(supervisor)
+  def supervisor_children(supervisor), do: supervisor_children(supervisor, :infinity)
+
+  defp supervisor_children(supervisor, timeout) do
+    GenServer.call(supervisor, :which_children, timeout)
   catch
     :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
       []

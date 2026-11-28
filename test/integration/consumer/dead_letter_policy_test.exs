@@ -139,6 +139,60 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     assert Enum.sort(dlq_payloads) == Enum.sort(@messages)
   end
 
+  test "two named consumers on one subscription each publish to the same dead letter topic" do
+    topic = "#{@topic}-named-consumers"
+    subscription = "shared"
+    dlq_topic = "#{topic}-#{subscription}-DLQ"
+
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
+    :ok = Pulsar.Producer.await_ready(producer)
+
+    {:ok, dlq_root} =
+      Pulsar.Consumer.start(dlq_topic, "monitor", DummyConsumer,
+        client: @client,
+        initial_position: :earliest,
+        init_args: [forward_to: self()]
+      )
+
+    :ok = Pulsar.Consumer.await_ready(dlq_root)
+    [dlq_consumer] = Topology.workers(dlq_root)
+
+    consumers =
+      for name <- [:dlq_first, :dlq_second] do
+        {:ok, root} =
+          Pulsar.Consumer.start(topic, subscription, DummyConsumer,
+            client: @client,
+            name: name,
+            subscription_type: :shared,
+            flow_policy: {Pulsar.Test.Support.Flow, :never, []},
+            flow_initial: 0,
+            redelivery_interval: 100,
+            dead_letter_policy: [max_redelivery: 1, topic: dlq_topic],
+            init_args: [fail_all: true, forward_to: self()]
+          )
+
+        :ok = Pulsar.Consumer.await_ready(root)
+        {:ok, dlq_producer} = DeadLetter.producer(root)
+        :ok = Pulsar.Producer.await_ready(dlq_producer)
+        {name, root}
+      end
+
+    # Give one consumer permits for the initial delivery and redelivery. Its sibling stays
+    # subscribed with no permits, so each round exercises that consumer's own producer.
+    {:ok, instance_id} = Pulsar.Client.instance_id(@client)
+
+    for {name, root} <- consumers do
+      payload = Atom.to_string(name)
+      [worker] = Topology.workers(root)
+
+      assert :ok = Pulsar.Consumer.send_flow(root, 2)
+      assert {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
+      assert_receive {:consumer, ^worker, %{payload: ^payload}}, 5_000
+      assert_receive {:consumer, ^dlq_consumer, %{payload: ^payload} = message}, 5_000
+      assert Pulsar.Message.producer_name(message) == "#{name}-dead-letter-producer-atom-#{instance_id}-1"
+    end
+  end
+
   test "redelivers forever, and creates no topic, when no policy is set" do
     topic = @topic
     subscription = "no-dlq"

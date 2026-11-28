@@ -47,7 +47,7 @@ Publishing needs a producer, and the consumer owns it:
 
 - It is created with the consumer, whether or not a message ever fails
 - It does not need the dead letter topic to be reachable at startup; discovery retries in the background
-- A partitioned consumer has **one** producer for the whole subscription, not one per partition
+- Each named consumer has **one** producer shared by all its partitions
 - It is not registered, so it cannot be reached with `Pulsar.Producer.send/3` or stopped by name
 
 ## Configuration Options

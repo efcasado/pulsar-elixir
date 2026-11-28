@@ -54,9 +54,11 @@ consumers = [
 ]
 ```
 
-Give every resource a unique name within its client. The same pattern works with `:key_shared`
-and with `:failover` for standby consumers. An `:exclusive` subscription admits only one consumer
-per partition across all resources.
+Give every resource a unique name within its client. Consumers on the same topic and
+subscription also need distinct broker-visible names. An atom and a string with the same text,
+such as `:orders` and `"orders"`, produce the same broker-visible name. This pattern also works
+with `:key_shared` and for `:failover` standbys. An `:exclusive` subscription admits only one
+consumer per partition across all resources.
 
 The broker sees each replacement under its own `:name` with a `-1` suffix. In 3.x the consumers
 above registered as `orders-1` and `orders-2`; in 4.0 they register as `orders-1` and `orders_2-1`,
@@ -65,12 +67,21 @@ broker-side stats, alerts, and tooling that key on consumer names. The broker al
 `:failover` consumers and places `:key_shared` keys by consumer name, so after the upgrade a
 different consumer may become active, or keys may move between consumers once.
 
+If you use a broker connection pool, separately named replacements can share a connection for
+a partition. For example, start one four-partition consumer on a client with
+`connections_per_broker: 2`, wait for it to be ready, and then start the second consumer. With
+no intervening allocations, both workers for each partition get the same slot from the client's
+round-robin counter. In 3.x, `consumer_count: 2` assigned two consecutive slots to each
+partition. On a failover subscription, a connection loss can now interrupt both the active and
+standby worker for an affected partition. Give the replacements separate clients if they need
+independent connections.
+
 Each named consumer with a `:dead_letter_policy` starts its own dead letter producer, named after
-it. For the consumers above, that is `orders-dead-letter-producer` and
-`orders_2-dead-letter-producer`, where 3.x had only the first. They publish to the same dead
-letter topic, which the default `:shared` access mode allows. Keep it that way: under
-`dead_letter_policy: [producer: [access_mode: :exclusive]]` the broker refuses the second
-producer, and that failure climbs through the consumer that owns it.
+it. The consumers above use broker producer names `orders-dead-letter-producer-1` and
+`orders_2-dead-letter-producer-1` for a non-partitioned dead letter topic. In 3.x only the first
+producer existed. The default `:shared` access mode lets both producers publish to the same
+dead letter topic. With `dead_letter_policy: [producer: [access_mode: :exclusive]]`, the broker
+refuses the second producer and the failure climbs through the consumer that owns it.
 
 Each replacement also counts separately against the consumer branch's restart budget,
 `:resource_restart_intensity` on `Pulsar.Client`. A failure they all hit, such as losing
@@ -131,5 +142,5 @@ def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, %{
 - `Pulsar.Client` documents declared resources.
 - `Pulsar.Consumer` documents startup, readiness, flow control, and stopping.
 - `Pulsar.Consumer.Callback` documents scaling consumers and callback lifecycle events.
-- The [architecture guide](architecture.html) covers ownership, startup, and recovery.
-- Applications upgrading from 2.x should also follow the [3.0 upgrade guide](upgrading_to_3-0.html).
+- The [architecture guide](architecture.md) covers ownership, startup, and recovery.
+- Applications upgrading from 2.x should also follow the [3.0 upgrade guide](upgrading_to_3.0.md).
