@@ -23,25 +23,21 @@ defmodule Pulsar.Topology.Root do
     }
   end
 
-  @spec start_link(module(), atom() | nil, :consumers | :producers, keyword()) ::
+  @spec start_link(module(), keyword(), :consumers | :producers, keyword()) ::
           Supervisor.on_start()
-  def start_link(worker, registry, kind, opts) when kind in [:consumers, :producers] do
-    start_link(worker, registry, kind, opts, [])
+  def start_link(worker, start_opts, kind, opts) when kind in [:consumers, :producers] do
+    start_link(worker, start_opts, kind, opts, [])
   end
 
   # The fifth argument is an internal seam for exercising discovery without a broker.
   @doc false
-  @spec start_link(module(), atom() | nil, :consumers | :producers, keyword(), keyword()) ::
+  @spec start_link(module(), keyword(), :consumers | :producers, keyword(), keyword()) ::
           Supervisor.on_start()
-  def start_link(worker, registry, kind, opts, controller_opts) when kind in [:consumers, :producers] do
-    name = Keyword.fetch!(opts, :name)
+  def start_link(worker, start_opts, kind, opts, controller_opts) when kind in [:consumers, :producers] do
     config = %{worker: worker, kind: kind, worker_count: worker_count(kind, opts), opts: opts}
 
-    Supervisor.start_link(__MODULE__, {config, controller_opts}, start_options(registry, name))
+    Supervisor.start_link(__MODULE__, {config, controller_opts}, start_opts)
   end
-
-  defp start_options(nil, _name), do: []
-  defp start_options(registry, name), do: [name: {:via, Registry, {registry, name}}]
 
   @impl true
   def init({config, controller_opts}) do

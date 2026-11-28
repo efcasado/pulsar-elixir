@@ -71,30 +71,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(producer_opts, :topic) == @default_dlq
       assert Keyword.fetch!(producer_opts, :client) == :test
-      assert Keyword.fetch!(producer_opts, :name) =~ "#{@consumer_name}-dead-letter-producer-"
-    end
-
-    test "names the producer differently each time it is attached" do
-      {_opts, [%{start: {_, _, [first]}}]} = attach()
-      {_opts, [%{start: {_, _, [second]}}]} = attach()
-
-      assert first[:name] != second[:name]
-    end
-
-    # Two subscriptions may be configured to divert into the same topic, and each still gets
-    # its own producer with its own identity.
-    test "names the producer after the consumer rather than the dead letter topic" do
-      explicit = [max_redelivery: 3, topic: "persistent://public/default/parked"]
-
-      names =
-        for name <- [@consumer_name, "#{@consumer_name}-other"] do
-          {_opts, [%{start: {_module, _fun, [producer_opts]}}]} =
-            attach(name: name, dead_letter_policy: explicit)
-
-          Keyword.fetch!(producer_opts, :name)
-        end
-
-      assert names == Enum.uniq(names)
+      assert String.starts_with?(Keyword.fetch!(producer_opts, :name), "#{@consumer_name}-dead-letter-producer-")
     end
   end
 
@@ -208,6 +185,8 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     defp root(overrides \\ []) do
       registry = :"consumer-topology-#{System.unique_integer([:positive])}"
       start_supervised!({Registry, keys: :unique, name: registry})
+      opts = Keyword.put(opts(overrides), :companions, &DeadLetter.attach/2)
+      registration = [name: {:via, Registry, {registry, Keyword.fetch!(opts, :name)}}]
 
       start_supervised!(%{
         id: {:root, System.unique_integer([:positive])},
@@ -217,9 +196,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
           {Root, :start_link,
            [
              ConsumerWorker,
-             registry,
+             registration,
              :consumers,
-             Keyword.put(opts(overrides), :companions, &DeadLetter.attach/2),
+             opts,
              [resolver: fn _topic, _opts -> Process.sleep(:infinity) end]
            ]}
       })

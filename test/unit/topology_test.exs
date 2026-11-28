@@ -33,7 +33,7 @@ defmodule Pulsar.TopologyTest do
       ]
 
       {:ok, root} =
-        Root.start_link(StubWorker, nil, :consumers, opts, resolver: fn _topic, _opts -> Process.sleep(:infinity) end)
+        Root.start_link(StubWorker, [], :consumers, opts, resolver: fn _topic, _opts -> Process.sleep(:infinity) end)
 
       {:reply, root, state}
     end
@@ -188,11 +188,13 @@ defmodule Pulsar.TopologyTest do
         do: Keyword.put_new(topology_opts, :consumer_count, 1),
         else: topology_opts
 
+    registration = [name: {:via, Registry, {registry, Keyword.fetch!(topology_opts, :name)}}]
+    controller_opts = Keyword.put(controller_opts, :resolver, resolver)
+
     root =
       start_supervised!(%{
         id: {:root, System.unique_integer([:positive])},
-        start:
-          {Root, :start_link, [worker, registry, kind, topology_opts, Keyword.put(controller_opts, :resolver, resolver)]},
+        start: {Root, :start_link, [worker, registration, kind, topology_opts, controller_opts]},
         type: :supervisor
       })
 
@@ -706,18 +708,6 @@ defmodule Pulsar.TopologyTest do
       assert Keyword.fetch!(opts, :partition) == nil
     end
 
-    test "puts a name suffix between the group's name and the worker's index" do
-      {root, _registry} =
-        start_async_topology(fn _topic, _opts -> {:ok, 2} end, [name_suffix: "a3f9c1"], worker: OptsWorker)
-
-      :ok = Topology.await_ready(root, 1_000)
-
-      for {index, opts} <- worker_opts(root) do
-        assert Keyword.fetch!(opts, :name) == "#{Pulsar.Topic.partition(@name, index)}-a3f9c1-1"
-        refute Keyword.has_key?(opts, :name_suffix)
-      end
-    end
-
     test "retains round-robin connection slots across worker and group restarts" do
       client = :topology_connection_slots
 
@@ -848,11 +838,12 @@ defmodule Pulsar.TopologyTest do
     start_supervised!({Registry, keys: :unique, name: registry})
 
     opts = [topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false, consumer_count: 1]
+    registration = [name: {:via, Registry, {registry, @name}}]
     controller_opts = [resolver: fn _topic, _opts -> {:ok, 0} end]
 
     %{
       id: {:root, System.unique_integer([:positive])},
-      start: {Root, :start_link, [worker, registry, :consumers, opts, controller_opts]},
+      start: {Root, :start_link, [worker, registration, :consumers, opts, controller_opts]},
       restart: :permanent,
       type: :supervisor
     }

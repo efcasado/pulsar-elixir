@@ -38,11 +38,13 @@ defmodule Pulsar.Consumer.DeadLetter do
         []
 
       topic ->
+        name = "#{Keyword.fetch!(opts, :name)}-dead-letter-producer-#{Uniq.UUID.uuid4()}"
+
         producer_opts =
           opts
           |> policy()
           |> Keyword.get(:producer, [])
-          |> Keyword.merge(topic: topic, client: Keyword.fetch!(opts, :client), name: producer_name(opts))
+          |> Keyword.merge(topic: topic, client: Keyword.fetch!(opts, :client), name: name)
 
         [
           %{
@@ -143,16 +145,6 @@ defmodule Pulsar.Consumer.DeadLetter do
       policy ->
         Keyword.get(policy, :topic) ||
           "#{Keyword.fetch!(opts, :topic)}-#{Keyword.fetch!(opts, :subscription_name)}-DLQ"
-    end
-  end
-
-  # Named after the consumer, not the dead letter topic: two subscriptions may be configured to
-  # divert into the same topic, and the name keys this one's producer epochs and telemetry. The
-  # suffix keeps nodes running the same consumer from clashing on the broker.
-  defp producer_name(opts) do
-    case topic(opts) do
-      nil -> nil
-      _topic -> "#{Keyword.fetch!(opts, :name)}-dead-letter-producer-#{Producer.unique_suffix()}"
     end
   end
 end

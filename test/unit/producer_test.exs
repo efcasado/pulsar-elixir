@@ -179,10 +179,12 @@ defmodule Pulsar.ProducerTest do
         extra_opts
       )
 
+    registration = [name: {:via, Registry, {registry, Keyword.fetch!(opts, :name)}}]
+
     root =
       start_supervised!(%{
         id: {:routing_topology, System.unique_integer([:positive])},
-        start: {Root, :start_link, [RoutingWorker, registry, :producers, opts, [resolver: resolver]]},
+        start: {Root, :start_link, [RoutingWorker, registration, :producers, opts, [resolver: resolver]]},
         type: :supervisor
       })
 

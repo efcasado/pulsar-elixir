@@ -17,9 +17,12 @@ defmodule Pulsar.Producer.Options do
     name: [
       type: {:or, [:string, :atom]},
       doc: """
-      Name the producer is registered under. Defaults to `"<topic>-producer"`, with a random
-      suffix on the broker so the producer can run on several nodes. An explicit name is sent
-      as is, so it must be unique across nodes, and stays stable for deduplication.
+      Local registration name. Defaults to `"<topic>-producer"`. With the default, each
+      producer gets a unique broker identity that is reused across worker restarts.
+
+      Set an explicit name to keep the broker identity across producer stops and starts
+      for deduplication. Use a different explicit name for each concurrent producer on the
+      same topic, including producers on other nodes.
       """
     ],
     access_mode: [

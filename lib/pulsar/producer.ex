@@ -59,30 +59,20 @@ defmodule Pulsar.Producer do
     opts = Options.validate!(opts)
     client = Keyword.fetch!(opts, :client)
 
-    start_topology(opts, Client.registry(:producers, client))
+    name = id(opts)
+    registration = {:via, Registry, {Client.registry(:producers, client), name}}
+    opts = Keyword.put_new_lazy(opts, :name, fn -> "#{name}-#{Uniq.UUID.uuid4()}" end)
+
+    Root.start_link(Worker, [name: registration], :producers, opts)
   end
 
   @doc false
   # For a producer owned by another resource: nothing outside that owner should resolve or stop it,
   # and it must not depend on a registry belonging to a branch that restarts separately from it.
   @spec start_link_unregistered(keyword()) :: Supervisor.on_start()
-  def start_link_unregistered(opts), do: opts |> Options.validate!() |> start_topology(nil)
-
-  defp start_topology(opts, registry) do
-    topic = Keyword.fetch!(opts, :topic)
-
-    # A default name is the same on every node, so the broker-side name gets a suffix.
-    opts =
-      if Keyword.has_key?(opts, :name),
-        do: opts,
-        else: Keyword.merge(opts, name: default_name(topic), name_suffix: unique_suffix())
-
-    Root.start_link(Worker, registry, :producers, opts)
+  def start_link_unregistered(opts) do
+    Root.start_link(Worker, [], :producers, Options.validate!(opts))
   end
-
-  @doc false
-  @spec unique_suffix() :: String.t()
-  def unique_suffix, do: Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
 
   @doc """
   Adds a producer to a running client.
