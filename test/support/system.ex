@@ -215,6 +215,19 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
+  # One CLI call for all of `payloads`, which keeps seeding a topic to one JVM start. Payloads go
+  # without a key, so a scalable topic spreads them across its segments, and must not contain the
+  # CLI's comma separator.
+  def produce_payloads(topic, payloads, broker \\ broker()) do
+    messages = Enum.flat_map(payloads, &["-m", &1])
+    command = ["bin/pulsar-client", "--url", broker.internal_service_url, "produce", topic | messages]
+
+    case docker_exec(broker.container, command) do
+      {_output, 0} -> :ok
+      {output, code} -> raise "producing to #{topic} failed (exit #{code}): #{output}"
+    end
+  end
+
   def produce_messages(topic, messages, broker \\ broker()) do
     base_cmd = [
       "bin/pulsar-client",

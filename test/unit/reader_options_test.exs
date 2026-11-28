@@ -26,4 +26,12 @@ defmodule Pulsar.ReaderOptionsTest do
     assert docs =~ "`:client`"
     assert docs =~ "`:startup_timeout`"
   end
+
+  test "refuses a scalable topic, and the segments behind one, once enumerated" do
+    for topic <- ["topic://public/default/t", "segment://public/default/t/0000-ffff-0"] do
+      assert_raise ArgumentError, ~r/reading a scalable topic \(topic:\/\/\) or one of its segments/, fn ->
+        topic |> Pulsar.Reader.stream() |> Enum.take(1)
+      end
+    end
+  end
 end

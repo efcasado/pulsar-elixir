@@ -184,6 +184,7 @@ defmodule Pulsar.Consumer.Callback do
         topic: "persistent://public/default/orders-partition-2",
         base_topic: "persistent://public/default/orders",
         partition: 2,
+        segment: nil,
         subscription_name: "order-service",
         subscription_type: :shared,
         consumer_name: "orders-order-service-partition-2-1"
@@ -193,6 +194,11 @@ defmodule Pulsar.Consumer.Callback do
   they are equal, and `:partition` is `nil`, when the topic is not partitioned. Use `:topic`
   as a per-partition key for metrics or flow accounting, and `:base_topic` where business
   logic cares about the logical topic.
+
+  In a `Pulsar.QueueConsumer` of a scalable topic, each process consumes one segment instead:
+  `:topic` is the `segment://` topic backing it, `:segment` its id, and `:partition` is `nil`.
+  Segments come and go as the topic is split and merged, so a segment id is not a stable key the
+  way a partition index is. See the [Scalable Topics](scalable_topics.md) guide.
 
   A consumer configured with an already concrete partition topic such as
   `"orders-partition-2"` reports `partition: nil`, because that is what the broker reports:
@@ -227,7 +233,9 @@ defmodule Pulsar.Consumer.Callback do
   ## End of Topic
 
   `reached_end_of_topic/1` is called when the consumer has read to the end of a topic that
-  has been terminated, meaning no further message will ever be published to it. The default
+  has been terminated, meaning no further message will ever be published to it. A segment of a
+  scalable topic that is sealed by a split or merge is not reported: the topic continues in the
+  segments that replaced it. The default
   implementation keeps the consumer running, which is what a partitioned consumer wants:
   each partition reaches its end separately, and the others still have messages to deliver.
 

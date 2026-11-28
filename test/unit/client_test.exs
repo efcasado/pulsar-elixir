@@ -152,7 +152,7 @@ defmodule Pulsar.ClientTest do
 
     test "rejects the same explicit name on different declarations" do
       # Starting the second reports the first as already started, so it would be discarded.
-      assert_raise ArgumentError, ~r/declares more than one Pulsar.Producer named/, fn ->
+      assert_raise ArgumentError, ~r/declares more than one of its producers named/, fn ->
         Client.start_link(
           name: :dup_producers,
           host: "pulsar://127.0.0.1:1",
@@ -162,13 +162,69 @@ defmodule Pulsar.ClientTest do
     end
 
     test "rejects duplicates that come from the default name rather than an explicit one" do
-      assert_raise ArgumentError, ~r/declares more than one Pulsar.Consumer named/, fn ->
+      assert_raise ArgumentError, ~r/declares more than one of its consumers named/, fn ->
         Client.start_link(
           name: :dup_consumers,
           host: "pulsar://127.0.0.1:1",
           consumers: [
             [topic: "t", subscription_name: "s", callback_module: MyApp.H],
             [topic: "t", subscription_name: "s", callback_module: MyApp.H]
+          ]
+        )
+      end
+    end
+
+    test "takes a queue consumer declared with its module" do
+      queue = [topic: "topic://public/default/t", subscription_name: "s", callback_module: MyApp.H, name: :queue]
+
+      start_supervised!(
+        {Client, name: :queue_declared, host: "pulsar://127.0.0.1:1", consumers: [{Pulsar.QueueConsumer, queue}]}
+      )
+
+      # Bootstrap registers declared roots before the client has finished starting.
+      assert {:ok, root} = Client.lookup(:consumers, :queue, :queue_declared)
+      assert Client.consumers(:queue_declared) == [root]
+    end
+
+    test "takes a consumer declared with its module, like one given as options" do
+      consumer = [topic: "persistent://public/default/t", subscription_name: "s", callback_module: MyApp.H, name: :plain]
+
+      start_supervised!(
+        {Client, name: :consumer_declared, host: "pulsar://127.0.0.1:1", consumers: [{Pulsar.Consumer, consumer}]}
+      )
+
+      assert {:ok, root} = Client.lookup(:consumers, :plain, :consumer_declared)
+      assert Client.consumers(:consumer_declared) == [root]
+    end
+
+    test "validates a declared queue consumer with its own options" do
+      assert_raise ArgumentError, ~r/consumes scalable topics/, fn ->
+        Client.start_link(
+          name: :queue_bad_topic,
+          host: "pulsar://127.0.0.1:1",
+          consumers: [
+            {Pulsar.QueueConsumer,
+             topic: "persistent://public/default/t", subscription_name: "s", callback_module: MyApp.H}
+          ]
+        )
+      end
+    end
+
+    test "rejects a consumer declared with a module that is not a consumer" do
+      assert_raise ArgumentError, ~r/declares a consumer of Pulsar.Producer/, fn ->
+        Client.start_link(name: :bad_module, host: "pulsar://127.0.0.1:1", consumers: [{Pulsar.Producer, topic: "t"}])
+      end
+    end
+
+    test "rejects a queue consumer and a consumer under one name, since they share a registry" do
+      assert_raise ArgumentError, ~r/declares more than one of its consumers named :shared_name/, fn ->
+        Client.start_link(
+          name: :dup_kinds,
+          host: "pulsar://127.0.0.1:1",
+          consumers: [
+            [topic: "t", subscription_name: "s", callback_module: MyApp.H, name: :shared_name],
+            {Pulsar.QueueConsumer,
+             topic: "topic://public/default/t", subscription_name: "s", callback_module: MyApp.H, name: :shared_name}
           ]
         )
       end
@@ -231,6 +287,15 @@ defmodule Pulsar.ClientTest do
                callback_module: MyApp.Handler,
                client: :never_started
              ) == {:error, :client_not_found}
+
+      assert Pulsar.QueueConsumer.start(
+               topic: "topic://public/default/t",
+               subscription_name: "s",
+               callback_module: MyApp.Handler,
+               client: :never_started
+             ) == {:error, :client_not_found}
+
+      assert Pulsar.QueueConsumer.stop(:missing, client: :never_started) == {:error, :not_found}
     end
 
     test "resource starts report a restarting resource branch rather than exiting" do
@@ -311,6 +376,23 @@ defmodule Pulsar.ClientTest do
 
       assert Pulsar.Consumer.topic(consumer) == "persistent://public/default/consumer"
       assert Pulsar.Consumer.send_flow(consumer, 1) == {:error, :not_ready}
+    end
+
+    test "registers a queue consumer started at runtime, which either consumer module can stop" do
+      client = :async_queue_consumers
+      start_supervised!({Client, name: client, host: "pulsar://127.0.0.1:1"})
+      queue = [subscription_name: "sub", callback_module: MyApp.Handler, client: client]
+
+      assert {:ok, first} = Pulsar.QueueConsumer.start([topic: "topic://public/default/a", name: :first] ++ queue)
+      assert {:ok, second} = Pulsar.QueueConsumer.start([topic: "topic://public/default/b", name: :second] ++ queue)
+
+      assert Enum.sort(Client.consumers(client)) == Enum.sort([first, second])
+      assert Pulsar.QueueConsumer.topic(first) == "topic://public/default/a"
+
+      # They share one registry, so the modules act on each other's consumers.
+      assert Pulsar.Consumer.stop(first) == :ok
+      assert Pulsar.QueueConsumer.stop(:second, client: client) == :ok
+      assert Client.consumers(client) == []
     end
 
     test "consumer and producer facades reject each other's roots" do

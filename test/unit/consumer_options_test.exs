@@ -213,4 +213,26 @@ defmodule Pulsar.Consumer.OptionsTest do
       end
     end
   end
+
+  describe "validate!/1 on a scalable topic" do
+    test "points to Pulsar.QueueConsumer" do
+      assert_raise ArgumentError, ~r/consumed with Pulsar.QueueConsumer/, fn ->
+        validate!(topic: "topic://public/default/t")
+      end
+    end
+
+    test "refuses a segment topic, which the broker manages" do
+      assert_raise ArgumentError, ~r/segment topic \(segment:\/\/\) belongs to a scalable topic/, fn ->
+        validate!(topic: "segment://public/default/t/0000-ffff-0")
+      end
+    end
+
+    test "refuses a scalable dead letter topic, which the dead letter producer could not publish to" do
+      for topic <- ["topic://public/default/dlq", "segment://public/default/dlq/0000-ffff-0"] do
+        assert_raise ArgumentError, ~r/dead letter topic cannot be a scalable topic/, fn ->
+          validate!(dead_letter_policy: [max_redelivery: 3, topic: topic])
+        end
+      end
+    end
+  end
 end

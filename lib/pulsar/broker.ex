@@ -35,7 +35,10 @@ defmodule Pulsar.Broker do
     {:actions, []},
     # Broker-specific state
     {:consumers, %{}},
-    {:producers, %{}}
+    {:producers, %{}},
+    # nil until the handshake says whether this connection's broker serves scalable topics.
+    {:supports_scalable_topics, nil},
+    {:scalable_topic_sessions, %{}}
   ]
 
   @type t :: %__MODULE__{
@@ -58,7 +61,9 @@ defmodule Pulsar.Broker do
           requests: %{integer() => {GenServer.from(), integer()}},
           actions: list(),
           consumers: %{integer() => {pid(), reference()}},
-          producers: %{integer() => {pid(), reference()}}
+          producers: %{integer() => {pid(), reference()}},
+          supports_scalable_topics: boolean() | nil,
+          scalable_topic_sessions: %{integer() => {pid(), reference()}}
         }
 
   # Scoped to a single TCP connection: a frame cut in half by a dropped socket
@@ -69,7 +74,9 @@ defmodule Pulsar.Broker do
     requests: %{},
     consumers: %{},
     producers: %{},
-    max_message_size: nil
+    max_message_size: nil,
+    supports_scalable_topics: nil,
+    scalable_topic_sessions: %{}
   }
 
   @client_version "Pulsar Elixir Client"
@@ -108,6 +115,40 @@ defmodule Pulsar.Broker do
   @spec register_producer(GenServer.server(), integer(), pid()) :: :ok
   def register_producer(broker, producer_id, producer_pid) do
     :gen_statem.call(broker, {:register_producer, producer_id, producer_pid})
+  end
+
+  @doc """
+  Opens a session that follows the segment layout of the scalable topic `topic`.
+
+  The broker pushes the layout to `watcher` once the session opens and again whenever it changes,
+  as `{:scalable_topic_update, broker, update}`, where `update` is a
+  `CommandScalableTopicUpdate` carrying the returned session id. A lookup the broker refuses
+  arrives the same way, with `:error` set. The session lasts as long as this connection does:
+  when it is lost, `watcher` receives `{:scalable_topic_session_lost, broker, session_id}` and
+  has to open a new one. A watcher that exits has its session closed for it.
+
+  Answers `{:error, :disconnected}` until the handshake has completed or when the request cannot be
+  sent, and `{:error, :scalable_topics_not_supported}` from a broker that does not serve scalable
+  topics.
+
+  ## Options
+
+    * `:create_if_missing` - whether the broker may create a topic that does not exist yet,
+      subject to its auto-creation policy (default: `true`)
+  """
+  @spec watch_scalable_topic(GenServer.server(), String.t(), pid(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def watch_scalable_topic(broker, topic, watcher, opts \\ []) do
+    create_if_missing = Keyword.get(opts, :create_if_missing, true)
+    :gen_statem.call(broker, {:watch_scalable_topic, topic, watcher, create_if_missing}, 5_000)
+  end
+
+  @doc """
+  Closes a session opened by `watch_scalable_topic/4`. Closing one that is already gone is a no-op.
+  """
+  @spec unwatch_scalable_topic(GenServer.server(), non_neg_integer()) :: :ok
+  def unwatch_scalable_topic(broker, session_id) do
+    :gen_statem.cast(broker, {:unwatch_scalable_topic, session_id})
   end
 
   @doc """
@@ -234,6 +275,9 @@ defmodule Pulsar.Broker do
     # The supervision trees will automatically restart them
     restart_consumers_and_producers(broker)
 
+    # A session lives on its connection, so its watcher opens a new one rather than restarting.
+    notify_lost_scalable_topic_sessions(broker)
+
     actions = [{{:timeout, :reconnect}, wait, nil}]
     cleared_broker = %{reset_connection_state(broker) | prev_backoff: wait}
 
@@ -289,6 +333,9 @@ defmodule Pulsar.Broker do
         {:keep_state, %{broker | prev_backoff: wait}, actions}
     end
   end
+
+  # Sessions end with their connection, so there is nothing left to close.
+  def disconnected(:cast, {:unwatch_scalable_topic, _session_id}, _broker), do: :keep_state_and_data
 
   def disconnected({:call, from}, _request, _broker) do
     actions = [{:reply, from, {:error, :disconnected}}]
@@ -443,18 +490,64 @@ defmodule Pulsar.Broker do
   def connected(:info, {:DOWN, monitor_ref, :process, pid, reason}, broker) do
     {consumer_id, new_consumers} = remove_by_monitor_ref(broker.consumers, monitor_ref)
     {producer_id, new_producers} = remove_by_monitor_ref(broker.producers, monitor_ref)
+    {session_id, new_sessions} = remove_by_monitor_ref(broker.scalable_topic_sessions, monitor_ref)
 
     broker =
       broker
       |> close_after_exit(:consumer, consumer_id, pid, reason)
       |> close_after_exit(:producer, producer_id, pid, reason)
+      |> close_scalable_topic_session(session_id)
 
-    {:keep_state, %{broker | consumers: new_consumers, producers: new_producers}}
+    {:keep_state, %{broker | consumers: new_consumers, producers: new_producers, scalable_topic_sessions: new_sessions}}
   end
 
   def connected(:info, message, _broker) do
     Logger.warning("Discarding unexpected message: #{inspect(message)}")
     :keep_state_and_data
+  end
+
+  # Until the handshake completes the connection is as good as disconnected.
+  def connected({:call, from}, {:watch_scalable_topic, _topic, _watcher, _create}, %__MODULE__{
+        supports_scalable_topics: nil
+      }) do
+    {:keep_state_and_data, [{:reply, from, {:error, :disconnected}}]}
+  end
+
+  def connected({:call, from}, {:watch_scalable_topic, _topic, _watcher, _create}, %__MODULE__{
+        supports_scalable_topics: false
+      }) do
+    {:keep_state_and_data, [{:reply, from, {:error, :scalable_topics_not_supported}}]}
+  end
+
+  def connected({:call, from}, {:watch_scalable_topic, topic, watcher, create_if_missing}, broker) do
+    session_id = System.unique_integer([:positive, :monotonic])
+
+    command = %Binary.CommandScalableTopicLookup{
+      session_id: session_id,
+      topic: topic,
+      create_if_missing: create_if_missing
+    }
+
+    case send_command_internal(command, broker) do
+      {:ok, broker} ->
+        sessions = Map.put(broker.scalable_topic_sessions, session_id, {watcher, Process.monitor(watcher)})
+        {:keep_state, %{broker | scalable_topic_sessions: sessions}, [{:reply, from, {:ok, session_id}}]}
+
+      # The socket is going, and with it any session on it: as good as disconnected.
+      {{:error, _reason}, broker} ->
+        {:keep_state, broker, [{:reply, from, {:error, :disconnected}}]}
+    end
+  end
+
+  def connected(:cast, {:unwatch_scalable_topic, session_id}, broker) do
+    case Map.pop(broker.scalable_topic_sessions, session_id) do
+      {nil, _sessions} ->
+        :keep_state_and_data
+
+      {{_watcher, monitor_ref}, sessions} ->
+        Process.demonitor(monitor_ref, [:flush])
+        {:keep_state, close_scalable_topic_session(%{broker | scalable_topic_sessions: sessions}, session_id)}
+    end
   end
 
   def connected({:call, from}, {:register_producer, producer_id, producer_pid}, broker) do
@@ -631,7 +724,10 @@ defmodule Pulsar.Broker do
       }
     )
 
-    {:keep_state, %{broker | max_message_size: cmd.max_message_size}}
+    supports_scalable_topics = match?(%Binary.FeatureFlags{supports_scalable_topics: true}, cmd.feature_flags)
+
+    broker = %{broker | max_message_size: cmd.max_message_size, supports_scalable_topics: supports_scalable_topics}
+    {:keep_state, broker}
   end
 
   defp handle_command(%Binary.CommandLookupTopicResponse{request_id: request_id} = command, broker) do
@@ -793,6 +889,18 @@ defmodule Pulsar.Broker do
     reply = {:ok, command}
     new_broker = reply_to_request(broker, request_id, reply)
     {:keep_state, new_broker}
+  end
+
+  defp handle_command(%Binary.CommandScalableTopicUpdate{session_id: session_id} = update, broker) do
+    case Map.get(broker.scalable_topic_sessions, session_id) do
+      nil ->
+        Logger.debug("Received scalable topic update for unknown session #{session_id}")
+
+      {watcher, _monitor_ref} ->
+        send(watcher, {:scalable_topic_update, self(), update})
+    end
+
+    :keep_state_and_data
   end
 
   defp handle_command(command, _broker) do
@@ -971,6 +1079,26 @@ defmodule Pulsar.Broker do
 
   defp close_command(:producer, producer_id, request_id) do
     %Binary.CommandCloseProducer{producer_id: producer_id, request_id: request_id}
+  end
+
+  defp close_scalable_topic_session(broker, nil), do: broker
+
+  defp close_scalable_topic_session(broker, session_id) do
+    case send_command_internal(%Binary.CommandScalableTopicClose{session_id: session_id}, broker) do
+      {:ok, broker} ->
+        broker
+
+      {{:error, reason}, broker} ->
+        Logger.warning("Failed to close scalable topic session #{session_id}: #{inspect(reason)}")
+        broker
+    end
+  end
+
+  defp notify_lost_scalable_topic_sessions(broker) do
+    Enum.each(broker.scalable_topic_sessions, fn {session_id, {watcher, monitor_ref}} ->
+      Process.demonitor(monitor_ref, [:flush])
+      send(watcher, {:scalable_topic_session_lost, self(), session_id})
+    end)
   end
 
   defp remove_by_monitor_ref(map, monitor_ref) do

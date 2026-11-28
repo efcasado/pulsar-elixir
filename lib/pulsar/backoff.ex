@@ -11,7 +11,7 @@ defmodule Pulsar.Backoff do
 
   # Pulsar.Topology.Resolver reports a broker's answer wrapped, and the reason that decides
   # retryability is the one inside.
-  @resolver_wrappers [:lookup_failed, :partition_metadata_check_failed]
+  @resolver_wrappers [:lookup_failed, :partition_metadata_check_failed, :scalable_topic_lookup_failed]
 
   @spec next(non_neg_integer()) :: pos_integer()
   def next(0), do: :rand.uniform(100)

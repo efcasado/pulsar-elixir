@@ -34,6 +34,7 @@ defmodule Pulsar.Consumer.Worker do
     :topic,
     :base_topic,
     :partition,
+    :segment,
     :connection_slot,
     :subscription_name,
     :subscription_type,
@@ -74,6 +75,7 @@ defmodule Pulsar.Consumer.Worker do
           topic: String.t(),
           base_topic: String.t(),
           partition: non_neg_integer() | nil,
+          segment: non_neg_integer() | nil,
           connection_slot: non_neg_integer(),
           subscription_name: String.t(),
           subscription_type: atom(),
@@ -318,6 +320,7 @@ defmodule Pulsar.Consumer.Worker do
       topic: state.topic,
       base_topic: state.base_topic,
       partition: state.partition,
+      segment: state.segment,
       subscription_name: state.subscription_name,
       subscription_type: state.subscription_type,
       consumer_name: state.consumer_name
@@ -364,6 +367,16 @@ defmodule Pulsar.Consumer.Worker do
     Logger.info("Consumer #{state.consumer_id} became a passive consumer for subscription #{state.subscription_name}")
 
     dispatch_event(state, :became_passive)
+  end
+
+  # A sealed segment that has been read to its end. The scalable topic goes on in the segments
+  # that replaced it, so the callback is not told; the worker stays until the segment leaves the
+  # layout, so that acknowledgements for messages it delivered still reach the broker.
+  def handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, %__MODULE__{segment: segment} = state)
+      when is_integer(segment) do
+    Logger.debug("Consumer #{state.consumer_id} drained sealed segment #{segment} of #{state.base_topic}")
+
+    {:noreply, state}
   end
 
   def handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state) do
@@ -579,6 +592,7 @@ defmodule Pulsar.Consumer.Worker do
       topic: state.topic,
       base_topic: state.base_topic,
       partition: state.partition,
+      segment: state.segment,
       subscription_name: state.subscription_name,
       consumer_id: state.consumer_id
     }
@@ -808,10 +822,24 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
+  defp segment_gone(state) do
+    Logger.info("Segment #{state.segment} of #{state.base_topic} no longer exists; its consumer stops")
+    {:stop, :normal, state}
+  end
+
   defp attempt_subscribe(state, init_args, backoff, deadline) do
     case subscribe(state) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
+
+      # The broker deletes a sealed segment's topic once it is garbage collected, which can reach
+      # the worker before the layout that drops the segment reaches its controller. The segment is
+      # finished rather than failed, so the worker stops normally and stays stopped until then.
+      {:error, {:lookup_failed, :TopicNotFound}} when is_integer(state.segment) ->
+        segment_gone(state)
+
+      {:error, {:TopicNotFound, _message}} when is_integer(state.segment) ->
+        segment_gone(state)
 
       {:error, reason} ->
         case Backoff.retry_in(reason, backoff, deadline) do

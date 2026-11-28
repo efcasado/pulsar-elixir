@@ -110,4 +110,18 @@ defmodule Pulsar.Producer.OptionsTest do
       end
     end
   end
+
+  describe "a scalable topic" do
+    test "is refused, as are its segments, since nothing routes messages to them yet" do
+      for topic <- ["topic://public/default/t", "segment://public/default/t/0000-ffff-0"] do
+        opts = Keyword.put(@required, :topic, topic)
+
+        assert_raise NimbleOptions.ValidationError,
+                     ~r/scalable topic \(topic:\/\/\) or one of its segments \(segment:\/\/\) is not supported/,
+                     fn -> Options.validate!(opts) end
+
+        assert {:error, %NimbleOptions.ValidationError{key: :topic}} = Options.validate(opts)
+      end
+    end
+  end
 end
