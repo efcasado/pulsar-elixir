@@ -156,6 +156,65 @@ defmodule Pulsar.Test.Support.System do
     :ok
   end
 
+  # Scalable topic helpers take a `topic://tenant/namespace/name`. produce_messages/3 then uses
+  # the CLI's V5 client, which only a `topic://` name selects.
+
+  def create_scalable_topic("topic://" <> _ = topic, segments \\ 1) do
+    scalable_topics_admin(["create", "--segments", "#{segments}", topic])
+    :ok
+  end
+
+  def split_scalable_segment("topic://" <> _ = topic, segment_id) do
+    scalable_topics_admin(["split-segment", "--segment-id", "#{segment_id}", topic])
+    :ok
+  end
+
+  def merge_scalable_segments("topic://" <> _ = topic, segment_id_1, segment_id_2) do
+    scalable_topics_admin([
+      "merge-segments",
+      "--segment-id-1",
+      "#{segment_id_1}",
+      "--segment-id-2",
+      "#{segment_id_2}",
+      topic
+    ])
+
+    :ok
+  end
+
+  # Segments are keyed by integer id.
+  def scalable_topic_metadata("topic://" <> _ = topic) do
+    ["get-metadata", topic]
+    |> scalable_topics_admin_json()
+    |> Map.update!("segments", fn segments ->
+      Map.new(segments, fn {id, segment} -> {String.to_integer(id), segment} end)
+    end)
+  end
+
+  def scalable_topic_stats("topic://" <> _ = topic) do
+    scalable_topics_admin_json(["stats", topic])
+  end
+
+  defp scalable_topics_admin(args, opts \\ []) do
+    broker = broker()
+    command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "scalable-topics" | args]
+
+    case System.cmd("docker", ["exec", broker.container | command], opts) do
+      {output, 0} -> output
+      {output, code} -> raise "scalable-topics #{Enum.join(args, " ")} failed (exit #{code}): #{output}"
+    end
+  end
+
+  # Reads stdout alone, so log lines the CLI writes to stderr stay out of the JSON.
+  defp scalable_topics_admin_json(args) do
+    output = scalable_topics_admin(args, stderr_to_stdout: false)
+
+    case Jason.decode(output) do
+      {:ok, json} -> json
+      {:error, _reason} -> raise "scalable-topics #{Enum.join(args, " ")} printed no JSON: #{output}"
+    end
+  end
+
   def produce_messages(topic, messages, broker \\ broker()) do
     base_cmd = [
       "bin/pulsar-client",
