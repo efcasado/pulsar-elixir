@@ -188,10 +188,11 @@ reconnections. It remains registered and appears in client listings while operat
 that no workers are available, so the pid applications use to address the resource does not
 change while its workers churn.
 
-The client creates a unique suffix at startup for default and dead letter producer names sent
-to the broker. Recreating a producer under the same client reuses its broker name, which keeps
-its key in the client's topic-epoch store stable. A new client gets a new suffix. Explicit
-producer names provide a stable broker identity across client restarts.
+The client creates a random instance ID at startup. Default and dead letter producer names
+sent to the broker use this ID as a suffix. Recreating a producer under the same client
+reuses its broker name and its key in the client's topic-epoch store. Restarting the client
+creates a new instance ID and epoch store. Explicit producer names provide a stable broker
+identity across client restarts.
 
 Consumer workers are `restart: :transient`: a callback can finish its worker with `:normal`,
 `:shutdown`, or `{:shutdown, reason}` and leave it absent. Every supervisory boundary above

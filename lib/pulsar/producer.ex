@@ -59,10 +59,10 @@ defmodule Pulsar.Producer do
     opts = Options.validate!(opts)
     client = Keyword.fetch!(opts, :client)
 
-    with {:ok, scope} <- Client.producer_name_scope(client) do
+    with {:ok, instance_id} <- Client.instance_id(client) do
       name = id(opts)
       registration = {:via, Registry, {Client.registry(:producers, client), name}}
-      opts = Keyword.put_new_lazy(opts, :name, fn -> "#{name}-#{scope}" end)
+      opts = Keyword.put_new_lazy(opts, :name, fn -> "#{name}-#{instance_id}" end)
 
       Root.start_link(Worker, [name: registration], :producers, opts)
     end
@@ -76,8 +76,8 @@ defmodule Pulsar.Producer do
     opts = Options.validate!(opts)
     client = Keyword.fetch!(opts, :client)
 
-    with {:ok, scope} <- Client.producer_name_scope(client) do
-      Root.start_link(Worker, [], :producers, Keyword.put(opts, :name, "#{id(opts)}-#{scope}"))
+    with {:ok, instance_id} <- Client.instance_id(client) do
+      Root.start_link(Worker, [], :producers, Keyword.put(opts, :name, "#{id(opts)}-#{instance_id}"))
     end
   end
 

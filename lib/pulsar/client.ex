@@ -188,7 +188,7 @@ defmodule Pulsar.Client do
       broker_opts: build_broker_opts(opts),
       connection_slot_counter: :atomics.new(1, []),
       connections_per_broker: Keyword.fetch!(opts, :connections_per_broker),
-      producer_name_scope: Uniq.UUID.uuid4(),
+      instance_id: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false),
       restart_intensity: [
         worker: Keyword.fetch!(opts, :worker_restart_intensity),
         resource: Keyword.fetch!(opts, :resource_restart_intensity)
@@ -388,10 +388,10 @@ defmodule Pulsar.Client do
   def connections_per_broker(client_name), do: client_term(client_name, :connections_per_broker)
 
   @doc false
-  @spec producer_name_scope(atom()) :: {:ok, String.t()} | {:error, :client_not_found}
-  def producer_name_scope(client_name) do
+  @spec instance_id(atom()) :: {:ok, String.t()} | {:error, :client_not_found}
+  def instance_id(client_name) do
     case client_terms(client_name) do
-      %{producer_name_scope: scope} -> {:ok, scope}
+      %{instance_id: id} -> {:ok, id}
       _no_client -> {:error, :client_not_found}
     end
   end
