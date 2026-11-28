@@ -53,22 +53,39 @@ defmodule Pulsar.Protocol do
 
   # Protobuf does not enforce proto2 required fields when decoding, so an absent
   # one arrives as nil rather than an error. The structs decoded from a frame, and
-  # the types their own required fields point at, are checked against this.
-  @required_fields (for module <- [
-                          Binary.BaseCommand,
-                          Binary.BrokerEntryMetadata,
-                          Binary.MessageIdData,
-                          Binary.MessageMetadata
-                          | Map.keys(@type_by_module)
-                        ],
-                        into: %{} do
-                      required =
-                        for {_tag, props} <- module.__message_props__().field_props,
-                            props.required?,
-                            do: props.name_atom
+  # every type reachable from them through required message fields, are checked
+  # against this. Walking the schema keeps the check complete as the protocol grows.
+  @required_fields (
+                     required_props = fn module ->
+                       for {_tag, props} <- module.__message_props__().field_props,
+                           props.required?,
+                           do: props
+                     end
 
-                      {module, required}
-                    end)
+                     collect = fn
+                       _collect, [], acc ->
+                         acc
+
+                       collect, [module | rest], acc when is_map_key(acc, module) ->
+                         collect.(collect, rest, acc)
+
+                       collect, [module | rest], acc ->
+                         props = required_props.(module)
+                         nested = for %{embedded?: true, type: type} <- props, do: type
+
+                         collect.(collect, nested ++ rest, Map.put(acc, module, Enum.map(props, & &1.name_atom)))
+                     end
+
+                     collect.(
+                       collect,
+                       [
+                         Binary.BaseCommand,
+                         Binary.BrokerEntryMetadata,
+                         Binary.MessageMetadata | Map.keys(@type_by_module)
+                       ],
+                       %{}
+                     )
+                   )
 
   @doc """
   The highest protocol version the vendored schema declares.

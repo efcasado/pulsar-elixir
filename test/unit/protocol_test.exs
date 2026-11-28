@@ -460,6 +460,22 @@ defmodule Pulsar.ProtocolTest do
       assert Protocol.decode(command_only_frame(command)) == {:error, :malformed_command}
     end
 
+    test "rejects a command whose required nested message lacks its own required fields" do
+      # type: SCALABLE_TOPIC_ASSIGNMENT_UPDATE, scalableTopicAssignmentUpdate:
+      # CommandScalableTopicAssignmentUpdate{consumer_id: 1, assignment: <<>>}, whose
+      # ScalableConsumerAssignment has no layout_epoch. Hand-encoded for the same reason.
+      command = <<8, 75, 0xDA, 0x04, 4, 8, 1, 18, 0>>
+
+      assert %BaseCommand{
+               type: :SCALABLE_TOPIC_ASSIGNMENT_UPDATE,
+               scalableTopicAssignmentUpdate: %Binary.CommandScalableTopicAssignmentUpdate{
+                 assignment: %Binary.ScalableConsumerAssignment{layout_epoch: nil}
+               }
+             } = BaseCommand.decode(command)
+
+      assert Protocol.decode(command_only_frame(command)) == {:error, :malformed_command}
+    end
+
     test "flags a message frame whose metadata is missing its required fields" do
       command =
         BaseCommand.encode(%BaseCommand{
