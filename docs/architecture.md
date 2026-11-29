@@ -299,14 +299,22 @@ with entry-bucket dispatch. The controller reopens its registration after connec
 with the same name, leaving workers on healthy broker connections in place.
 
 The segment supervisor is still the worker's restart boundary. On assignment revocation the
-controller marks the segment as unavailable for delivery, including to any replacement worker.
-The existing worker finishes acknowledging what it delivered, waits for broker acknowledgement
-receipts and closes the subscription. The controller then removes its supervisor and can attach
-a replacement in the new mode. It can process further assignments and start other assigned
-segments while this handoff is in progress. Readiness waits for all these drains to finish.
+controller asks the worker to drain. The worker stops delivering, finishes acknowledging what it
+delivered, waits for broker acknowledgement receipts, closes the subscription and exits with
+`{:shutdown, :segment_released}`. The controller then removes its supervisor and can attach a
+replacement in the new mode. A worker that fails while draining is removed too; its supervisor
+may restart it before then, so deliveries it had not acknowledged can be seen twice. Any other
+successful exit is a deliberate callback completion, which stays stopped while its segment
+stays assigned, even in another mode. The controller can process further assignments and start
+other assigned segments while this handoff is in progress. Readiness waits for all these drains
+to finish.
 When a broker reports a conflict that can occur during handoff, the segment worker retries with
 backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
 any other holder of that subscription. `await_ready/2` bounds how long the caller waits.
+
+A consumer that stops deregisters once, after any registration still in flight is answered or
+times out. If that fails, a warning is logged and the broker keeps the registration until the
+connection closes and its disconnect grace period passes, as with the Java client.
 
 A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
 worker abnormally. The broker connection closes the subscription and outstanding deliveries

@@ -114,7 +114,7 @@ defmodule Pulsar.Topology.Controller do
       when is_map_key(drains, ref) do
     {child_id, drains} = Map.pop!(drains, ref)
 
-    if !(graceful_exit?(reason) and completed_segment?(child_id, state.stream.assignment)) do
+    if !(callback_completion?(reason) and assigned?(child_id, state.stream.assignment)) do
       :ok = Root.remove_segment(state.topology, child_id)
     end
 
@@ -313,42 +313,41 @@ defmodule Pulsar.Topology.Controller do
   end
 
   defp revoke_segments(state, existing, assignment, draining) do
-    Enum.reduce(existing, state.stream.drains, fn {key, {child_id, supervisor, gate}}, drains ->
-      if MapSet.member?(draining, child_id) or (Map.has_key?(assignment, key) and :atomics.get(gate, 1) == 0) do
+    Enum.reduce(existing, state.stream.drains, fn {key, {child_id, supervisor}}, drains ->
+      if MapSet.member?(draining, child_id) or Map.has_key?(assignment, key) do
         drains
       else
-        release_segment(state, child_id, Topology.partition_worker(supervisor), gate, drains)
+        release_segment(state, child_id, Topology.partition_worker(supervisor), drains)
       end
     end)
   end
 
-  # The gate is shared by any replacement. Pause delivery before asking the old worker to
-  # drain, and keep a deliberately completed worker stopped through a mode change.
-  defp release_segment(_state, child_id, worker, gate, drains) when is_pid(worker) do
-    :atomics.compare_exchange(gate, 1, 0, 1)
+  # A live worker stops delivering and releases its subscription once what it delivered is
+  # acknowledged. A worker its callback completed stays stopped while its segment is assigned,
+  # even when the segment changes mode.
+  defp release_segment(_state, child_id, worker, drains) when is_pid(worker) do
     monitor = Process.monitor(worker)
     Worker.drain(worker)
     Map.put(drains, monitor, child_id)
   end
 
-  defp release_segment(state, child_id, worker, gate, drains) do
-    if !(worker == :undefined and completed_segment?(child_id, state.stream.assignment)) do
-      :atomics.compare_exchange(gate, 1, 0, 1)
+  defp release_segment(state, child_id, worker, drains) do
+    if !(worker == :undefined and assigned?(child_id, state.stream.assignment)) do
       :ok = Root.remove_segment(state.topology, child_id)
     end
 
     drains
   end
 
-  defp completed_segment?({:segment, id, {:stream, topic, _ranges, gate}}, assignment) do
-    :atomics.get(gate, 1) != 2 and
-      Enum.any?(assignment, fn {{segment, name, _ranges}, _} ->
-        segment == id and name == topic
-      end)
+  defp assigned?({:segment, id, {:stream, topic, _ranges}}, assignment) do
+    Enum.any?(Map.keys(assignment), &match?({^id, ^topic, _ranges}, &1))
   end
 
-  defp graceful_exit?({:shutdown, _reason}), do: true
-  defp graceful_exit?(reason), do: reason in [:normal, :shutdown]
+  # A drained worker exits with {:shutdown, :segment_released}. Any other successful exit is a
+  # deliberate callback completion.
+  defp callback_completion?({:shutdown, :segment_released}), do: false
+  defp callback_completion?({:shutdown, _reason}), do: true
+  defp callback_completion?(reason), do: reason in [:normal, :shutdown]
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
   # the subscription has not read yet, and the broker drops a segment from the layout once its

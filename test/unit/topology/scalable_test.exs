@@ -129,11 +129,9 @@ defmodule Pulsar.Topology.ScalableTest do
 
     push_assignment(controller, leader, 2, 5, [])
     ref = Process.monitor(worker)
-    {_child_id, _worker, gate} = Root.stream_segments(root)[{9, assigned.segment_topic, assigned.bucket_ranges}]
-    assert :atomics.get(gate, 1) == 1
     assert GenServer.call(controller, :status) == :initializing
-    GenServer.stop(worker)
-    assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+    GenServer.stop(worker, {:shutdown, :segment_released})
+    assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, :segment_released}}
     assert :ok = Topology.await_ready(root, 1_000)
     assert Topology.workers(root) == []
   end
@@ -196,7 +194,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
     push_assignment(controller, broker, 2, 0, [segment])
 
-    [{_key, {child, supervisor, _gate}}] = Enum.to_list(Root.stream_segments(root))
+    [{_key, {child, supervisor}}] = Enum.to_list(Root.stream_segments(root))
     [worker] = Topology.workers(root)
     GenServer.stop(worker)
     assert Topology.partition_worker(supervisor) == :undefined
@@ -204,8 +202,42 @@ defmodule Pulsar.Topology.ScalableTest do
     shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
     push_assignment(controller, broker, 2, 0, [shared])
 
-    assert [{_key, {^child, ^supervisor, _gate}}] = Enum.to_list(Root.stream_segments(root))
+    assert [{_key, {^child, ^supervisor}}] = Enum.to_list(Root.stream_segments(root))
     assert Topology.workers(root) == []
+  end
+
+  test "replaces a released stream worker in the segment's new mode" do
+    broker = fake_broker()
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    push(controller, broker, update(1, 0, []))
+
+    segment = %Proto.ScalableAssignedSegment{
+      segment_id: 0,
+      segment_topic: "segment://public/default/orders/0000-ffff-0"
+    }
+
+    push_assignment(controller, broker, 2, 0, [segment])
+    [worker] = Topology.workers(root)
+    ref = Process.monitor(worker)
+
+    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+    push_assignment(controller, broker, 2, 1, [shared])
+    assert GenServer.call(controller, :status) == :initializing
+
+    GenServer.stop(worker, {:shutdown, :segment_released})
+    assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, :segment_released}}
+    assert :ok = Topology.await_ready(root, 1_000)
+    assert %{0 => worker_opts} = segment_opts(root)
+    assert worker_opts[:subscription_type] == :key_shared
+    assert worker_opts[:bucket_ranges] == shared.bucket_ranges
   end
 
   defp push_assignment(controller, broker, id, epoch, segments) do

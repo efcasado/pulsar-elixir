@@ -72,7 +72,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     refute_receive {:started, _worker, %{subscription_type: :key_shared}}, 500
 
     assert :ok = StreamConsumer.ack(exclusive, id)
-    assert_receive {:DOWN, ^monitor, :process, ^exclusive, :normal}, 15_000
+    assert_receive {:DOWN, ^monitor, :process, ^exclusive, {:shutdown, :segment_released}}, 15_000
 
     assert_receive {:started, worker1, %{segment: 0, subscription_type: :key_shared}}, 15_000
     assert_receive {:started, worker2, %{segment: 0, subscription_type: :key_shared}}, 15_000

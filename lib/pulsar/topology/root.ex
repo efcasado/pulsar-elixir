@@ -184,10 +184,10 @@ defmodule Pulsar.Topology.Root do
 
   @doc false
   def stream_segments(root) do
-    for {{:segment, id, {:stream, topic, ranges, gate}} = child_id, supervisor, :supervisor, _} <-
+    for {{:segment, id, {:stream, topic, ranges}} = child_id, supervisor, :supervisor, _} <-
           Supervisor.which_children(root),
         into: %{} do
-      {{id, topic, ranges}, {child_id, supervisor, gate}}
+      {{id, topic, ranges}, {child_id, supervisor}}
     end
   end
 
@@ -275,14 +275,12 @@ defmodule Pulsar.Topology.Root do
   # broker creates segment topics; one a worker created after the broker deleted it would hide
   # that its messages are gone.
   defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, %{worker: worker, opts: opts}) do
-    gate = :atomics.new(1, [])
-    child_id = {:segment, id, {:stream, topic, ranges, gate}}
+    child_id = {:segment, id, {:stream, topic, ranges}}
 
     opts =
       opts
       |> segment_options(id, topic)
       |> Keyword.merge(
-        stream_gate: gate,
         bucket_ranges: ranges,
         subscription_type: if(ranges == [], do: :exclusive, else: :key_shared),
         ack_type: if(ranges == [], do: :cumulative, else: :individual)

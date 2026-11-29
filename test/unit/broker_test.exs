@@ -411,33 +411,51 @@ defmodule Pulsar.BrokerTest do
       assert broker.requests == %{}
     end
 
-    test "retries a clean leave after a temporary broker rejection", %{broker: broker, server: server} do
+    test "sends a clean leave once and reports its failure", %{broker: broker, server: server} do
       id = 7
       broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :subscribed}}}
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id, request_id: request}} = read_command(server)
 
       error = %Proto.CommandError{request_id: request, error: :UnknownError, message: "metadata store unavailable"}
-      assert {:keep_state, broker} = Broker.connected(:internal, {:command, error}, broker)
-      assert_receive {:retry_scalable_leave, _socket, ^id, 1} = retry
-      assert {:keep_state, _broker} = Broker.connected(:info, retry, broker)
-      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+
+      log =
+        capture_log(fn ->
+          assert {:keep_state, broker} = Broker.connected(:internal, {:command, error}, broker)
+          assert broker.requests == %{}
+        end)
+
+      assert log =~ "Clean scalable consumer leave failed"
+      assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
     end
 
-    test "repeats clean leave when closing before the broker has confirmed registration", %{
+    test "leaves only after the broker has answered an in-flight registration", %{
       broker: broker,
       server: server
     } do
       id = 7
       broker = %{broker | request_timeout: 1_000, scalable_topic_sessions: %{id => {self(), make_ref(), :subscribing}}}
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
-      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+      assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
 
       assignment = %Proto.ScalableConsumerAssignment{layout_epoch: 1}
       response = %Proto.CommandScalableTopicSubscribeResponse{request_id: id, assignment: assignment}
       assert {:keep_state, broker} = Broker.connected(:internal, {:command, response}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
       assert broker.scalable_topic_sessions == %{}
+    end
+
+    test "leaves at the request timeout when an in-flight registration is never answered", %{
+      broker: broker,
+      server: server
+    } do
+      id = 7
+      broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :closing}}}
+      assert {:keep_state, broker} = Broker.connected(:info, {:expire_scalable_session, id}, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+      assert broker.scalable_topic_sessions == %{}
+
+      assert :keep_state_and_data = Broker.connected(:info, {:expire_scalable_session, id}, broker)
     end
 
     test "drops an update for a session it does not know" do
