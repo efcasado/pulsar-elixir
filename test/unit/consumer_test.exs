@@ -47,6 +47,7 @@ defmodule Pulsar.ConsumerTest do
 
     test "returns the exit reason when the worker exits before replying" do
       for {acknowledge, reason} <- [
+            {&Consumer.ack/2, :normal},
             {&Consumer.ack/2, {:shutdown, :finished}},
             {&Consumer.nack/2, :broker_crashed}
           ] do
@@ -59,6 +60,18 @@ defmodule Pulsar.ConsumerTest do
 
         assert acknowledge.(worker, [@message_id]) == {:error, reason}
       end
+    end
+
+    test "returns an error when the worker does not reply before the call times out" do
+      worker = start_supervised!({Agent, fn -> nil end})
+      :ok = :sys.suspend(worker)
+
+      calls = [
+        Task.async(fn -> Consumer.ack(worker, @message_id) end),
+        Task.async(fn -> Consumer.nack(worker, @message_id) end)
+      ]
+
+      assert Task.await_many(calls, 10_000) == [{:error, :timeout}, {:error, :timeout}]
     end
 
     test "preserves the calling_self exit for calls from the worker itself" do
