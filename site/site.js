@@ -1,29 +1,74 @@
-const transcript = document.querySelector("#iex-transcript");
-const scrollHint = document.querySelector(".terminal-scroll-hint");
+const root = document.documentElement;
+const header = document.querySelector(".site-header");
+const footer = document.querySelector(".site-footer");
+const main = document.querySelector("main");
+const sections = [...main.querySelectorAll(":scope > section")];
+const scrollHint = document.querySelector(".message-scroll-hint");
+const messageFigure = document.querySelector(".message-figure");
 const messagePath = document.querySelector(".message-path");
-let messageFrame = null;
+const scrollMotion = window.matchMedia("(prefers-reduced-motion: no-preference)");
+let pageFrame = null;
+let topInset = 0;
+let bottomInset = 0;
 
-function updateMessagePosition() {
-  messageFrame = null;
-  const distance = transcript.scrollHeight - transcript.clientHeight;
-  const scrollable = distance > 0;
-  messagePath.classList.toggle("is-scroll-linked", scrollable);
-  scrollHint.hidden = !scrollable;
-  if (!scrollable) return;
+function unitProgress(value) {
+  return Math.max(0, Math.min(1, value));
+}
 
-  const progress = Math.max(0, Math.min(1, transcript.scrollTop / distance));
+function updatePageMotion() {
+  pageFrame = null;
+  if (!scrollMotion.matches) return;
+
+  const top = topInset;
+  const bottom = window.innerHeight - bottomInset;
+  const height = Math.max(1, bottom - top);
+  // Measure the sections, then translate their contents so the motion never changes these bounds.
+  const bounds = sections.map(section => section.getBoundingClientRect());
+  const figure = messageFigure.getBoundingClientRect();
+  const scrollTop = window.scrollY;
+  const scrollEnd = root.scrollHeight - window.innerHeight;
+
+  sections.forEach((section, index) => {
+    const { top: sectionTop, bottom: sectionBottom, height: sectionHeight } = bounds[index];
+    const entering = unitProgress((bottom - sectionTop) / Math.min(sectionHeight, height * 0.6));
+    const leaving = 1 - unitProgress((sectionBottom - top) / Math.min(sectionHeight, height * 0.45));
+    const offset = (1 - entering) * 28 - leaving * 18;
+    section.style.setProperty("--section-offset", `${offset}px`);
+  });
+
+  const figureCenter = scrollTop + figure.top + figure.height / 2;
+  const mintStart = Math.max(0, figureCenter - bottom + height * 0.12);
+  const mintTravel = Math.max(1, Math.min(height * 0.76, scrollEnd - mintStart));
+  const progress = unitProgress((scrollTop - mintStart) / mintTravel);
   // The producer and consumer are centered in the first and third columns.
-  const position = (1 + 4 * progress) * 100 / 6;
-  messagePath.style.setProperty("--message-position", `${position}%`);
+  messagePath.style.setProperty("--message-position", `${(1 + 4 * progress) * 100 / 6}%`);
 }
 
-function scheduleMessagePosition() {
-  if (messageFrame === null) messageFrame = requestAnimationFrame(updateMessagePosition);
+function schedulePageMotion() {
+  if (scrollMotion.matches && pageFrame === null) {
+    pageFrame = requestAnimationFrame(updatePageMotion);
+  }
 }
 
-transcript.addEventListener("scroll", scheduleMessagePosition, { passive: true });
-new ResizeObserver(scheduleMessagePosition).observe(transcript);
-updateMessagePosition();
+function updatePageInsets() {
+  root.classList.toggle("has-tall-bars", header.offsetHeight + footer.offsetHeight > window.innerHeight * 0.3);
+  topInset = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
+  bottomInset = getComputedStyle(footer).position === "sticky" ? footer.offsetHeight : 0;
+  root.style.setProperty("--header-height", `${topInset}px`);
+  root.style.setProperty("--footer-height", `${bottomInset}px`);
+  schedulePageMotion();
+}
+
+const chromeObserver = new ResizeObserver(updatePageInsets);
+chromeObserver.observe(header);
+chromeObserver.observe(footer);
+new ResizeObserver(schedulePageMotion).observe(main);
+window.addEventListener("scroll", schedulePageMotion, { passive: true });
+window.addEventListener("resize", updatePageInsets);
+scrollMotion.addEventListener("change", schedulePageMotion);
+messagePath.classList.add("is-scroll-linked");
+scrollHint.hidden = false;
+updatePageInsets();
 
 const features = document.querySelector("#feature-list");
 let featureDrag = null;

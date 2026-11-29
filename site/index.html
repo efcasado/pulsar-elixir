@@ -33,11 +33,8 @@
 
       <section class="demo" aria-label="Publish and consume a message in IEx">
         <div class="terminal">
-          <div class="terminal-header">
-            <span>IEx · installed client and local broker</span>
-            <span class="terminal-scroll-hint" hidden>Scroll to trace the message</span>
-          </div>
-          <pre id="iex-transcript" tabindex="0" aria-label="Example IEx transcript"><code><span class="syntax-prompt">iex&gt;</span> topic = <span class="syntax-string">"persistent://public/default/hello"</span>
+          <div class="terminal-header">IEx · installed client and local broker</div>
+          <pre aria-label="Example IEx transcript"><code><span class="syntax-prompt">iex&gt;</span> topic = <span class="syntax-string">"persistent://public/default/hello"</span>
 <span class="syntax-prompt">iex&gt;</span> host = <span class="syntax-string">"pulsar://127.0.0.1:6650"</span>
 <span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Client</span>.start_link(<span class="syntax-atom">host:</span> host)
 
@@ -63,6 +60,7 @@ Received: Hello, Pulsar!</span></code></pre>
         </div>
 
         <figure class="message-figure" aria-label="How a message moves through Pulsar">
+          <figcaption class="message-scroll-hint" hidden>Scroll the page to trace the message</figcaption>
           <ol class="message-path" role="list">
             <li>
               <div class="flow-symbol"><img class="client-mark" src="mark.png" width="128" height="128" alt=""></div>
@@ -242,9 +240,11 @@ Received: Hello, Pulsar!</span></code></pre>
       </section>
     </main>
 
-    <footer class="container site-footer">
-      <a href="https://github.com/efcasado/pulsar-elixir/blob/main/LICENSE">MIT license</a>
-      <p class="trademark">Apache Pulsar and its logo are trademarks of the <a href="https://www.apache.org/">Apache Software Foundation</a>.</p>
+    <footer class="site-footer">
+      <div class="container footer-content">
+        <a href="https://github.com/efcasado/pulsar-elixir/blob/main/LICENSE">MIT license</a>
+        <p class="trademark">Apache Pulsar and its logo are trademarks of the <a href="https://www.apache.org/">Apache Software Foundation</a>.</p>
+      </div>
     </footer>
   </body>
 </html>
