@@ -6,7 +6,20 @@
     <meta name="description" content="Publish and consume messages on Apache Pulsar from your Elixir applications.">
     <meta name="theme-color" content="#faf8fe">
     <title>pulsar-elixir · Apache Pulsar for Elixir</title>
+    <link rel="canonical" href="https://efcasado.github.io/pulsar-elixir/">
     <link rel="icon" type="image/png" href="mark.png">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="pulsar-elixir">
+    <meta property="og:title" content="Pulsar for Elixir">
+    <meta property="og:description" content="Publish and consume messages on Apache Pulsar from your Elixir applications.">
+    <meta property="og:url" content="https://efcasado.github.io/pulsar-elixir/">
+    <meta property="og:image" content="https://efcasado.github.io/pulsar-elixir/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="pulsar-elixir: a message travels from a producer through an Apache Pulsar topic to a consumer.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles.css">
     <script>document.documentElement.classList.remove("no-js")</script>
     <script src="site.js" defer></script>
@@ -36,6 +49,14 @@
           <div class="actions">
             <a class="button" href="https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fefcasado%2Fpulsar-elixir%2Fmain%2Ftutorials%2Ffirst-message.livemd">Run in Livebook</a>
           </div>
+          <div class="install">
+            <code id="install-dep">{:pulsar, "~> 3.3.1", hex: :pulsar_elixir}</code> <!-- x-release-please-version -->
+            <button type="button" class="copy-button" data-copy="install-dep" aria-label="Copy the mix dependency" hidden>
+              <svg class="icon-copy" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+              <svg class="icon-check" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M20 6 9 17l-5-5"/></svg>
+            </button>
+            <span class="visually-hidden" role="status" id="copy-status"></span>
+          </div>
         </div>
         <span class="scroll-cue" aria-hidden="true"></span>
       </section>
@@ -45,6 +66,7 @@
         <div class="stage">
           <div class="container stage-inner demo-layout">
             <div class="demo-intro reveal">
+              <p class="eyebrow">Quick start</p>
               <h2 id="demo-title">Your first message</h2>
               <p class="section-lede">Subscribe, publish, receive. All from IEx.</p>
             </div>
@@ -118,6 +140,7 @@
         <div class="stage">
           <div class="stage-inner features-layout">
             <div class="container section-heading reveal">
+              <p class="eyebrow">Batteries included</p>
               <h2 id="features-title">Features</h2>
             </div>
             <div class="feature-window reveal">
@@ -125,8 +148,13 @@
               <ul class="feature-track" role="list" aria-labelledby="features-title">
                 <li class="feature">
                   <img src="icons/inbox.png" width="44" height="44" alt="">
-                  <h3>Broadway and streams</h3>
-                  <p>Consume with the <a href="https://pulsar-elixir.hexdocs.pm/reader.html">Reader API</a> or the <a href="https://github.com/efcasado/off_broadway_pulsar">Broadway integration</a>.</p>
+                  <h3><a href="https://pulsar-elixir.hexdocs.pm/reader.html">Readers and streams</a></h3>
+                  <p>Read a topic from any position as an Elixir stream.</p>
+                </li>
+                <li class="feature">
+                  <img src="icons/workflow.png" width="44" height="44" alt="">
+                  <h3><a href="https://github.com/efcasado/off_broadway_pulsar">Broadway</a></h3>
+                  <p>Build data pipelines with the Broadway producer.</p>
                 </li>
                 <li class="feature">
                   <img src="icons/network.png" width="44" height="44" alt="">
@@ -195,6 +223,7 @@
         <div class="stage">
           <div class="container stage-inner subscriptions-layout">
             <div class="sub-side reveal">
+              <p class="eyebrow">Delivery</p>
               <h2 id="subscriptions-title">Subscription types</h2>
               <div class="sub-tabs" role="group" aria-label="Subscription type">
                 <button type="button" data-mode="exclusive" aria-pressed="true">Exclusive</button>
@@ -219,6 +248,11 @@
                     <li class="token" data-key="blue"><b>6</b>blue</li>
                   </ol>
                 </div>
+                <svg class="fork" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                  <path class="fork-stem" d="M50 0V12"/>
+                  <path class="fork-a" d="M50 12H25V24"/>
+                  <path class="fork-b" d="M50 12H75V24"/>
+                </svg>
                 <div class="lane lane-consumer">
                   <div class="lane-heading">
                     <h3 id="lane-a">Consumer A</h3>
@@ -244,11 +278,29 @@
           </div>
         </div>
       </section>
+
+      <!-- Closing call to action -->
+      <section class="closing" aria-labelledby="closing-title">
+        <div class="container closing-inner reveal">
+          <h2 id="closing-title">Ready to send your first message?</h2>
+          <p class="section-lede">Follow the tutorial against a local broker, or dive into the guides.</p>
+          <div class="actions">
+            <a class="button" href="https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fefcasado%2Fpulsar-elixir%2Fmain%2Ftutorials%2Ffirst-message.livemd">Run in Livebook</a>
+            <a class="button button-secondary" href="https://pulsar-elixir.hexdocs.pm/">Read the docs</a>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="site-footer">
       <div class="container footer-content">
-        <a href="https://github.com/efcasado/pulsar-elixir/blob/main/LICENSE">MIT license</a>
+        <nav class="footer-links" aria-label="Footer">
+          <a href="https://pulsar-elixir.hexdocs.pm/">Docs</a>
+          <a href="https://hex.pm/packages/pulsar_elixir">Hex</a>
+          <a href="https://github.com/efcasado/pulsar-elixir">GitHub</a>
+          <a href="https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fefcasado%2Fpulsar-elixir%2Fmain%2Ftutorials%2Ffirst-message.livemd">Tutorial</a>
+          <a href="https://github.com/efcasado/pulsar-elixir/blob/main/LICENSE">MIT license</a>
+        </nav>
         <p>Apache Pulsar and its logo are trademarks of the <a href="https://www.apache.org/">Apache Software Foundation</a>.</p>
       </div>
     </footer>

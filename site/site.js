@@ -50,6 +50,7 @@ const terminalBody = terminal.querySelector(".terminal-body");
 const code = terminal.querySelector(".code");
 const steps = [...demoEl.querySelectorAll(".step")];
 const flow = demoEl.querySelector(".flow");
+const flowNodes = Object.fromEntries([...flow.querySelectorAll(".flow-node")].map((node) => [node.dataset.node, node]));
 const flowMessage = flow.querySelector(".flow-message");
 const flowCaption = flow.querySelector(".flow-caption");
 // Share of the pinned scroll distance given to each step. Publishing gets more
@@ -95,6 +96,11 @@ function renderDemo(index, fraction) {
     step.classList.toggle("is-current", i === index);
   }
   flow.dataset.step = index;
+  // The topic is up once the client connects; the consumer subscribes before
+  // the producer starts.
+  flowNodes.topic.classList.add("is-on");
+  flowNodes.consumer.classList.toggle("is-on", index >= 2);
+  flowNodes.producer.classList.toggle("is-on", index >= 3);
   flowMessage.style.setProperty("--at", at);
   flowCaption.textContent = steps[index].dataset.caption;
 }
@@ -199,6 +205,19 @@ const tokens = [...queue.children];
 const deliverButton = subsEl.querySelector("#deliver-next");
 const resetButton = subsEl.querySelector("#reset-routing");
 const announcement = subsEl.querySelector("#routing-announcement");
+const [forkStem, forkA, forkB] = board.querySelectorAll(".fork path");
+const OFFLINE = new Set(["Rejected", "Disconnected"]);
+let forkTimer = null;
+
+// Briefly light the branch a message travels along.
+function flashFork(branches) {
+  if (!branches.length || !motion.matches) return;
+  clearTimeout(forkTimer);
+  for (const path of [forkStem, forkA, forkB]) path.classList.toggle("is-hot", path === forkStem || branches.includes(path));
+  forkTimer = setTimeout(() => {
+    for (const path of [forkStem, forkA, forkB]) path.classList.remove("is-hot");
+  }, 420);
+}
 
 const MODES = {
   exclusive: {
@@ -234,6 +253,7 @@ function setLaneState(index, state) {
   pills[index].textContent = state;
   pills[index].dataset.state = state;
   consumerLanes[index].dataset.state = state;
+  [forkA, forkB][index].classList.toggle("is-off", OFFLINE.has(state));
 }
 
 // Move tokens with a FLIP animation so each message glides to its lane.
@@ -243,12 +263,15 @@ function renderRouting(next, animate) {
   const failedOver = mode === "failover" && step > FAILOVER_AT;
   const delivered = step - (failedOver ? 1 : 0);
   const before = animate && motion.matches ? new Map(tokens.map((token) => [token, token.getBoundingClientRect()])) : null;
+  const reached = new Set();
 
   for (const [index, token] of tokens.entries()) {
     const lane = index >= delivered ? queue : MODES[mode].toB(token, index) ? laneB : laneA;
     if (token.parentElement === lane) continue;
     const after = [...lane.children].find((other) => tokens.indexOf(other) > index);
     lane.insertBefore(token, after ?? null);
+    if (lane === laneA) reached.add(forkA);
+    if (lane === laneB) reached.add(forkB);
   }
 
   const [stateA, stateB] = failedOver ? ["Disconnected", "Active"] : MODES[mode].states;
@@ -259,6 +282,7 @@ function renderRouting(next, animate) {
   deliverButton.setAttribute("aria-disabled", step >= lastStep());
 
   if (!before) return;
+  flashFork([...reached]);
   for (const token of tokens) {
     const from = before.get(token);
     const to = token.getBoundingClientRect();
@@ -291,7 +315,7 @@ function selectMode(next) {
 const subscriptions = {
   el: subsEl,
   travel: 0,
-  measure: () => Math.round(tabs.length * Math.max(520, window.innerHeight * 0.85)),
+  measure: () => Math.round(tabs.length * Math.max(420, window.innerHeight * 0.6)),
   update(progress) {
     if (progress === null) return;
     const position = progress * tabs.length;
@@ -334,6 +358,30 @@ resetButton.addEventListener("click", () => {
 
 selectMode("exclusive");
 
+/* ---------- Install line ---------- */
+
+for (const button of document.querySelectorAll(".copy-button")) {
+  const source = document.getElementById(button.dataset.copy);
+  const status = document.querySelector("#copy-status");
+  let timer = null;
+  if (!navigator.clipboard) continue;
+  button.hidden = false;
+  button.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(source.textContent.trim());
+    } catch {
+      return;
+    }
+    button.classList.add("is-copied");
+    status.textContent = "Copied to clipboard.";
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      button.classList.remove("is-copied");
+      status.textContent = "";
+    }, 1600);
+  });
+}
+
 /* ---------- Layout and scrolling ---------- */
 
 const scenes = [demo, features, subscriptions];
@@ -348,6 +396,9 @@ function schedule() {
 }
 
 function layout() {
+  // Measuring briefly collapses the chapters, and the browser would clamp the
+  // scroll position to the shorter page.
+  const scrollTop = window.scrollY;
   headerHeight = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
   root.style.setProperty("--header-h", `${headerHeight}px`);
   root.classList.add("is-jumping");
@@ -365,6 +416,7 @@ function layout() {
   demoEl.classList.toggle("is-live", motion.matches);
   demoState = "";
   measureCode();
+  if (window.scrollY !== scrollTop) window.scrollTo({ top: scrollTop, behavior: "instant" });
   root.classList.remove("is-jumping");
   update();
 }
@@ -384,5 +436,25 @@ window.addEventListener("resize", onResize);
 motion.addEventListener("change", layout);
 wide.addEventListener("change", layout);
 new ResizeObserver(() => layout()).observe(header);
-document.fonts?.ready.then(layout);
+
+// Restore the scroll position on reload and back/forward ourselves: the
+// browser would restore it before the pinned chapters reach their full height.
+const navigation = performance.getEntriesByType("navigation")[0]?.type;
+const savedScroll = Number(sessionStorage.getItem("scrollY")) || 0;
+history.scrollRestoration = "manual";
+window.addEventListener("pagehide", () => sessionStorage.setItem("scrollY", String(Math.round(window.scrollY))));
+
+function restoreScroll() {
+  if (!savedScroll || location.hash || !["reload", "back_forward"].includes(navigation)) return;
+  window.scrollTo({ top: savedScroll, behavior: "instant" });
+}
+
 layout();
+if (document.fonts) {
+  document.fonts.ready.then(() => {
+    layout();
+    restoreScroll();
+  });
+} else {
+  restoreScroll();
+}
