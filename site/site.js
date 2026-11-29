@@ -1,320 +1,388 @@
+// Scroll-driven chapters for the landing page.
+//
+// Each `.scene` pins its `.stage` while the page scrolls through `--travel`
+// pixels, and maps that distance to 0..1 progress. A scene stays in normal
+// flow when its stage does not fit the viewport or the visitor prefers
+// reduced motion. The IEx walkthrough then follows the reading position, and
+// the subscription demo shows manual controls.
+//
+// When the IEx transcript is taller than its window, the page scroll slides
+// the text inside the window, so the shell never needs its own scrollbar.
+
 const root = document.documentElement;
 const header = document.querySelector(".site-header");
-const transcript = document.querySelector("#iex-transcript");
-const scrollHint = document.querySelector(".message-scroll-hint");
-const messagePath = document.querySelector(".message-path");
-const scrollMotion = window.matchMedia("(prefers-reduced-motion: no-preference)");
-let pageFrame = null;
+const motion = matchMedia("(prefers-reduced-motion: no-preference)");
+const wide = matchMedia("(min-width: 48rem)");
 
-function unitProgress(value) {
-  return Math.max(0, Math.min(1, value));
+const clamp01 = (value) => Math.max(0, Math.min(1, value));
+
+let headerHeight = 0;
+let frame = null;
+
+function sceneStart(scene) {
+  return window.scrollY + scene.el.getBoundingClientRect().top - headerHeight;
 }
 
-function updateMessagePosition() {
-  const travel = transcript.scrollHeight - transcript.clientHeight;
-  const scrollable = travel > 1;
-  messagePath.classList.toggle("is-scroll-linked", scrollable);
-  scrollHint.hidden = !scrollable;
-  if (!scrollable) return;
-
-  const progress = unitProgress(transcript.scrollTop / travel);
-  // The producer and consumer are centered in the first and third columns.
-  messagePath.style.setProperty("--message-position", `${(1 + 4 * progress) * 100 / 6}%`);
+function sceneProgress(scene) {
+  return clamp01((headerHeight - scene.el.getBoundingClientRect().top) / scene.travel);
 }
 
-const features = document.querySelector("#feature-list");
-let featureDrag = null;
-let draggedFeatures = false;
-
-function updateFeatureTrack() {
-  const scrollable = features.scrollWidth > features.clientWidth;
-  features.classList.toggle("is-draggable", scrollable);
-  features.tabIndex = scrollable ? 0 : -1;
-}
-
-features.addEventListener("pointerdown", (event) => {
-  if (!event.isPrimary || event.button !== 0 || featureDrag) return;
-  draggedFeatures = false;
-  if (event.pointerType !== "mouse" || !features.classList.contains("is-draggable")) return;
-
-  featureDrag = {
-    pointerId: event.pointerId,
-    startX: event.clientX,
-    startOffset: features.scrollLeft,
-  };
-});
-
-window.addEventListener("pointermove", (event) => {
-  if (event.pointerId !== featureDrag?.pointerId) return;
-  if (!(event.buttons & 1)) {
-    endFeatureDrag(event);
-    return;
-  }
-  const distance = event.clientX - featureDrag.startX;
-  if (!draggedFeatures && Math.abs(distance) < 6) return;
-
-  if (!draggedFeatures) {
-    features.setPointerCapture(event.pointerId);
-    features.classList.add("is-dragging");
-    features.focus({ preventScroll: true });
-    draggedFeatures = true;
-  }
-  features.scrollLeft = featureDrag.startOffset - distance;
-});
-
-function endFeatureDrag(event) {
-  if (event && event.pointerId !== featureDrag?.pointerId) return;
-  featureDrag = null;
-  features.classList.remove("is-dragging");
-}
-
-window.addEventListener("pointerup", endFeatureDrag);
-window.addEventListener("pointercancel", endFeatureDrag);
-window.addEventListener("blur", () => endFeatureDrag());
-features.addEventListener("lostpointercapture", endFeatureDrag);
-features.addEventListener("dragstart", (event) => {
-  if (featureDrag) event.preventDefault();
-});
-features.addEventListener("selectstart", (event) => {
-  if (featureDrag) event.preventDefault();
-});
-features.addEventListener("click", (event) => {
-  if (!draggedFeatures || event.detail === 0) return;
-  // Some browsers still dispatch a click on the original card after a drag.
-  event.preventDefault();
-  event.stopPropagation();
-}, true);
-new ResizeObserver(updateFeatureTrack).observe(features);
-updateFeatureTrack();
-
-const featureChapter = document.querySelector("#feature-chapter");
-const subscriptionChapter = document.querySelector("#subscription-chapter");
-const subscriptionPanel = subscriptionChapter.firstElementChild;
-const selector = document.querySelector(".subscription-selector");
-const modeButtons = [...selector.querySelectorAll("button")];
-const demo = document.querySelector("#subscription-demo");
-const description = demo.querySelector(".subscription-description");
-const [queue, consumerA, consumerB] = demo.querySelectorAll(".message-list");
-const [stateA, stateB] = demo.querySelectorAll(".lane-state");
-const messages = [...queue.children];
-const deliver = demo.querySelector("#deliver-message");
-const reset = demo.querySelector("#reset-routing");
-const [statusMode, status] = demo.querySelector(".routing-status").children;
-const routingAnnouncement = demo.querySelector("#routing-announcement");
-
-const states = {
-  exclusive: ["Connected", "Rejected"],
-  shared: ["Connected", "Connected"],
-  key_shared: ["Connected", "Connected"],
-  failover: ["Active", "Standby"],
-};
-
-let mode = "shared";
-let step = -1;
-let chapterTop = 0;
-let chapterRoom = 0;
-let featureTravel = 0;
-let lastFeatureProgress = null;
-let subscriptionRunway = 0;
-let subscriptionTravel = 0;
-let scene = -1;
-let sceneDirection = 1;
-
-function eventCount(type) {
-  return messages.length + (type === "failover" ? 1 : 0);
-}
-
-function routesToB(type, message, index) {
-  switch (type) {
-    case "shared": return index % 2 === 1;
-    case "key_shared": return message.dataset.key === "blue";
-    case "failover": return index >= 3;
-    default: return false;
-  }
-}
-
-function renderRouting(position) {
-  if (step === position) return;
-  step = position;
-  const failedOver = mode === "failover" && step > 3;
-  const delivered = step - (failedOver ? 1 : 0);
-
-  for (const [index, message] of messages.entries()) {
-    const lane = index >= delivered ? queue : routesToB(mode, message, index) ? consumerB : consumerA;
-    if (message.parentElement === lane) continue;
-
-    const after = [...lane.children].find(child => messages.indexOf(child) > index);
-    lane.insertBefore(message, after ?? null);
-    message.classList.toggle("is-delivered", lane !== queue);
-  }
-
-  [stateA.textContent, stateB.textContent] = failedOver ? ["Disconnected", "Active"] : states[mode];
-  deliver.textContent = mode === "failover" && step === 3 ? "Fail over" : "Deliver next";
-  deliver.setAttribute("aria-disabled", step >= eventCount(mode));
-  statusMode.textContent = "";
-
-  const remaining = messages.length - delivered;
-  if (mode === "failover" && step === 4) {
-    status.textContent = "A disconnected. B takes over.";
-  } else if (delivered === 0) {
-    status.textContent = `${remaining} messages ready to deliver.`;
-  } else {
-    const message = messages[delivered - 1];
-    const consumer = message.parentElement === consumerB ? "B" : "A";
-    const summary = remaining ? `${remaining} remaining.` : "All delivered.";
-    status.textContent = `${message.textContent} to Consumer ${consumer}. ${summary}`;
-  }
-}
-
-function selectMode(button) {
-  mode = button.dataset.mode;
-  for (const option of modeButtons) option.setAttribute("aria-pressed", option === button);
-  description.textContent = document.querySelector(`#mode-${mode}`).textContent;
-  step = -1;
-  renderRouting(0);
-  statusMode.textContent = `${button.textContent} selected. ${description.textContent} `;
-}
-
-function chapterStart(chapter) {
-  return window.scrollY + chapter.getBoundingClientRect().top - chapterTop;
-}
-
-function chapterProgress(chapter, travel) {
-  return unitProgress((window.scrollY - chapterStart(chapter)) / travel);
-}
-
-function jumpToSubscription(fraction) {
-  const offset = subscriptionTravel * unitProgress(fraction / modeButtons.length);
-  window.scrollTo({ top: Math.ceil(chapterStart(subscriptionChapter) + offset), behavior: "instant" });
-  scheduleDeck();
-}
-
-function playSubscriptions(progress) {
-  const position = progress * modeButtons.length;
-  const index = Math.min(Math.floor(position), modeButtons.length - 1);
-  const button = modeButtons[index];
-
-  if (scene !== index) {
-    // Enter each type with an empty board even when arriving from the following type.
-    sceneDirection = scene >= 0 && index < scene ? -1 : 1;
-    scene = index;
-    selectMode(button);
-  }
-
-  // Reversing direction within a type rewinds from the side where it was entered.
-  const fraction = position - index;
-  const localProgress = sceneDirection === 1 ? fraction : 1 - fraction;
-  const last = eventCount(button.dataset.mode);
-  renderRouting(Math.min(last, Math.floor(localProgress * (last + 1))));
-}
-
-function updateDeck() {
-  pageFrame = null;
-  updateMessagePosition();
-
-  if (featureTravel) {
-    const progress = chapterProgress(featureChapter, featureTravel);
-    const focus = document.activeElement;
-    const hasKeyboardFocus = features.contains(focus) && focus.matches(":focus-visible");
-    if (progress !== lastFeatureProgress && !featureDrag && !hasKeyboardFocus) {
-      features.scrollLeft = progress * (features.scrollWidth - features.clientWidth);
-    }
-    lastFeatureProgress = progress;
-  }
-
-  if (subscriptionTravel) {
-    if (subscriptionChapter.getBoundingClientRect().top >= window.innerHeight) {
-      scene = -1;
-      return;
-    }
-    playSubscriptions(chapterProgress(subscriptionChapter, subscriptionTravel));
-  }
-}
-
-function scheduleDeck() {
-  if (pageFrame === null) pageFrame = requestAnimationFrame(updateDeck);
-}
-
-function setChapterTravel(chapter, travel) {
-  chapter.style.setProperty("--scroll-travel", `${travel}px`);
-  chapter.classList.toggle("is-scroll-driven", travel > 0);
-  if (travel > 0 && chapter.firstElementChild.offsetHeight > chapterRoom) {
-    chapter.classList.remove("is-scroll-driven");
-    return 0;
-  }
-  return travel;
-}
-
-function updateSubscriptionBounds() {
-  if (!subscriptionChapter.classList.contains("is-scroll-driven")) return;
-
-  const endOfPage = root.scrollHeight - window.innerHeight;
-  const availableTravel = endOfPage - chapterStart(subscriptionChapter);
-  subscriptionTravel = Math.min(subscriptionRunway, Math.max(0, availableTravel));
-  if (subscriptionPanel.offsetHeight > chapterRoom || subscriptionTravel < modeButtons.length * 64) {
-    subscriptionTravel = 0;
-    subscriptionChapter.classList.remove("is-scroll-driven");
-    status.parentElement.setAttribute("aria-live", "polite");
-    scene = -1;
-  }
-  scheduleDeck();
-}
-
-function updateDeckLayout() {
-  const headerHeight = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
-  root.style.setProperty("--header-height", `${headerHeight}px`);
-  chapterTop = headerHeight + 12;
-  root.style.setProperty("--chapter-top", `${chapterTop}px`);
-  chapterRoom = window.innerHeight - chapterTop - 12;
-  const overflow = features.scrollWidth - features.clientWidth;
-  const featureDistance = scrollMotion.matches && overflow > 1 ? Math.max(520, Math.min(1200, overflow * 0.48)) : 0;
-  const sceneDistance = Math.max(560, Math.min(880, window.innerHeight * 0.95));
-  const subscriptionDistance = scrollMotion.matches ? modeButtons.length * sceneDistance : 0;
-
-  featureTravel = setChapterTravel(featureChapter, featureDistance);
-  lastFeatureProgress = null;
-  subscriptionRunway = setChapterTravel(subscriptionChapter, subscriptionDistance);
-  subscriptionTravel = subscriptionRunway;
-  updateSubscriptionBounds();
-  status.parentElement.setAttribute("aria-live", subscriptionTravel ? "off" : "polite");
-  if (!subscriptionTravel) scene = -1;
-  scheduleDeck();
-}
-
-for (const [index, button] of modeButtons.entries()) {
-  button.addEventListener("click", () => {
-    selectMode(button);
-    if (!subscriptionTravel) return;
-
-    scene = index;
-    sceneDirection = 1;
-    jumpToSubscription(index);
-    routingAnnouncement.textContent = `${button.textContent} selected. ${description.textContent}`;
+function scrollToProgress(scene, progress, smooth = false) {
+  window.scrollTo({
+    top: Math.ceil(sceneStart(scene) + clamp01(progress) * scene.travel),
+    behavior: smooth && motion.matches ? "smooth" : "instant",
   });
 }
 
-deliver.addEventListener("click", () => {
-  const last = eventCount(mode);
-  if (step >= last) return;
+function stageFits(scene) {
+  const stage = scene.el.querySelector(".stage");
+  const inner = stage.querySelector(".stage-inner");
+  const style = getComputedStyle(stage);
+  const room = stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  return inner.offsetHeight <= room + 1;
+}
 
-  renderRouting(step + 1);
-  if (!subscriptionTravel || scene < 0) return;
+/* ---------- IEx walkthrough ---------- */
 
-  const fraction = (step + 0.1) / (last + 1);
-  jumpToSubscription(scene + (sceneDirection === 1 ? fraction : 1 - fraction));
-  routingAnnouncement.textContent = status.textContent;
+const demoEl = document.querySelector("#demo");
+const terminal = demoEl.querySelector(".terminal");
+const terminalBody = terminal.querySelector(".terminal-body");
+const code = terminal.querySelector(".code");
+const steps = [...demoEl.querySelectorAll(".step")];
+const flow = demoEl.querySelector(".flow");
+const flowMessage = flow.querySelector(".flow-message");
+const flowCaption = flow.querySelector(".flow-caption");
+// Share of the pinned scroll distance given to each step. Publishing gets more
+// room so the message visibly travels across the diagram.
+const stepWeights = [1, 1, 1, 1, 1.8, 1.2];
+const weightTotal = stepWeights.reduce((sum, weight) => sum + weight, 0);
+const SEND = 4;
+let demoState = "";
+let codeShiftMax = 0;
+let stepOffsets = [];
+
+function measureCode() {
+  const style = getComputedStyle(terminalBody);
+  const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+  codeShiftMax = Math.max(0, code.offsetHeight + padding - terminalBody.clientHeight);
+  terminal.classList.toggle("is-clipped", demo.travel > 0 && codeShiftMax > 1);
+  stepOffsets = steps.map((step) => [step.offsetTop - steps[0].offsetTop, step.offsetHeight]);
+}
+
+// Keep the current line near the middle of the shell window.
+function scrollCode(index, fraction) {
+  if (!codeShiftMax) return code.style.removeProperty("--code-shift");
+  const [top, height] = stepOffsets[index];
+  const target = top + fraction * height - terminalBody.clientHeight * 0.4;
+  code.style.setProperty("--code-shift", `${Math.round(Math.max(0, Math.min(codeShiftMax, target)))}px`);
+}
+
+// The message pauses briefly at the topic between the producer and consumer.
+function messagePosition(fraction) {
+  if (fraction < 0.42) return (fraction / 0.42) * 0.5;
+  if (fraction < 0.58) return 0.5;
+  return 0.5 + ((fraction - 0.58) / 0.42) * 0.5;
+}
+
+function renderDemo(index, fraction) {
+  const at = index < SEND ? 0 : index > SEND ? 1 : messagePosition(fraction);
+  const key = `${index}:${at.toFixed(3)}`;
+  if (key === demoState) return;
+  demoState = key;
+
+  for (const [i, step] of steps.entries()) {
+    step.classList.toggle("is-done", i < index);
+    step.classList.toggle("is-current", i === index);
+  }
+  flow.dataset.step = index;
+  flowMessage.style.setProperty("--at", at);
+  flowCaption.textContent = steps[index].dataset.caption;
+}
+
+function pinnedDemo(progress) {
+  let position = progress * weightTotal;
+  for (const [index, weight] of stepWeights.entries()) {
+    if (position < weight || index === stepWeights.length - 1) {
+      const fraction = clamp01(position / weight);
+      scrollCode(index, fraction);
+      return renderDemo(index, fraction);
+    }
+    position -= weight;
+  }
+}
+
+// Unpinned, the step under a reading line near the middle of the viewport is
+// current. Publishing spans the send call and its output.
+function flowingDemo() {
+  const line = window.innerHeight * 0.62;
+  const sendTop = steps[SEND].getBoundingClientRect().top;
+  const outputBottom = steps[SEND + 1].getBoundingClientRect().bottom;
+
+  if (line >= sendTop) {
+    const fraction = clamp01((line - sendTop) / (outputBottom - sendTop));
+    return fraction < 1 ? renderDemo(SEND, fraction) : renderDemo(SEND + 1, 1);
+  }
+  for (let index = SEND - 1; index > 0; index--) {
+    if (line >= steps[index].getBoundingClientRect().top) return renderDemo(index, 1);
+  }
+  renderDemo(0, 1);
+}
+
+const demo = {
+  el: demoEl,
+  travel: 0,
+  measure: () => Math.round(Math.max(1000, window.innerHeight * 1.5)),
+  // Pin only when the shell window can still show a useful number of lines.
+  fits: () => terminalBody.clientHeight >= 150,
+  update(progress) {
+    if (!motion.matches) return;
+    progress === null ? flowingDemo() : pinnedDemo(progress);
+  },
+};
+
+/* ---------- Features ---------- */
+
+const featuresEl = document.querySelector("#features");
+const featureWindow = featuresEl.querySelector(".feature-window");
+const featureTrack = featuresEl.querySelector(".feature-track");
+const featureProgress = featuresEl.querySelector(".feature-progress");
+let featureOverflow = 0;
+
+const features = {
+  el: featuresEl,
+  travel: 0,
+  measure() {
+    const horizontal = wide.matches;
+    featuresEl.dataset.axis = horizontal ? "x" : "y";
+    featureOverflow = horizontal
+      ? featureTrack.offsetWidth - featureWindow.clientWidth
+      : featureTrack.offsetHeight - featureWindow.clientHeight;
+    if (featureOverflow <= 48) return 0;
+    return Math.round(Math.max(480, featureOverflow * (horizontal ? 1.3 : 1.1)));
+  },
+  // On narrow screens, show about three cards at a time.
+  fits: () => wide.matches || featureWindow.clientHeight >= 260,
+  update(progress) {
+    const shift = progress === null ? 0 : progress * featureOverflow;
+    featureTrack.style.setProperty("--shift", `${shift}px`);
+    featureProgress.style.setProperty("--progress", progress ?? 0);
+  },
+};
+
+// Keep keyboard focus visible: scroll the page to the position where the
+// focused card is on screen.
+featureTrack.addEventListener("focusin", (event) => {
+  if (!features.travel) return;
+  const card = event.target.closest(".feature");
+  const horizontal = featuresEl.dataset.axis === "x";
+  const style = getComputedStyle(featureTrack);
+  const gutter = parseFloat(horizontal ? style.paddingLeft : style.paddingTop);
+  // The transformed track is the cards' offset parent.
+  const start = horizontal ? card.offsetLeft : card.offsetTop;
+  const size = horizontal ? card.offsetWidth : card.offsetHeight;
+  const room = horizontal ? featureWindow.clientWidth : featureWindow.clientHeight;
+  const shift = featureOverflow * sceneProgress(features);
+  const visible = start - shift >= 0 && start + size - shift <= room;
+  if (!visible) scrollToProgress(features, (start - gutter) / featureOverflow);
 });
-reset.addEventListener("click", () => renderRouting(0));
-selectMode(modeButtons.find(button => button.dataset.mode === mode));
-selector.hidden = false;
-demo.hidden = false;
-document.querySelector(".subscription-summaries").hidden = true;
 
-const layoutObserver = new ResizeObserver(updateDeckLayout);
-layoutObserver.observe(header);
-new ResizeObserver(updateSubscriptionBounds).observe(subscriptionPanel);
-transcript.addEventListener("scroll", scheduleDeck, { passive: true });
-window.addEventListener("scroll", scheduleDeck, { passive: true });
-window.addEventListener("resize", updateDeckLayout);
-scrollMotion.addEventListener("change", updateDeckLayout);
-updateDeckLayout();
+/* ---------- Subscription types ---------- */
+
+const subsEl = document.querySelector("#subscriptions");
+const tabs = [...subsEl.querySelectorAll(".sub-tabs button")];
+const description = subsEl.querySelector(".sub-description");
+const board = subsEl.querySelector(".board");
+const [queue, laneA, laneB] = board.querySelectorAll(".tokens");
+const consumerLanes = [...board.querySelectorAll(".lane-consumer")];
+const pills = [...board.querySelectorAll(".pill")];
+const tokens = [...queue.children];
+const deliverButton = subsEl.querySelector("#deliver-next");
+const resetButton = subsEl.querySelector("#reset-routing");
+const announcement = subsEl.querySelector("#routing-announcement");
+
+const MODES = {
+  exclusive: {
+    description: "Only one consumer can attach. A second one is rejected.",
+    states: ["Connected", "Rejected"],
+    toB: () => false,
+  },
+  shared: {
+    description: "Messages are spread across consumers, in no particular order.",
+    states: ["Connected", "Connected"],
+    toB: (token, index) => index % 2 === 1,
+  },
+  key_shared: {
+    description: "Each key sticks to one consumer, so order holds per key.",
+    states: ["Connected", "Connected"],
+    toB: (token) => token.dataset.key === "blue",
+  },
+  failover: {
+    description: "One consumer is active. The standby takes over when it drops.",
+    states: ["Active", "Standby"],
+    toB: (token, index) => index >= 3,
+  },
+};
+// Failover has one extra event: consumer A disconnects after message 3.
+const FAILOVER_AT = 3;
+
+let mode = null;
+let step = -1;
+
+const lastStep = () => tokens.length + (mode === "failover" ? 1 : 0);
+
+function setLaneState(index, state) {
+  pills[index].textContent = state;
+  pills[index].dataset.state = state;
+  consumerLanes[index].dataset.state = state;
+}
+
+// Move tokens with a FLIP animation so each message glides to its lane.
+function renderRouting(next, animate) {
+  if (next === step) return;
+  step = next;
+  const failedOver = mode === "failover" && step > FAILOVER_AT;
+  const delivered = step - (failedOver ? 1 : 0);
+  const before = animate && motion.matches ? new Map(tokens.map((token) => [token, token.getBoundingClientRect()])) : null;
+
+  for (const [index, token] of tokens.entries()) {
+    const lane = index >= delivered ? queue : MODES[mode].toB(token, index) ? laneB : laneA;
+    if (token.parentElement === lane) continue;
+    const after = [...lane.children].find((other) => tokens.indexOf(other) > index);
+    lane.insertBefore(token, after ?? null);
+  }
+
+  const [stateA, stateB] = failedOver ? ["Disconnected", "Active"] : MODES[mode].states;
+  setLaneState(0, stateA);
+  setLaneState(1, stateB);
+
+  deliverButton.textContent = mode === "failover" && step === FAILOVER_AT ? "Disconnect A" : "Deliver next";
+  deliverButton.setAttribute("aria-disabled", step >= lastStep());
+
+  if (!before) return;
+  for (const token of tokens) {
+    const from = before.get(token);
+    const to = token.getBoundingClientRect();
+    const dx = from.left - to.left;
+    const dy = from.top - to.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    token.animate(
+      [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }],
+      { duration: 420, easing: "cubic-bezier(0.2, 0.7, 0.2, 1)" },
+    );
+  }
+}
+
+function selectMode(next) {
+  if (next === mode) return;
+  const switching = mode !== null;
+  mode = next;
+  for (const tab of tabs) tab.setAttribute("aria-pressed", tab.dataset.mode === mode);
+  description.textContent = MODES[mode].description;
+  step = -1;
+  renderRouting(0, false);
+
+  if (switching && motion.matches) {
+    const fade = [{ opacity: 0.35 }, { opacity: 1 }];
+    description.animate(fade, { duration: 280, easing: "ease-out" });
+    board.animate(fade, { duration: 280, easing: "ease-out" });
+  }
+}
+
+const subscriptions = {
+  el: subsEl,
+  travel: 0,
+  measure: () => Math.round(tabs.length * Math.max(520, window.innerHeight * 0.85)),
+  update(progress) {
+    if (progress === null) return;
+    const position = progress * tabs.length;
+    const index = Math.min(Math.floor(position), tabs.length - 1);
+    const fraction = position - index;
+    selectMode(tabs[index].dataset.mode);
+    tabs[index].style.setProperty("--progress", fraction);
+
+    // Hold the empty board briefly, deliver, then hold the result.
+    const local = clamp01((fraction - 0.06) / 0.8);
+    renderRouting(Math.min(lastStep(), Math.floor(local * (lastStep() + 1))), true);
+  },
+};
+
+for (const [index, tab] of tabs.entries()) {
+  tab.addEventListener("click", () => {
+    if (subscriptions.travel) {
+      scrollToProgress(subscriptions, (index + 0.02) / tabs.length, true);
+    } else {
+      selectMode(tab.dataset.mode);
+      announcement.textContent = `${tab.textContent}. ${description.textContent}`;
+    }
+  });
+}
+
+deliverButton.addEventListener("click", () => {
+  if (step >= lastStep()) return;
+  renderRouting(step + 1, true);
+  const failedOver = mode === "failover" && step === FAILOVER_AT + 1;
+  const delivered = tokens[step - (mode === "failover" && step > FAILOVER_AT ? 2 : 1)];
+  announcement.textContent = failedOver
+    ? "Consumer A disconnected. Consumer B takes over."
+    : `Message ${delivered.querySelector("b").textContent} to Consumer ${delivered.parentElement === laneB ? "B" : "A"}.`;
+});
+
+resetButton.addEventListener("click", () => {
+  renderRouting(0, true);
+  announcement.textContent = "Board reset.";
+});
+
+selectMode("exclusive");
+
+/* ---------- Layout and scrolling ---------- */
+
+const scenes = [demo, features, subscriptions];
+
+function update() {
+  frame = null;
+  for (const scene of scenes) scene.update(scene.travel ? sceneProgress(scene) : null);
+}
+
+function schedule() {
+  frame ??= requestAnimationFrame(update);
+}
+
+function layout() {
+  headerHeight = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
+  root.style.setProperty("--header-h", `${headerHeight}px`);
+  root.classList.add("is-jumping");
+
+  for (const scene of scenes) {
+    scene.el.style.removeProperty("--travel");
+    scene.el.classList.toggle("is-pinned", motion.matches);
+    let travel = motion.matches ? scene.measure() : 0;
+    if (travel > 0 && !(stageFits(scene) && (scene.fits?.() ?? true))) travel = 0;
+    scene.travel = travel;
+    scene.el.classList.toggle("is-pinned", travel > 0);
+    scene.el.style.setProperty("--travel", `${travel}px`);
+  }
+
+  demoEl.classList.toggle("is-live", motion.matches);
+  demoState = "";
+  measureCode();
+  root.classList.remove("is-jumping");
+  update();
+}
+
+// Mobile browsers resize the viewport as their toolbars slide in and out.
+// Only rebuild the layout when the size changes meaningfully.
+let lastSize = [window.innerWidth, window.innerHeight];
+function onResize() {
+  const [width, height] = lastSize;
+  if (window.innerWidth === width && Math.abs(window.innerHeight - height) < 120) return schedule();
+  lastSize = [window.innerWidth, window.innerHeight];
+  layout();
+}
+
+window.addEventListener("scroll", schedule, { passive: true });
+window.addEventListener("resize", onResize);
+motion.addEventListener("change", layout);
+wide.addEventListener("change", layout);
+new ResizeObserver(() => layout()).observe(header);
+document.fonts?.ready.then(layout);
+layout();
