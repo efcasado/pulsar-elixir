@@ -44,7 +44,7 @@ end
 defmodule Main do
   @moduledoc false
 
-  @broker "pulsar://broker1:6650"
+  @broker "pulsar://127.0.0.1:6650"
   @topic "persistent://public/default/ledger"
   @subscription "accounting"
   @dead_letter "#{@topic}-#{@subscription}-DLQ"

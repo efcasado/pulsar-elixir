@@ -134,12 +134,7 @@ Run unit tests with:
 mix test --exclude integration --warnings-as-errors
 ```
 
-Integration tests require Docker and this entry in /etc/hosts so Stream consumers can connect
-to either broker's advertised controller address:
-
-```text
-127.0.0.1 broker1 broker2
-```
+Integration tests require Docker.
 
 The integration harness starts and stops the Docker Compose services automatically. Run all
 integration tests with:
