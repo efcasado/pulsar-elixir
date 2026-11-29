@@ -5,7 +5,8 @@ defmodule Pulsar.Consumer.Options do
     topic: [
       type: :string,
       required: true,
-      doc: "Topic to subscribe to. A Pulsar 5 scalable topic (`topic://`) is consumed with `Pulsar.QueueConsumer`."
+      doc:
+        "Topic to subscribe to. A Pulsar 5 scalable topic (`topic://`) is consumed with `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`."
     ],
     subscription_name: [
       type: :string,
@@ -259,8 +260,8 @@ defmodule Pulsar.Consumer.Options do
 
     if Pulsar.Topic.scalable?(topic) do
       raise ArgumentError,
-            "a scalable topic (topic://) is consumed with Pulsar.QueueConsumer, declared on a client as " <>
-              "{Pulsar.QueueConsumer, opts}, got: #{inspect(topic)}"
+            "a scalable topic (topic://) is consumed with Pulsar.QueueConsumer or Pulsar.StreamConsumer, " <>
+              "got: #{inspect(topic)}"
     end
 
     refuse_scalable_dead_letter_topic!(opts)
@@ -296,14 +297,14 @@ defmodule Pulsar.Consumer.Options do
   end
 
   # A segment topic is the broker's to create and delete, and is consumed through the scalable
-  # topic it belongs to. Shared with Pulsar.QueueConsumer.
+  # topic it belongs to. Shared by scalable consumers.
   @doc false
   @spec refuse_segment_topic!(String.t()) :: :ok
   def refuse_segment_topic!(topic) do
     if Pulsar.Topic.segment?(topic) do
       raise ArgumentError,
             "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
-              "with Pulsar.QueueConsumer instead, got: #{inspect(topic)}"
+              "with Pulsar.QueueConsumer or Pulsar.StreamConsumer, got: #{inspect(topic)}"
     end
 
     :ok

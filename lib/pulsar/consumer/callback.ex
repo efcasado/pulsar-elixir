@@ -145,6 +145,10 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
+  On a `Pulsar.StreamConsumer`, `{:error, reason, new_state}` exits the worker so the broker
+  can replay the unacknowledged delivery when the segment reattaches. For manual acknowledgement,
+  use `Pulsar.StreamConsumer.ack/2` and `Pulsar.StreamConsumer.nack/2`.
+
   A worker is transient: `:normal`, `:shutdown`, and `{:shutdown, term}` finish it without a
   restart. Any other stop reason is a failure and supervision restarts it. Stopping one worker
   does not stop the logical consumer; use `Pulsar.Consumer.stop/2` to remove the whole resource.
@@ -157,9 +161,9 @@ defmodule Pulsar.Consumer.Callback do
   `handle_invalid_message/2` accepts the same results. Its `{:ok, ...}` and `{:stop, ...}`
   results acknowledge the invalid message, including Pulsar's wire validation error when one
   applies; an incomplete chunk is acknowledged normally because its received bytes were intact.
-  `{:noreply, ...}` leaves acknowledgement to the callback, and `{:error, ...}` tracks the
-  message for redelivery. With a redelivery interval and dead letter policy, repeatedly returning
-  `{:error, ...}` intentionally sends an invalid message through normal DLQ processing.
+  `{:noreply, ...}` leaves acknowledgement to the callback. Returning `{:error, ...}` from a
+  stream callback exits the worker. With a redelivery interval and dead letter policy, other
+  consumers track these errors for redelivery and use normal DLQ processing.
 
   ### Notification callbacks
 
@@ -195,7 +199,7 @@ defmodule Pulsar.Consumer.Callback do
   as a per-partition key for metrics or flow accounting, and `:base_topic` where business
   logic cares about the logical topic.
 
-  In a `Pulsar.QueueConsumer` of a scalable topic, each process consumes one segment instead:
+  In a `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`, each process consumes one segment:
   `:topic` is the `segment://` topic backing it, `:segment` its id, and `:partition` is `nil`.
   Segments come and go as the topic is split and merged, so a segment id is not a stable key the
   way a partition index is. See the [Scalable Topics](scalable_topics.md) guide.

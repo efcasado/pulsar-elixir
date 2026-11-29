@@ -50,7 +50,8 @@ Applications work through five public modules:
 | --- | --- |
 | `Pulsar.Client` | Owns one connection context and the resources using it |
 | `Pulsar.Consumer` | Starts, stops, and controls logical consumers |
-| `Pulsar.QueueConsumer` | The same for queue consumers of Pulsar 5 scalable topics |
+| `Pulsar.QueueConsumer` | Consumes Pulsar 5 scalable topics as queues |
+| `Pulsar.StreamConsumer` | Consumes Pulsar 5 scalable topics in key order |
 | `Pulsar.Producer` | Starts, stops, and publishes through logical producers |
 | `Pulsar.Reader` | Provides stream-based reading through a temporary consumer |
 
@@ -202,7 +203,7 @@ workers remains `:permanent`, so abnormal worker failures are restarted and can 
 Producer workers are permanent because they have no worker-level completion callback.
 
 Stopping is the other half of that, and it happens at one level only. The `stop/2` of
-`Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` takes the resource's root out of
+`Pulsar.Consumer`, `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` takes the resource's root out of
 whatever supervises it, which no restart type undoes, and OTP terminates everything below it. A
 callback may finish its own consumer worker, but that intentionally does not remove the logical
 consumer: sibling
@@ -290,6 +291,54 @@ topic that may not be created, stops the controller like a terminal metadata fai
 that sends no layout in time is given up on and opened again, so that a lost lookup does not
 strand the consumer. Every well-formed segment is consumed, whatever its state.
 
+**Stream consumers follow assignments.** `Pulsar.StreamConsumer` uses a layout watch to
+discover the controller broker and then registers there. The logical controller applies pushed
+assignments, including empty ones, and keeps workers whose segment and bucket ranges are
+unchanged. An assignment can prescribe an Exclusive subscription or a Key_Shared subscription
+with entry-bucket dispatch. The controller reopens its registration after connection loss
+with the same name, leaving workers on healthy broker connections in place.
+
+**A stream worker holds its segment only while it is assigned.** `Pulsar.StreamConsumer` runs
+`Pulsar.StreamConsumer.Worker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
+`Pulsar.Consumer.Worker` owns its partition or segment for as long as it exists. A stream
+worker goes through four phases, and owns the transitions between them:
+
+1. **Waiting.** A started or restarted worker has no subscription. It subscribes only once its
+   controller tells it the segment is assigned. A worker that fails while draining is therefore
+   never reattached in its old mode: its replacement is told the segment was revoked.
+2. **Active.** It subscribes, Exclusive or bucket-shared Key_Shared as assigned, and delivers.
+3. **Draining.** Told its segment was revoked, it stops delivering. It waits for the
+   acknowledgements of what it delivered and their broker receipts, then closes its subscription.
+4. **Released.** It ends its callback with `terminate/2` and the reason
+   `{:shutdown, :segment_released}`, reports itself released and stays, idle, until its
+   controller removes it. Removing it then waits on no callback cleanup.
+
+The controller holds no handoff state. After every assignment it tells each live stream worker
+whether the segment is assigned in the mode that worker was started in. It sends that status
+again only when it changes. It monitors the workers it tells. When one exits, it finds the
+replacement under the segment's supervisor and tells it too. A segment in a new mode starts once
+its previous worker has been removed. A stopped child always means its callback completed it, because a
+released worker stays alive until removed. A completed worker stays stopped while its segment
+stays assigned in the same mode. An assignment in another mode starts a new worker, as a split
+segment's successors do. A restarted controller rebuilds everything from the assignment, the
+tree and the workers' replies. The controller can process further assignments and start other
+assigned segments while a handoff is in progress, and readiness waits for every handoff to
+finish.
+When a broker reports a conflict that can occur during handoff, the segment worker retries with
+backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
+any other holder of that subscription. `await_ready/2` bounds how long the caller waits.
+
+A consumer that stops deregisters after any registration still in flight is answered or times
+out. The broker keeps a registration whose removal fails, for example while its metadata store is
+unavailable, so the connection retries with backoff until the broker accepts it. It stops when
+that connection closes or the controller moves to another broker. The broker evicts the
+registration once its grace period passes in both cases.
+
+A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
+worker abnormally. The broker connection closes the subscription and outstanding deliveries
+can be replayed when a worker reattaches to the segment. A delivery that fails on every replay
+can exhaust the segment's restart budget and eventually restart the client's consumer branch.
+
 ## Startup Is Asynchronous
 
 Starting a client or resource establishes ownership; it is not a readiness check. Resource
@@ -309,7 +358,7 @@ resource between registration and readiness.
 For example, publishing by name can return `{:error, :not_found}` before a declared
 producer has been registered, and `{:error, :not_ready}` while its topology is initializing.
 Applications that publish during startup or from a consumer callback should handle both.
-The `await_ready/2` of `Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` provides a
+The `await_ready/2` of `Pulsar.Consumer`, `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` provides a
 bounded wait for initial topology construction and worker initialization when an application
 needs a startup barrier. This readiness is a snapshot: broker availability and worker restarts
 can still affect the following operation.
@@ -343,7 +392,7 @@ Resources can enter a client in two ways:
 | Kind | How it starts | After a branch or client restart |
 | --- | --- | --- |
 | Declared | In the client's `:consumers` or `:producers` options | Recreated by Bootstrap |
-| Runtime | Through `Pulsar.Consumer.start/1`, `Pulsar.QueueConsumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
+| Runtime | Through `Pulsar.Consumer.start/1`, `Pulsar.QueueConsumer.start/1`, `Pulsar.StreamConsumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
 
 Declared resources are appropriate when the set is known when the host supervision tree is
 built. Runtime resources are useful for dynamic sets, such as one consumer per tenant, but
@@ -497,6 +546,6 @@ session request.
 6. Declared resources are restored automatically; owners restore runtime resources.
 7. An abnormal worker exit means failure and is passed upward. A deliberate consumer callback
    completion exits normally from a transient worker and remains stopped.
-8. Each logical resource has one worker per topic partition, or per segment of a scalable topic,
+8. Each logical resource has one worker per topic partition, or per segment it consumes on a scalable topic,
    each under a supervisor of its own that is its restart boundary. Additional consumers on the
    same subscription are separately named resources.

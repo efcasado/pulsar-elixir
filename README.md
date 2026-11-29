@@ -17,7 +17,7 @@ An Elixir client for [Apache Pulsar](https://pulsar.apache.org/).
 - 📥 Consumers (including stream-friendly Reader interface; see [guide](https://hexdocs.pm/pulsar_elixir/reader.html))
 - 📤 Producers
 - 🪾 Partitioned topics
-- 📈 Scalable topics (Pulsar 5) (see [guide](https://hexdocs.pm/pulsar_elixir/scalable_topics.html))
+- 📈 Scalable topics (Pulsar 5 queue and stream consumers, see [guide](https://hexdocs.pm/pulsar_elixir/scalable_topics.html))
 - 🏎️ Compacted topics
 - ✅ ACK, NACK, and redelivery (see [guide](https://hexdocs.pm/pulsar_elixir/acknowledgements.html))
 - 📝 Schemas (see [guide](https://hexdocs.pm/pulsar_elixir/schemas.html))
@@ -175,6 +175,10 @@ To run the tests, run the following command:
 ```
 mix test
 ```
+
+The Docker integration fixture publishes loopback ports `6650`, `6651`, `8080`, and `8081`.
+If you have a local test fixture running with the previous broker addresses, recreate it with
+`make down` followed by `make up` so Oxia records the new addresses.
 
 If you want to run only a subset of tests, specify the file including the tests you want to run
 

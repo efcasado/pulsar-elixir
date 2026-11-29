@@ -5,6 +5,8 @@ defmodule Pulsar.Topology.Resolver do
   # partitions it has. A topic lookup may be redirected across several brokers before
   # reaching the authoritative one.
 
+  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+
   require Logger
 
   @doc """
@@ -143,6 +145,19 @@ defmodule Pulsar.Topology.Resolver do
       end
     )
   end
+
+  @doc false
+  @spec subscribe_scalable_topic(String.t() | nil, pid(), Binary.CommandScalableTopicSubscribe.t(), atom() | pid()) ::
+          {:ok, pid(), non_neg_integer()} | {:error, term()}
+  def subscribe_scalable_topic(url, lookup_broker, command, client) do
+    with {:ok, broker} <- scalable_controller(url, lookup_broker, client),
+         {:ok, id} <- Pulsar.Broker.open_scalable_session(broker, self(), command) do
+      {:ok, broker, id}
+    end
+  end
+
+  defp scalable_controller(url, lookup_broker, _client) when url in [nil, ""], do: {:ok, lookup_broker}
+  defp scalable_controller(url, _lookup_broker, client), do: Pulsar.Client.start_broker(url, client: client)
 
   defp get_broker_url(%{brokerServiceUrl: service_url, brokerServiceUrlTls: service_url_tls}) do
     service_url_tls || service_url

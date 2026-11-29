@@ -44,9 +44,11 @@ defmodule Pulsar.QueueConsumer.OptionsTest do
   end
 
   test "refuses a segment topic, pointing to the scalable topic it belongs to" do
-    assert_raise ArgumentError, ~r/consume that topic:\/\/ topic with Pulsar.QueueConsumer instead/, fn ->
-      validate!(topic: "segment://public/default/t/0000-ffff-0")
-    end
+    assert_raise ArgumentError,
+                 ~r/consume that topic:\/\/ topic with Pulsar.QueueConsumer or Pulsar.StreamConsumer/,
+                 fn ->
+                   validate!(topic: "segment://public/default/t/0000-ffff-0")
+                 end
   end
 
   test "refuses what it decides for itself, whatever the value" do

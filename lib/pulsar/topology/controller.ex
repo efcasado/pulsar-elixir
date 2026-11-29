@@ -14,10 +14,14 @@ defmodule Pulsar.Topology.Controller do
   alias Pulsar.Backoff
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topic
+  alias Pulsar.Topology
   alias Pulsar.Topology.Resolver
   alias Pulsar.Topology.Root
 
   require Logger
+
+  # How long to wait before looking again for a stream worker its supervisor is restarting.
+  @restart_recheck 100
 
   # How long a new session may go without its first layout before it is given up on. The broker
   # answers a lookup on its own, with no request id, so nothing else would time it out.
@@ -40,6 +44,7 @@ defmodule Pulsar.Topology.Controller do
       resolver: Keyword.get(controller_opts, :resolver, &Resolver.partition_count/2),
       watcher: Keyword.get(controller_opts, :watcher, &Resolver.watch_scalable_topic/3),
       scalable?: Topic.scalable?(topic),
+      stream: stream_state(opts, controller_opts),
       create_if_missing: Keyword.get(opts, :force_create_topic, true),
       layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout),
       session: nil,
@@ -49,6 +54,29 @@ defmodule Pulsar.Topology.Controller do
     }
 
     {:ok, state, {:continue, :discover}}
+  end
+
+  defp stream_state(opts, controller_opts) do
+    if opts[:scalable_consumer_type] == :stream do
+      local_name = Keyword.fetch!(opts, :name)
+      name = if is_atom(local_name), do: "atom-#{local_name}", else: "string-#{local_name}"
+      client = Keyword.fetch!(opts, :client)
+
+      # The controller identifies a session by name. Distinct clients can use the same local
+      # name, while reopening the session on this client must reuse the original identity.
+      wire_name =
+        case Pulsar.Client.instance_id(client) do
+          {:ok, instance} -> "#{name}-#{instance}"
+          {:error, :client_not_found} -> name
+        end
+
+      %{
+        wire_name: wire_name,
+        subscribe: Keyword.get(controller_opts, :subscriber, &Resolver.subscribe_scalable_topic/4),
+        assignment: nil,
+        watched: %{}
+      }
+    end
   end
 
   @impl true
@@ -62,10 +90,19 @@ defmodule Pulsar.Topology.Controller do
 
   def handle_info(
         {:scalable_topic_update, broker, %{session_id: id} = update},
-        %{session: %{broker: broker, id: id}} = state
+        %{session: %{broker: broker, id: id, kind: :layout}} = state
       ) do
     apply_update(state, update)
   end
+
+  def handle_info(
+        {:scalable_assignment, broker, id, assignment},
+        %{session: %{broker: broker, id: id, kind: :assignment}} = state
+      ) do
+    apply_assignment(state, assignment)
+  end
+
+  def handle_info({:scalable_assignment, _broker, _id, _assignment}, state), do: {:noreply, state}
 
   def handle_info({:scalable_topic_session_lost, broker, id}, %{session: %{broker: broker, id: id}} = state) do
     state |> drop_session() |> retry_discovery(:watch, :connection_lost)
@@ -74,6 +111,25 @@ defmodule Pulsar.Topology.Controller do
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{session: %{monitor: ref}} = state) do
     state |> drop_session() |> retry_discovery(:watch, {:broker_down, reason})
   end
+
+  # A stream worker its supervisor restarts waits to be told its status, and one that stopped
+  # was completed by its callback. Either way the tree now says what the segment needs.
+  def handle_info({:DOWN, _ref, :process, pid, _reason}, %{stream: %{watched: watched}} = state)
+      when is_map_key(watched, pid) do
+    reconcile_assignment(update_in(state.stream.watched, &Map.delete(&1, pid)))
+  end
+
+  def handle_info({:segment_released, pid}, %{stream: %{watched: watched}} = state) when is_map_key(watched, pid) do
+    {{monitor, child_id, _status}, watched} = Map.pop!(watched, pid)
+    Process.demonitor(monitor, [:flush])
+    :ok = Root.remove_segment(state.topology, child_id)
+    reconcile_assignment(put_in(state.stream.watched, watched))
+  end
+
+  # From a worker this controller has already removed.
+  def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
+
+  def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
 
   def handle_info({:layout_timeout, id}, %{session: %{id: id, epoch: nil}} = state) do
     state |> drop_session() |> retry_discovery(:watch, :layout_timeout)
@@ -141,12 +197,16 @@ defmodule Pulsar.Topology.Controller do
 
     case span(:discovery, state, %{}, fn -> call_watcher(state, watch_opts) end) do
       {:ok, {broker, id}} ->
-        timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
-        {:ok, %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil}}
+        {:ok, session(state, broker, id, :layout)}
 
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp session(state, broker, id, kind) do
+    timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
+    %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil, kind: kind}
   end
 
   defp call_watcher(state, watch_opts) do
@@ -163,6 +223,27 @@ defmodule Pulsar.Topology.Controller do
     Process.demonitor(monitor, [:flush])
     Pulsar.Broker.unwatch_scalable_topic(broker, id)
     %{state | session: nil}
+  end
+
+  defp apply_update(
+         %{stream: stream} = state,
+         %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{} = dag} = update
+       )
+       when not is_nil(stream) do
+    lookup_broker = state.session.broker
+    state = drop_session(state)
+
+    command = %Binary.CommandScalableTopicSubscribe{
+      topic: update.resolved_topic_name || state.topic,
+      subscription: Keyword.fetch!(state.config.opts, :subscription_name),
+      consumer_name: state.stream.wire_name,
+      consumer_type: :STREAM
+    }
+
+    case subscribe(state, dag, lookup_broker, command) do
+      {:ok, broker, id} -> {:noreply, %{state | session: session(state, broker, id, :assignment)}}
+      {:error, reason} -> retry_or_fail(state, :watch, reason)
+    end
   end
 
   # Every layout the broker pushes is applied, as the Java client does: applying one is
@@ -183,6 +264,120 @@ defmodule Pulsar.Topology.Controller do
 
   # The broker closes the session itself once this controller exits.
   defp apply_update(state, _update), do: fail_discovery(state, :layout, :malformed_scalable_topic_update)
+
+  defp subscribe(state, dag, lookup_broker, command) do
+    url = dag.controller_broker_url_tls || dag.controller_broker_url
+    state.stream.subscribe.(url, lookup_broker, command, state.client)
+  catch
+    kind, reason -> {:error, {:resolver_failed, kind, reason}}
+  end
+
+  defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{error: error, message: message})
+       when not is_nil(error) do
+    state |> drop_session() |> retry_or_fail(:watch, {:scalable_topic_subscribe_failed, {error, message}})
+  end
+
+  defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{assignment: assignment}) do
+    apply_assignment(state, assignment)
+  end
+
+  defp apply_assignment(%{session: %{epoch: previous}} = state, %Binary.ScalableConsumerAssignment{layout_epoch: epoch})
+       when is_integer(previous) and epoch < previous do
+    {:noreply, state}
+  end
+
+  defp apply_assignment(state, %Binary.ScalableConsumerAssignment{layout_epoch: epoch, segments: segments})
+       when is_integer(epoch) do
+    Process.cancel_timer(state.session.timer)
+
+    # The assignment has no creation times. The exact URI identifies the segment and the
+    # declared bucket ranges identify the broker subscription we can keep for it.
+    assignment =
+      Map.new(segments, fn segment ->
+        ranges = Enum.sort_by(segment.bucket_ranges, &{&1.start, &1.end})
+
+        {{segment.segment_id, segment.segment_topic, ranges},
+         %{id: segment.segment_id, topic: segment.segment_topic, bucket_ranges: ranges}}
+      end)
+
+    state = %{state | session: %{state.session | epoch: epoch}, discovery_backoff: 0}
+    reconcile_assignment(put_in(state.stream.assignment, assignment))
+  end
+
+  defp apply_assignment(state, _assignment), do: fail_discovery(state, :layout, :malformed_scalable_assignment)
+
+  # The controller holds no handoff state of its own: the assignment, the tree and the workers'
+  # replies decide everything, so a restarted controller carries on where its predecessor was.
+  defp reconcile_assignment(%{stream: %{assignment: nil}} = state), do: {:noreply, state}
+
+  defp reconcile_assignment(state) do
+    # A segment waits for its previous worker to release it, whatever mode either is in. The
+    # tree is swept again once what was missing has been added, to tell the new workers.
+    state = sweep(state)
+    present = MapSet.new(Root.stream_segments(state.topology), fn {{id, _topic, _ranges}, _child} -> id end)
+
+    additions =
+      for {{id, _topic, _ranges}, segment} <- state.stream.assignment, not MapSet.member?(present, id), do: segment
+
+    case Root.add_stream_segments(state.topology, additions, state.config) do
+      {:ok, []} -> {:noreply, ready(state)}
+      {:ok, _added} -> {:noreply, state |> sweep() |> ready()}
+      {:error, reason} -> fail_discovery(state, :layout, reason)
+    end
+  end
+
+  # One snapshot of the tree decides each segment. A worker that stops after it was taken is
+  # watched by then, so its exit starts another sweep.
+  defp sweep(state) do
+    segments =
+      for {key, {child_id, supervisor}} <- Root.stream_segments(state.topology),
+          do: {key, child_id, Topology.partition_worker(supervisor)}
+
+    # A worker its supervisor is restarting is told once it runs.
+    if Enum.any?(segments, &match?({_key, _child_id, :restarting}, &1)) do
+      Process.send_after(self(), :reconcile_assignment, @restart_recheck)
+    end
+
+    Enum.reduce(segments, state, &sweep_segment/2)
+  end
+
+  # A stopped worker holds no subscription. One its callback completed stays stopped while its
+  # segment is assigned in the same mode; a new mode is a new assignment, as a split segment's
+  # successors are.
+  defp sweep_segment({key, child_id, :undefined}, state) do
+    if !Map.has_key?(state.stream.assignment, key), do: :ok = Root.remove_segment(state.topology, child_id)
+    state
+  end
+
+  # A live worker is told whether its segment is assigned in the mode it was started in, once
+  # each time that changes.
+  defp sweep_segment({key, child_id, worker}, state) when is_pid(worker) do
+    status = if Map.has_key?(state.stream.assignment, key), do: :assigned, else: :revoked
+
+    case state.stream.watched do
+      %{^worker => {_monitor, _child_id, ^status}} ->
+        state
+
+      watched ->
+        send(worker, {:segment_assignment, status, self()})
+
+        monitor =
+          case watched do
+            %{^worker => {monitor, _child_id, _status}} -> monitor
+            _unwatched -> Process.monitor(worker)
+          end
+
+        put_in(state.stream.watched[worker], {monitor, child_id, status})
+    end
+  end
+
+  defp sweep_segment({_key, _child_id, :restarting}, state), do: state
+
+  defp ready(state) do
+    segments = state.topology |> Root.stream_segments() |> Map.keys() |> MapSet.new()
+    ready? = segments == MapSet.new(Map.keys(state.stream.assignment))
+    %{state | status: if(ready?, do: {:ready, :stream}, else: :initializing)}
+  end
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
   # the subscription has not read yet, and the broker drops a segment from the layout once its

@@ -6,23 +6,19 @@ defmodule Pulsar.Test.Support.System do
   @brokers [
     %{
       container: "broker1",
-      host: "broker1",
       web_port: 8080,
       service_port: 6650,
-      admin_url: "http://broker1:8080",
+      admin_url: "http://127.0.0.1:8080",
       service_url: "pulsar://127.0.0.1:6650",
-      internal_service_url: "pulsar://broker1:6650",
-      health_url: "http://broker1:8080/admin/v2/brokers/health"
+      health_url: "http://127.0.0.1:8080/admin/v2/brokers/health"
     },
     %{
       container: "broker2",
-      host: "broker2",
       web_port: 8081,
       service_port: 6651,
-      admin_url: "http://broker2:8081",
+      admin_url: "http://127.0.0.1:8081",
       service_url: "pulsar://127.0.0.1:6651",
-      internal_service_url: "pulsar://broker2:6651",
-      health_url: "http://broker2:8081/admin/v2/brokers/health"
+      health_url: "http://127.0.0.1:8081/admin/v2/brokers/health"
     }
   ]
 
@@ -220,7 +216,7 @@ defmodule Pulsar.Test.Support.System do
   # CLI's comma separator.
   def produce_payloads(topic, payloads, broker \\ broker()) do
     messages = Enum.flat_map(payloads, &["-m", &1])
-    command = ["bin/pulsar-client", "--url", broker.internal_service_url, "produce", topic | messages]
+    command = ["bin/pulsar-client", "--url", broker.service_url, "produce", topic | messages]
 
     case docker_exec(broker.container, command) do
       {_output, 0} -> :ok
@@ -232,7 +228,7 @@ defmodule Pulsar.Test.Support.System do
     base_cmd = [
       "bin/pulsar-client",
       "--url",
-      broker.internal_service_url,
+      broker.service_url,
       "produce",
       topic
     ]

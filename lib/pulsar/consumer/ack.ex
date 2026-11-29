@@ -294,7 +294,9 @@ defmodule Pulsar.Consumer.Ack do
   # every integer index gives for free.
   defp whole_entry_cursor(%Binary.MessageIdData{} = message_id), do: {message_id.ledgerId, message_id.entryId, :whole}
 
-  defp cursor_position(%Binary.MessageIdData{} = message_id) do
+  @doc false
+  @spec cursor_position(message_id()) :: cursor_position()
+  def cursor_position(%Binary.MessageIdData{} = message_id) do
     case batch_entry(message_id) do
       nil -> whole_entry_cursor(message_id)
       {_key, index, _size} -> {message_id.ledgerId, message_id.entryId, index}

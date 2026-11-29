@@ -46,7 +46,7 @@ defmodule Main do
   @moduledoc false
   require Logger
 
-  @broker "pulsar://broker1:6650"
+  @broker "pulsar://127.0.0.1:6650"
   @topic "persistent://public/default/bingo"
 
   @num_players 3

@@ -1,6 +1,10 @@
 x-broker: &broker
+  # Pulsar 5.0.1 advertises the internal controller address in scalable layouts.
+  # Sharing a network lets both brokers advertise loopback to each other and to host tests.
+  network_mode: "service:broker-network"
   restart: on-failure
   environment: &broker-environment
+    advertisedAddress: 127.0.0.1
     metadataStoreUrl: oxia://oxia:6648/default
     clusterName: cluster-a
     managedLedgerDefaultEnsembleSize: 1
@@ -21,6 +25,15 @@ x-broker: &broker
     retries: 5
 
 services:
+  broker-network:
+    image: apachepulsar/pulsar:5.0.1
+    command: ["sleep", "infinity"]
+    ports:
+      - "127.0.0.1:6650:6650"
+      - "127.0.0.1:6651:6651"
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+
   oxia:
     image: oxia/oxia:0.16.13
     container_name: oxia
@@ -43,8 +56,8 @@ services:
         --cluster cluster-a \
         --metadata-store oxia://oxia:6648/default \
         --configuration-metadata-store oxia://oxia:6648/default \
-        --web-service-url http://broker1:8080 \
-        --broker-service-url pulsar://broker1:6650
+        --web-service-url http://127.0.0.1:8080 \
+        --broker-service-url pulsar://127.0.0.1:6650
     depends_on:
       oxia:
         condition: service_healthy
@@ -77,17 +90,10 @@ services:
     <<: *broker
     image: apachepulsar/pulsar:5.0.1
     container_name: broker1
-    hostname: broker1
     environment:
       <<: *broker-environment
-      advertisedAddress: broker1
       brokerServicePort: 6650
       webServicePort: 8080
-      advertisedListeners: external:pulsar://127.0.0.1:6650
-      bindAddresses: external:pulsar://0.0.0.0:16650
-    ports:
-      - "6650:16650"
-      - "8080:8080"
     healthcheck:
       <<: *broker-healthcheck
       test: ["CMD", "curl", "-f", "http://localhost:8080/metrics/health"]
@@ -96,17 +102,10 @@ services:
     <<: *broker
     image: apachepulsar/pulsar:5.0.1
     container_name: broker2
-    hostname: broker2
     environment:
       <<: *broker-environment
-      advertisedAddress: broker2
       brokerServicePort: 6651
       webServicePort: 8081
-      advertisedListeners: external:pulsar://127.0.0.1:6651
-      bindAddresses: external:pulsar://0.0.0.0:16651
-    ports:
-      - "6651:16651"
-      - "8081:8081"
     healthcheck:
       <<: *broker-healthcheck
       test: ["CMD", "curl", "-f", "http://localhost:8081/metrics/health"]
