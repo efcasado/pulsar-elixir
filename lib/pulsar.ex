@@ -6,7 +6,8 @@ defmodule Pulsar do
 
   - `Pulsar.Client` — a connection context for one Pulsar cluster
   - `Pulsar.Consumer` — subscribes to a topic and dispatches to a callback module
-  - `Pulsar.QueueConsumer` — does the same for a Pulsar 5 scalable topic, read as a queue
+  - `Pulsar.QueueConsumer` — consumes a Pulsar 5 scalable topic as a queue
+  - `Pulsar.StreamConsumer` — consumes a Pulsar 5 scalable topic in key order
   - `Pulsar.Producer` — publishes to a topic
   - `Pulsar.Reader` — exposes stream-based, non-durable reading
 

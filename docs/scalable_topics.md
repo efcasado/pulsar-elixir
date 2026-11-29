@@ -8,13 +8,13 @@ messages, but keep the ones already published until every subscription has read 
 
 Pulsar 5 consumes them through three kinds of consumer, described in its
 [consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model): queue,
-stream and checkpoint consumers. This client provides the queue consumer, `Pulsar.QueueConsumer`.
-Producing to scalable topics, and the stream and checkpoint consumers, are not supported yet.
+stream and checkpoint consumers. This client provides `Pulsar.QueueConsumer` and
+`Pulsar.StreamConsumer`.
 
 ## Requirements
 
 A Pulsar 5 broker with scalable topics enabled (`scalableTopicsEnabled`, on by default). On an
-older broker, or one with scalable topics turned off, a queue consumer cannot run.
+older broker, or one with scalable topics turned off, a scalable consumer cannot run.
 
 ## Consuming as a Queue
 
@@ -48,7 +48,43 @@ them. A queue consumer is still a consumer: it shares one registry with the othe
 so names are unique across both modules, `Pulsar.Client.consumers/1` lists both, and either
 module's `stop/2`, `await_ready/2`, `ack/2` or `nack/2` acts on either kind.
 
-## Segments
+## Consuming as a Stream
+
+Use `Pulsar.StreamConsumer` when messages for a key must reach the callback in order. Declare
+it on a client or start it at runtime with the same callback API as a queue consumer.
+
+```elixir
+{:ok, consumer} =
+  Pulsar.StreamConsumer.start("topic://public/default/orders", "billing", MyApp.OrderHandler,
+    name: :billing,
+    initial_position: :earliest
+  )
+
+:ok = Pulsar.StreamConsumer.await_ready(consumer)
+```
+
+Start separately named stream consumers on the same subscription to distribute work. The broker
+gives each stream consumer an assignment. Clients must be able to reach the controller broker's
+advertised address. The controller can assign an entire segment to one consumer or
+share a segment by key buckets. Several workers can run at once, so callbacks on separate
+segments can be interleaved. `await_ready/2` accepts an assignment with zero segments.
+
+Acknowledgements are cumulative **within the worker that delivered the message**. A callback's
+`{:ok, state}` acknowledges all preceding deliveries on that worker. To defer acknowledgement,
+return `{:noreply, state}` and call `Pulsar.StreamConsumer.ack/2` with the delivering worker's PID
+and the message ID when processing is complete. Work finished on one callback worker leaves the
+other workers' cursors alone. When a worker shares a segment by key bucket, it sends individual
+acknowledgements for the messages it received, in callback delivery order.
+
+When a rebalance takes a segment away or changes how it is shared, the worker stops dispatching
+new callbacks and waits for already delivered messages to be acknowledged before releasing its
+subscription. An application that holds an acknowledgement also holds that handoff. If the
+broker and client lack batch-index acknowledgements, an interrupted batch can be replayed in
+full. Closing
+the stream leaves unacknowledged messages available for redelivery. Stream consumers use durable
+subscriptions and reject seeks and negative-acknowledgement redelivery options.
+
+## Queue Segments
 
 A queue consumer runs one process per segment in the topic's layout, sealed ones included, and
 follows the layout as it changes:
@@ -74,8 +110,10 @@ layout.
 `:initial_position` only decides where the subscription starts on segments it has no cursor on
 yet. A subscription resumes from its cursor on every segment that has one, including the segments
 a split or merge creates: the broker creates the subscription on them, at their start, before they
-take any message, whether or not a consumer of it is running. A consumer at `:latest` therefore
-loses nothing across splits and merges.
+take any message, whether or not a consumer of it is running. This requires the
+[broker fix for successor cursors](https://github.com/apache/pulsar/pull/27688). On Pulsar 5.0.1,
+a successor without a cursor starts at the tail with `:latest` and at the beginning with
+`:earliest`.
 
 `:start_timestamp` is a seek, as on any other topic: each segment's consumer moves the
 subscription's cursor on that segment to the given publish time whenever it subscribes, including

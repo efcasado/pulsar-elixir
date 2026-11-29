@@ -50,7 +50,8 @@ Applications work through five public modules:
 | --- | --- |
 | `Pulsar.Client` | Owns one connection context and the resources using it |
 | `Pulsar.Consumer` | Starts, stops, and controls logical consumers |
-| `Pulsar.QueueConsumer` | The same for queue consumers of Pulsar 5 scalable topics |
+| `Pulsar.QueueConsumer` | Consumes Pulsar 5 scalable topics as queues |
+| `Pulsar.StreamConsumer` | Consumes Pulsar 5 scalable topics in key order |
 | `Pulsar.Producer` | Starts, stops, and publishes through logical producers |
 | `Pulsar.Reader` | Provides stream-based reading through a temporary consumer |
 
@@ -202,7 +203,7 @@ workers remains `:permanent`, so abnormal worker failures are restarted and can 
 Producer workers are permanent because they have no worker-level completion callback.
 
 Stopping is the other half of that, and it happens at one level only. The `stop/2` of
-`Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` takes the resource's root out of
+`Pulsar.Consumer`, `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` takes the resource's root out of
 whatever supervises it, which no restart type undoes, and OTP terminates everything below it. A
 callback may finish its own consumer worker, but that intentionally does not remove the logical
 consumer: sibling
@@ -290,6 +291,20 @@ topic that may not be created, stops the controller like a terminal metadata fai
 that sends no layout in time is given up on and opened again, so that a lost lookup does not
 strand the consumer. Every well-formed segment is consumed, whatever its state.
 
+**Stream consumers follow assignments.** `Pulsar.StreamConsumer` uses a layout watch to
+discover the controller broker and then registers there. The logical controller applies pushed
+assignments, including empty ones, and keeps workers whose segment and bucket ranges are
+unchanged. An assignment can prescribe an Exclusive subscription or a Key_Shared subscription
+with entry-bucket dispatch. The controller reopens its registration after connection loss
+with the same name, leaving workers on healthy broker connections in place.
+
+The segment supervisor is still the worker's restart boundary. On assignment revocation the
+controller marks the segment as unavailable for delivery, including to any replacement worker.
+The existing worker finishes acknowledging what it delivered, waits for broker acknowledgement
+receipts and closes the subscription. The controller then removes its supervisor and can attach
+a replacement in the new mode. It can process further assignments and start other assigned
+segments while this handoff is in progress.
+
 ## Startup Is Asynchronous
 
 Starting a client or resource establishes ownership; it is not a readiness check. Resource
@@ -309,7 +324,7 @@ resource between registration and readiness.
 For example, publishing by name can return `{:error, :not_found}` before a declared
 producer has been registered, and `{:error, :not_ready}` while its topology is initializing.
 Applications that publish during startup or from a consumer callback should handle both.
-The `await_ready/2` of `Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` provides a
+The `await_ready/2` of `Pulsar.Consumer`, `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` provides a
 bounded wait for initial topology construction and worker initialization when an application
 needs a startup barrier. This readiness is a snapshot: broker availability and worker restarts
 can still affect the following operation.
@@ -343,7 +358,7 @@ Resources can enter a client in two ways:
 | Kind | How it starts | After a branch or client restart |
 | --- | --- | --- |
 | Declared | In the client's `:consumers` or `:producers` options | Recreated by Bootstrap |
-| Runtime | Through `Pulsar.Consumer.start/1`, `Pulsar.QueueConsumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
+| Runtime | Through `Pulsar.Consumer.start/1`, `Pulsar.QueueConsumer.start/1`, `Pulsar.StreamConsumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
 
 Declared resources are appropriate when the set is known when the host supervision tree is
 built. Runtime resources are useful for dynamic sets, such as one consumer per tenant, but

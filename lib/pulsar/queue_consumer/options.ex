@@ -70,15 +70,20 @@ defmodule Pulsar.QueueConsumer.Options do
   """
   @spec validate!(keyword()) :: keyword()
   def validate!(opts) do
-    if Keyword.keyword?(opts), do: refuse_consumer_options!(opts)
+    validate!(opts, Pulsar.QueueConsumer, @schema, @decided, @refused)
+  end
 
-    opts = NimbleOptions.validate!(opts, @schema)
+  @doc false
+  def validate!(opts, module, schema, decided, refused) do
+    if Keyword.keyword?(opts), do: refuse_consumer_options!(opts, module, decided, refused)
+
+    opts = NimbleOptions.validate!(opts, schema)
     topic = Keyword.fetch!(opts, :topic)
     ConsumerOptions.refuse_segment_topic!(topic)
 
     if !Pulsar.Topic.scalable?(topic) do
       raise ArgumentError,
-            "Pulsar.QueueConsumer consumes scalable topics (topic://), got: #{inspect(topic)}. " <>
+            "#{inspect(module)} consumes scalable topics (topic://), got: #{inspect(topic)}. " <>
               "Use Pulsar.Consumer for other topics."
     end
 
@@ -90,19 +95,26 @@ defmodule Pulsar.QueueConsumer.Options do
   @spec to_consumer_options(keyword()) :: keyword()
   def to_consumer_options(opts), do: Keyword.merge(opts, @decided)
 
-  defp refuse_consumer_options!(opts) do
+  defp refuse_consumer_options!(opts, module, decided, refused) do
     Enum.each(opts, fn {key, _value} ->
       cond do
-        Keyword.has_key?(@decided, key) ->
-          raise ArgumentError,
-                "#{inspect(key)} is decided by Pulsar.QueueConsumer, which always uses #{inspect(@decided[key])}"
+        Keyword.has_key?(decided, key) ->
+          raise ArgumentError, decided_option_message(module, key, decided[key])
 
-        Keyword.has_key?(@refused, key) ->
-          raise ArgumentError, "#{inspect(key)} is not supported by Pulsar.QueueConsumer: #{@refused[key]}"
+        Keyword.has_key?(refused, key) ->
+          raise ArgumentError, "#{inspect(key)} is not supported by #{inspect(module)}: #{refused[key]}"
 
         true ->
           :ok
       end
     end)
+  end
+
+  defp decided_option_message(module, :subscription_type, :assigned) do
+    ":subscription_type is decided by #{inspect(module)} from the broker's segment assignment"
+  end
+
+  defp decided_option_message(module, key, value) do
+    "#{inspect(key)} is decided by #{inspect(module)}, which always uses #{inspect(value)}"
   end
 end

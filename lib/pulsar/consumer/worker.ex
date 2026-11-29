@@ -25,6 +25,12 @@ defmodule Pulsar.Consumer.Worker do
     :base_topic,
     :partition,
     :segment,
+    :stream_gate,
+    :bucket_ranges,
+    {:stream_pending, %{}},
+    {:stream_sequence, 0},
+    {:stream_receipts, %{}},
+    {:draining?, false},
     :connection_slot,
     :subscription_name,
     :subscription_type,
@@ -66,6 +72,12 @@ defmodule Pulsar.Consumer.Worker do
           base_topic: String.t(),
           partition: non_neg_integer() | nil,
           segment: non_neg_integer() | nil,
+          stream_gate: :atomics.atomics_ref() | nil,
+          bucket_ranges: [Binary.IntRange.t()] | nil,
+          stream_pending: %{Ack.cursor_position() => {non_neg_integer(), Binary.MessageIdData.t()}},
+          stream_sequence: non_neg_integer(),
+          stream_receipts: %{reference() => true},
+          draining?: boolean(),
           connection_slot: non_neg_integer(),
           subscription_name: String.t(),
           subscription_type: atom(),
@@ -167,6 +179,10 @@ defmodule Pulsar.Consumer.Worker do
     nack(consumer, [message_id])
   end
 
+  @doc false
+  @spec drain(pid()) :: :ok
+  def drain(consumer), do: GenServer.cast(consumer, :drain_stream_segment)
+
   ## GenServer Callbacks
 
   @impl true
@@ -218,6 +234,19 @@ defmodule Pulsar.Consumer.Worker do
     attempt_subscribe(state, init_args, 0, Backoff.deadline())
   end
 
+  def handle_continue(:finish_drain, state) do
+    close = %Binary.CommandCloseConsumer{consumer_id: state.consumer_id}
+
+    case Pulsar.Broker.send_request(state.broker_pid, close) do
+      {:ok, _response} ->
+        Pulsar.Broker.forget_consumer(state.broker_pid, state.consumer_id)
+        finish_release(state)
+
+      {:error, reason} ->
+        {:stop, {:segment_close_failed, reason}, state}
+    end
+  end
+
   def handle_continue({:seek_subscription, init_args}, state) do
     case maybe_seek_subscription(
            state.broker_pid,
@@ -254,7 +283,8 @@ defmodule Pulsar.Consumer.Worker do
                durable: state.durable,
                force_create_topic: state.force_create_topic,
                read_compacted: state.read_compacted,
-               schema: state.schema
+               schema: state.schema,
+               bucket_ranges: state.bucket_ranges
              ) do
           {:ok, _response} ->
             {:noreply, state, {:continue, {:send_initial_flow, init_args}}}
@@ -336,7 +366,8 @@ defmodule Pulsar.Consumer.Worker do
              durable: state.durable,
              force_create_topic: state.force_create_topic,
              read_compacted: state.read_compacted,
-             schema: state.schema
+             schema: state.schema,
+             bucket_ranges: state.bucket_ranges
            ) do
       {:ok, broker_pid}
     end
@@ -483,6 +514,69 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  defp handle_delivery(message_data, state) do
+    {messages, skipped_ids, new_state, permits_consumed} =
+      case message_data do
+        {:invalid, command, bytes, validation_error} ->
+          report_invalid_message(state, validation_error)
+          message = build_invalid_message(command, bytes, validation_error)
+          {[message], [], state, Pulsar.Message.num_broker_messages(message)}
+
+        {command, metadata, payload, broker_metadata} ->
+          if chunked_message?(metadata) do
+            # A chunk is a slice of the compressed message, so it cannot be decompressed
+            # before the rest of the slices are back around it.
+            {state_after, msgs} = maybe_assemble_chunked_message(state, command, metadata, payload, broker_metadata)
+            # Each chunk is one broker delivery, whether or not it completes the message.
+            {msgs, [], state_after, 1}
+          else
+            {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, state)
+            # A skipped message was still sent, and still charged a permit.
+            permits = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
+            {msgs, skipped_ids, state, permits}
+          end
+
+        {commands, metadatas, payload, broker_metadatas, %{error: detail} = chunk_metadata} ->
+          report_invalid_message(
+            state,
+            :incomplete_chunked_message,
+            detail
+          )
+
+          chunk_metadata_full =
+            Map.merge(chunk_metadata, %{
+              commands: commands,
+              metadatas: metadatas,
+              broker_metadatas: broker_metadatas
+            })
+
+          message = build_message_from_chunk(chunk_metadata_full, payload, :incomplete_chunked_message)
+          # The received chunks spent their permits on arrival; this delivery is synthetic.
+          {[message], [], state, 0}
+      end
+
+    # Individual acknowledgement counts skipped messages off so the local batch tally can
+    # complete. A cumulative acknowledgement follows Java's more conservative rule: filtering
+    # a message from delivery does not itself move the subscription cursor. A later visible ack
+    # can still pass and therefore cover it.
+    new_state =
+      new_state
+      |> decrement_permits(permits_consumed)
+      |> record_skipped_ids(skipped_ids)
+
+    # A delivery the policy is done with is diverted instead of delivered, not as well as.
+    result =
+      case divert(new_state, messages) do
+        {:divert, redelivery_count} -> {:continue, send_batch_to_dead_letter(new_state, messages, redelivery_count)}
+        :deliver -> process_messages_normally(new_state, messages)
+      end
+
+    case result do
+      {:continue, new_state} -> {:noreply, apply_flow_policy(new_state, permits_consumed)}
+      {:stop, reason, new_state} -> {:stop, reason, new_state}
+    end
+  end
+
   defp dispatch_event(%__MODULE__{ready: false} = state, _callback_fun), do: {:noreply, state}
 
   defp dispatch_event(state, callback_fun) do
@@ -564,13 +658,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp process_messages_normally(state, messages) when is_list(messages) do
-    result =
-      Enum.reduce_while(messages, {:continue, state, []}, fn message, {:continue, acc_state, nacked_acc} ->
-        case process_single_message(acc_state, message, nacked_acc) do
-          {:continue, _state, _nacked_ids} = result -> {:cont, result}
-          {:stop, _reason, _state, _nacked_ids} = result -> {:halt, result}
-        end
-      end)
+    result = Enum.reduce_while(messages, {:continue, state, []}, &dispatch_message/2)
 
     {outcome, new_state, nacked_ids} =
       case result do
@@ -610,6 +698,17 @@ defmodule Pulsar.Consumer.Worker do
     )
   end
 
+  defp dispatch_message(message, {:continue, state, nacked_ids} = acc) do
+    if stream_revoked?(state) do
+      {:halt, acc}
+    else
+      case process_single_message(state, message, nacked_ids) do
+        {:continue, _state, _nacked_ids} = result -> {:cont, result}
+        {:stop, _reason, _state, _nacked_ids} = result -> {:halt, result}
+      end
+    end
+  end
+
   defp track_nacked(state, []), do: state
 
   # Nothing fires :trigger_redelivery without an interval, so the entry is not coming back and
@@ -635,6 +734,52 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  defp track_stream_delivery(%{stream_gate: nil} = state, _ids), do: state
+
+  defp track_stream_delivery(state, ids) do
+    {pending, sequence} =
+      Enum.reduce(ids, {state.stream_pending, state.stream_sequence}, fn id, {pending, sequence} ->
+        {Map.put_new(pending, Ack.cursor_position(id), {sequence, id}), sequence + 1}
+      end)
+
+    %{state | stream_pending: pending, stream_sequence: sequence}
+  end
+
+  defp acknowledge_delivery(%{stream_gate: nil} = state, ids, validation_error) do
+    ack_message_ids(state, ids, validation_error)
+  end
+
+  defp acknowledge_delivery(state, [], _validation_error), do: state
+
+  defp acknowledge_delivery(%{acks: %{ack_type: :cumulative}} = state, ids, validation_error) do
+    state = ack_message_ids(state, ids, validation_error)
+    # A partial batch may need to replay if batch-index acks are disabled. The app has
+    # acknowledged its deliveries either way, and the broker retains any unsent suffix.
+    last = ids |> Enum.map(&Ack.cursor_position/1) |> Enum.max()
+    pending = Map.reject(state.stream_pending, fn {position, _delivery} -> position <= last end)
+    %{state | stream_pending: pending}
+  end
+
+  defp acknowledge_delivery(state, ids, validation_error) do
+    # A bucket-shared subscription forbids cumulative acks on the wire. Only the messages
+    # received by this worker are eligible for the cumulative callback acknowledgement.
+    # Different buckets can be replayed out of ledger order. Cumulative ack follows the
+    # order in which this worker delivered the messages to the callback.
+    last =
+      Enum.reduce(ids, -1, fn id, last ->
+        case Map.get(state.stream_pending, Ack.cursor_position(id)) do
+          {sequence, _id} -> max(last, sequence)
+          nil -> last
+        end
+      end)
+
+    {acknowledged, pending} =
+      Map.split_with(state.stream_pending, fn {_position, {sequence, _id}} -> sequence <= last end)
+
+    ids = for {_position, {_sequence, id}} <- acknowledged, do: id
+    ack_message_ids(%{state | stream_pending: pending}, ids, validation_error)
+  end
+
   defp send_ack(state, message_ids, validation_error) do
     ack_command = %Binary.CommandAck{
       consumer_id: state.consumer_id,
@@ -643,8 +788,13 @@ defmodule Pulsar.Consumer.Worker do
       validation_error: validation_error
     }
 
-    :ok = Pulsar.Broker.send_command(state.broker_pid, ack_command)
-    state
+    if is_nil(state.stream_gate) do
+      :ok = Pulsar.Broker.send_command(state.broker_pid, ack_command)
+      state
+    else
+      ref = Pulsar.Broker.send_ack_with_receipt(state.broker_pid, ack_command)
+      %{state | stream_receipts: Map.put(state.stream_receipts, ref, true)}
+    end
   end
 
   defp process_single_message(state, %Pulsar.Message{} = message, nacked_acc) do
@@ -658,6 +808,7 @@ defmodule Pulsar.Consumer.Worker do
       end
 
     message_ids_list = List.wrap(message.message_id)
+    state = track_stream_delivery(state, message_ids_list)
 
     case result do
       {:ok, new_callback_state} ->
@@ -718,7 +869,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_call({:ack, message_ids}, _from, state) when is_list(message_ids) do
-    {:reply, :ok, ack_message_ids(state, message_ids)}
+    state = acknowledge_delivery(state, message_ids, nil)
+    if state.draining?, do: {:reply, :ok, state, drain_continue(state)}, else: {:reply, :ok, state}
   end
 
   def handle_call({:nack, message_ids}, _from, state) when is_list(message_ids) do
@@ -766,6 +918,23 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   @impl true
+  def handle_cast(:drain_stream_segment, %{stream_gate: gate, broker_pid: nil} = state) when not is_nil(gate) do
+    finish_release(state)
+  end
+
+  def handle_cast(:drain_stream_segment, %{stream_gate: gate} = state) when not is_nil(gate) do
+    if !state.draining? do
+      :telemetry.execute(
+        [:pulsar, :consumer, :segment, :draining],
+        %{pending: map_size(state.stream_pending)},
+        Map.put(consumer_metadata(state), :worker, self())
+      )
+    end
+
+    state = %{state | draining?: true}
+    {:noreply, state, drain_continue(state)}
+  end
+
   def handle_cast(_request, %__MODULE__{ready: false} = state), do: {:noreply, state}
 
   def handle_cast(request, state) do
@@ -783,12 +952,36 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
+  defp stream_revoked?(%{stream_gate: nil}), do: false
+  defp stream_revoked?(%{stream_gate: gate}), do: :atomics.get(gate, 1) != 0
+
+  defp finish_release(state) do
+    # Distinguish an orderly release from deliberate callback completion.
+    :atomics.put(state.stream_gate, 1, 2)
+    {:stop, :normal, state}
+  end
+
+  defp drain_continue(%{draining?: true, stream_pending: pending, stream_receipts: receipts})
+       when map_size(pending) == 0 and map_size(receipts) == 0 do
+    {:continue, :finish_drain}
+  end
+
+  defp drain_continue(_state), do: :infinity
+
   defp segment_gone(state) do
     Logger.info("Segment #{state.segment} of #{state.base_topic} no longer exists; its consumer stops")
     {:stop, :normal, state}
   end
 
   defp attempt_subscribe(state, init_args, backoff, deadline) do
+    if stream_revoked?(state) do
+      finish_release(state)
+    else
+      do_attempt_subscribe(state, init_args, backoff, deadline)
+    end
+  end
+
+  defp do_attempt_subscribe(state, init_args, backoff, deadline) do
     case subscribe(state) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
@@ -803,7 +996,7 @@ defmodule Pulsar.Consumer.Worker do
         segment_gone(state)
 
       {:error, reason} ->
-        case Backoff.retry_in(reason, backoff, deadline) do
+        case subscribe_retry(state, reason, backoff, deadline) do
           {:retry, wait, next} ->
             Process.send_after(self(), {:retry_subscribe, init_args, next, deadline}, wait)
             {:noreply, state}
@@ -814,6 +1007,24 @@ defmodule Pulsar.Consumer.Worker do
         end
     end
   end
+
+  # An old stream owner can still hold the Exclusive slot or the previous dispatch mode
+  # while it drains. A live Shared or Failover subscription is a different consumer model.
+  defp subscribe_retry(%{stream_gate: gate}, {:ConsumerBusy, message}, backoff, deadline) when not is_nil(gate) do
+    if stream_handoff_busy?(message) do
+      wait = Backoff.next(backoff)
+      {:retry, wait, wait}
+    else
+      Backoff.retry_in({:ConsumerBusy, message}, backoff, deadline)
+    end
+  end
+
+  defp subscribe_retry(_state, reason, backoff, deadline), do: Backoff.retry_in(reason, backoff, deadline)
+
+  defp stream_handoff_busy?("Exclusive consumer is already connected" <> _), do: true
+  defp stream_handoff_busy?("Subscription is of different type. Active subscription type of 'Exclusive'" <> _), do: true
+  defp stream_handoff_busy?("Subscription is of different type. Active subscription type of 'Key_Shared'" <> _), do: true
+  defp stream_handoff_busy?(_message), do: false
 
   defp initial_position(:latest), do: :Latest
   defp initial_position(:earliest), do: :Earliest
@@ -838,11 +1049,25 @@ defmodule Pulsar.Consumer.Worker do
         durable: durable,
         force_topic_creation: force_create_topic,
         read_compacted: read_compacted,
-        schema: Schema.to_binary(schema)
+        schema: Schema.to_binary(schema),
+        keySharedMeta: bucket_dispatch(Keyword.get(opts, :bucket_ranges)),
+        metadata: stream_metadata(topic, Keyword.get(opts, :bucket_ranges))
       }
 
     Pulsar.Broker.send_request(broker_pid, subscribe_command)
   end
+
+  defp bucket_dispatch(ranges) when ranges in [nil, []], do: nil
+
+  defp bucket_dispatch(ranges) do
+    %Binary.KeySharedMeta{keySharedMode: :STICKY, hashRanges: ranges, entryBucketDispatch: true}
+  end
+
+  defp stream_metadata("persistent://" <> _, ranges) when is_list(ranges) do
+    [%Binary.KeyValue{key: "__pulsar.v5.managed", value: "true"}]
+  end
+
+  defp stream_metadata(_topic, _ranges), do: []
 
   defp maybe_seek_subscription(_broker_pid, _consumer_id, nil, nil) do
     {:ok, :skipped}

@@ -33,6 +33,17 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
   end
 
+  defmodule RevokingCallback do
+    @moduledoc false
+    use Pulsar.Consumer.Callback
+
+    def handle_message(message, {pid, gate} = state) do
+      send(pid, {:handled, message.payload})
+      :atomics.put(gate, 1, 1)
+      {:ok, state}
+    end
+  end
+
   defmodule EndOfTopicCallback do
     @moduledoc false
     use Pulsar.Consumer.Callback
@@ -212,6 +223,67 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:stop, :boom, ^state} = Worker.handle_info({:EXIT, self(), :boom}, state)
     end
+  end
+
+  test "a shared stream cumulatively acknowledges local deliveries individually before draining" do
+    first = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
+    second = %{first | entryId: 2}
+    third = %{first | entryId: 3}
+    gate = :atomics.new(1, [])
+    :atomics.put(gate, 1, 1)
+
+    state = %{
+      reporting_state()
+      | stream_gate: gate,
+        stream_pending:
+          [second, first, third]
+          |> Enum.with_index()
+          |> Map.new(fn {id, sequence} -> {Ack.cursor_position(id), {sequence, id}} end)
+    }
+
+    assert {:noreply, state, :infinity} = Worker.handle_cast(:drain_stream_segment, state)
+    assert {:noreply, ^state} = Worker.handle_info(delivery(:NONE, "prefetched", []), state)
+
+    assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [first]}, self(), state)
+    assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, first_ref}, command}}
+    assert command.ack_type == :Individual
+    assert Enum.sort(command.message_id) == [first, second]
+    assert map_size(state.stream_pending) == 1
+
+    assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [third]}, self(), state)
+    assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, second_ref}, %{message_id: [^third]}}}
+
+    receipt = {:ok, %Binary.CommandAckResponse{}}
+    assert {:noreply, state, :infinity} = Worker.handle_info({first_ref, receipt}, state)
+    assert {:noreply, _state, {:continue, :finish_drain}} = Worker.handle_info({second_ref, receipt}, state)
+  end
+
+  test "leaves the rest of a broker batch unread if the segment is revoked during a callback" do
+    gate = :atomics.new(1, [])
+
+    state = %{
+      reporting_state()
+      | acks: Ack.new(ack_type: :cumulative),
+        stream_gate: gate,
+        callback_module: RevokingCallback,
+        callback_state: {self(), gate}
+    }
+
+    payload = batch_payload(["first", "second"])
+    assert {:noreply, state} = Worker.handle_info(delivery(:NONE, payload, num_messages_in_batch: 2), state)
+
+    assert_receive {:handled, "first"}
+    refute_received {:handled, "second"}
+    assert state.stream_pending == %{}
+
+    assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, _ref}, %{message_id: [%{entryId: 0}]}}}
+  end
+
+  test "returns not found when a deferred acknowledgement reaches a retired worker" do
+    worker = spawn(fn -> :ok end)
+    ref = Process.monitor(worker)
+    assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+    assert {:error, :not_found} = Pulsar.StreamConsumer.ack(worker, %Binary.MessageIdData{})
   end
 
   test "reports protocol-invalid messages from the worker" do

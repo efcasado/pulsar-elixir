@@ -12,8 +12,10 @@ defmodule Pulsar.Topology.Controller do
   use GenServer
 
   alias Pulsar.Backoff
+  alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topic
+  alias Pulsar.Topology
   alias Pulsar.Topology.Resolver
   alias Pulsar.Topology.Root
 
@@ -40,6 +42,7 @@ defmodule Pulsar.Topology.Controller do
       resolver: Keyword.get(controller_opts, :resolver, &Resolver.partition_count/2),
       watcher: Keyword.get(controller_opts, :watcher, &Resolver.watch_scalable_topic/3),
       scalable?: Topic.scalable?(topic),
+      stream: stream_state(opts, controller_opts),
       create_if_missing: Keyword.get(opts, :force_create_topic, true),
       layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout),
       session: nil,
@@ -49,6 +52,29 @@ defmodule Pulsar.Topology.Controller do
     }
 
     {:ok, state, {:continue, :discover}}
+  end
+
+  defp stream_state(opts, controller_opts) do
+    if opts[:scalable_consumer_type] == :stream do
+      local_name = Keyword.fetch!(opts, :name)
+      name = if is_atom(local_name), do: "atom-#{local_name}", else: "string-#{local_name}"
+      client = Keyword.fetch!(opts, :client)
+
+      # The controller identifies a session by name. Distinct clients can use the same local
+      # name, while reopening the session on this client must reuse the original identity.
+      wire_name =
+        case Pulsar.Client.instance_id(client) do
+          {:ok, instance} -> "#{name}-#{instance}"
+          {:error, :client_not_found} -> name
+        end
+
+      %{
+        wire_name: wire_name,
+        subscribe: Keyword.get(controller_opts, :subscriber, &Resolver.subscribe_scalable_topic/4),
+        assignment: nil,
+        drains: %{}
+      }
+    end
   end
 
   @impl true
@@ -62,10 +88,19 @@ defmodule Pulsar.Topology.Controller do
 
   def handle_info(
         {:scalable_topic_update, broker, %{session_id: id} = update},
-        %{session: %{broker: broker, id: id}} = state
+        %{session: %{broker: broker, id: id, kind: :layout}} = state
       ) do
     apply_update(state, update)
   end
+
+  def handle_info(
+        {:scalable_assignment, broker, id, assignment},
+        %{session: %{broker: broker, id: id, kind: :assignment}} = state
+      ) do
+    apply_assignment(state, assignment)
+  end
+
+  def handle_info({:scalable_assignment, _broker, _id, _assignment}, state), do: {:noreply, state}
 
   def handle_info({:scalable_topic_session_lost, broker, id}, %{session: %{broker: broker, id: id}} = state) do
     state |> drop_session() |> retry_discovery(:watch, :connection_lost)
@@ -73,6 +108,17 @@ defmodule Pulsar.Topology.Controller do
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{session: %{monitor: ref}} = state) do
     state |> drop_session() |> retry_discovery(:watch, {:broker_down, reason})
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{stream: %{drains: drains}} = state)
+      when is_map_key(drains, ref) do
+    {child_id, drains} = Map.pop!(drains, ref)
+
+    if !(graceful_exit?(reason) and completed_segment?(child_id, state.stream.assignment)) do
+      :ok = Root.remove_segment(state.topology, child_id)
+    end
+
+    reconcile_assignment(put_in(state.stream.drains, drains))
   end
 
   def handle_info({:layout_timeout, id}, %{session: %{id: id, epoch: nil}} = state) do
@@ -141,12 +187,16 @@ defmodule Pulsar.Topology.Controller do
 
     case span(:discovery, state, %{}, fn -> call_watcher(state, watch_opts) end) do
       {:ok, {broker, id}} ->
-        timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
-        {:ok, %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil}}
+        {:ok, session(state, broker, id, :layout)}
 
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp session(state, broker, id, kind) do
+    timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
+    %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil, kind: kind}
   end
 
   defp call_watcher(state, watch_opts) do
@@ -163,6 +213,27 @@ defmodule Pulsar.Topology.Controller do
     Process.demonitor(monitor, [:flush])
     Pulsar.Broker.unwatch_scalable_topic(broker, id)
     %{state | session: nil}
+  end
+
+  defp apply_update(
+         %{stream: stream} = state,
+         %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{} = dag} = update
+       )
+       when not is_nil(stream) do
+    lookup_broker = state.session.broker
+    state = drop_session(state)
+
+    command = %Binary.CommandScalableTopicSubscribe{
+      topic: update.resolved_topic_name || state.topic,
+      subscription: Keyword.fetch!(state.config.opts, :subscription_name),
+      consumer_name: state.stream.wire_name,
+      consumer_type: :STREAM
+    }
+
+    case subscribe(state, dag, lookup_broker, command) do
+      {:ok, broker, id} -> {:noreply, %{state | session: session(state, broker, id, :assignment)}}
+      {:error, reason} -> retry_or_fail(state, :watch, reason)
+    end
   end
 
   # Every layout the broker pushes is applied, as the Java client does: applying one is
@@ -183,6 +254,101 @@ defmodule Pulsar.Topology.Controller do
 
   # The broker closes the session itself once this controller exits.
   defp apply_update(state, _update), do: fail_discovery(state, :layout, :malformed_scalable_topic_update)
+
+  defp subscribe(state, dag, lookup_broker, command) do
+    url = dag.controller_broker_url_tls || dag.controller_broker_url
+    state.stream.subscribe.(url, lookup_broker, command, state.client)
+  catch
+    kind, reason -> {:error, {:resolver_failed, kind, reason}}
+  end
+
+  defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{error: error, message: message})
+       when not is_nil(error) do
+    state |> drop_session() |> retry_or_fail(:watch, {:scalable_topic_subscribe_failed, {error, message}})
+  end
+
+  defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{assignment: assignment}) do
+    apply_assignment(state, assignment)
+  end
+
+  defp apply_assignment(%{session: %{epoch: previous}} = state, %Binary.ScalableConsumerAssignment{layout_epoch: epoch})
+       when is_integer(previous) and epoch < previous do
+    {:noreply, state}
+  end
+
+  defp apply_assignment(state, %Binary.ScalableConsumerAssignment{layout_epoch: epoch, segments: segments})
+       when is_integer(epoch) do
+    Process.cancel_timer(state.session.timer)
+
+    # The assignment has no creation times. The exact URI identifies the segment and the
+    # declared bucket ranges identify the broker subscription we can keep for it.
+    assignment =
+      Map.new(segments, fn segment ->
+        ranges = Enum.sort_by(segment.bucket_ranges, &{&1.start, &1.end})
+
+        {{segment.segment_id, segment.segment_topic, ranges},
+         %{id: segment.segment_id, topic: segment.segment_topic, bucket_ranges: ranges}}
+      end)
+
+    state = %{state | session: %{state.session | epoch: epoch}, discovery_backoff: 0}
+    reconcile_assignment(put_in(state.stream.assignment, assignment))
+  end
+
+  defp apply_assignment(state, _assignment), do: fail_discovery(state, :layout, :malformed_scalable_assignment)
+
+  defp reconcile_assignment(state) do
+    existing = Root.stream_segments(state.topology)
+    assignment = state.stream.assignment
+    draining = MapSet.new(Map.values(state.stream.drains))
+    drains = revoke_segments(state, existing, assignment, draining)
+    state = put_in(state.stream.drains, drains)
+    current_ids = MapSet.new(Root.stream_segments(state.topology), fn {{id, _, _}, _} -> id end)
+    additions = for {{id, _, _}, segment} <- assignment, not MapSet.member?(current_ids, id), do: segment
+
+    case Root.add_stream_segments(state.topology, additions, state.config) do
+      {:ok, _added} when map_size(drains) == 0 -> {:noreply, %{state | status: {:ready, :stream}}}
+      {:ok, _added} -> {:noreply, %{state | status: :initializing}}
+      {:error, reason} -> fail_discovery(state, :layout, reason)
+    end
+  end
+
+  defp revoke_segments(state, existing, assignment, draining) do
+    Enum.reduce(existing, state.stream.drains, fn {key, {child_id, supervisor, gate}}, drains ->
+      if MapSet.member?(draining, child_id) or (Map.has_key?(assignment, key) and :atomics.get(gate, 1) == 0) do
+        drains
+      else
+        release_segment(state, child_id, Topology.partition_worker(supervisor), gate, drains)
+      end
+    end)
+  end
+
+  # The gate is shared by any replacement. Pause delivery before asking the old worker to
+  # drain, and keep a deliberately completed worker stopped through a mode change.
+  defp release_segment(_state, child_id, worker, gate, drains) when is_pid(worker) do
+    :atomics.compare_exchange(gate, 1, 0, 1)
+    monitor = Process.monitor(worker)
+    Worker.drain(worker)
+    Map.put(drains, monitor, child_id)
+  end
+
+  defp release_segment(state, child_id, worker, gate, drains) do
+    if !(worker == :undefined and completed_segment?(child_id, state.stream.assignment)) do
+      :atomics.compare_exchange(gate, 1, 0, 1)
+      :ok = Root.remove_segment(state.topology, child_id)
+    end
+
+    drains
+  end
+
+  defp completed_segment?({:segment, id, {:stream, topic, _ranges, gate}}, assignment) do
+    :atomics.get(gate, 1) != 2 and
+      Enum.any?(assignment, fn {{segment, name, _ranges}, _} ->
+        segment == id and name == topic
+      end)
+  end
+
+  defp graceful_exit?({:shutdown, _reason}), do: true
+  defp graceful_exit?(reason), do: reason in [:normal, :shutdown]
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
   # the subscription has not read yet, and the broker drops a segment from the layout once its

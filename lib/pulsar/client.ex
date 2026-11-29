@@ -24,7 +24,7 @@ defmodule Pulsar.Client do
   ## Declared and runtime resources
 
   For sets only known at runtime — a consumer per tenant, say — `Pulsar.Consumer.start/1`,
-  `Pulsar.QueueConsumer.start/1` and `Pulsar.Producer.start/1` add to a running client:
+  `Pulsar.QueueConsumer.start/1`, `Pulsar.StreamConsumer.start/1` and `Pulsar.Producer.start/1` add to a running client:
 
       Pulsar.Consumer.start(
         topic: topic,
@@ -37,7 +37,7 @@ defmodule Pulsar.Client do
   resources are not; their caller must restore them.
 
   Both forms initialize asynchronously. The `await_ready/2` of `Pulsar.Consumer`,
-  `Pulsar.QueueConsumer` and `Pulsar.Producer` provides a bounded topology-and-worker readiness
+  `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` provides a bounded topology-and-worker readiness
   barrier when one is needed.
 
   `consumers/1` and `producers/1` list the logical resources currently running under a
@@ -55,7 +55,11 @@ defmodule Pulsar.Client do
   alias Pulsar.Client.Bootstrap
   alias Pulsar.Producer.EpochStore
 
-  @consumer_modules %{Pulsar.Consumer => Pulsar.Consumer.Options, Pulsar.QueueConsumer => Pulsar.QueueConsumer.Options}
+  @consumer_modules %{
+    Pulsar.Consumer => Pulsar.Consumer.Options,
+    Pulsar.QueueConsumer => Pulsar.QueueConsumer.Options,
+    Pulsar.StreamConsumer => Pulsar.StreamConsumer.Options
+  }
 
   @schema [
             name: [
@@ -86,7 +90,7 @@ defmodule Pulsar.Client do
               default: [],
               doc: """
               Consumers declared under this client, each `{module, opts}` with `module` one of
-              `Pulsar.Consumer` and `Pulsar.QueueConsumer`, or a keyword list of `Pulsar.Consumer`
+              `Pulsar.Consumer`, `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`, or a keyword list of `Pulsar.Consumer`
               options. Their `:client` is set to this one. See the module documentation for the
               lifecycle of declared resources.
               """
@@ -305,7 +309,7 @@ defmodule Pulsar.Client do
   Returns the consumer resources currently running under a client.
 
   Each pid is the stable topology root returned by `Pulsar.Consumer.start/1` or
-  `Pulsar.QueueConsumer.start/1`, regardless of how many partitions, segments or workers that
+  `Pulsar.QueueConsumer.start/1` or `Pulsar.StreamConsumer.start/1`, regardless of how many partitions, segments or workers that
   consumer has. Returns an empty list while the
   client or its consumer branch is unavailable. The order is unspecified.
   """

@@ -76,7 +76,7 @@ defmodule Pulsar.Consumer do
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts), do: opts |> Options.validate!() |> start_root()
 
-  # Pulsar.QueueConsumer starts the same tree; the two differ in the options they accept.
+  # Scalable consumers use the same tree with their own validated options.
   @doc false
   @spec start_root(keyword()) :: Supervisor.on_start()
   def start_root(opts) do
@@ -108,7 +108,7 @@ defmodule Pulsar.Consumer do
   def start(opts) when is_list(opts), do: opts |> Options.validate!() |> start_under_client(__MODULE__)
 
   # Adds a consumer of `module` with validated options to its client's consumer branch, for this
-  # module and Pulsar.QueueConsumer alike.
+  # module and its scalable counterparts.
   @doc false
   @spec start_under_client(keyword(), module()) :: DynamicSupervisor.on_start_child()
   def start_under_client(opts, module) do

@@ -11,7 +11,12 @@ defmodule Pulsar.Backoff do
 
   # Pulsar.Topology.Resolver reports a broker's answer wrapped, and the reason that decides
   # retryability is the one inside.
-  @resolver_wrappers [:lookup_failed, :partition_metadata_check_failed, :scalable_topic_lookup_failed]
+  @resolver_wrappers [
+    :lookup_failed,
+    :partition_metadata_check_failed,
+    :scalable_topic_lookup_failed,
+    :scalable_topic_subscribe_failed
+  ]
 
   @spec next(non_neg_integer()) :: pos_integer()
   def next(0), do: :rand.uniform(100)
@@ -129,6 +134,14 @@ defmodule Pulsar.Backoff do
   @doc false
   @spec retryable?(term()) :: boolean()
   def retryable?({:resolver_failed, :exit, reason}), do: retryable_resolver_exit?(reason)
+  # Pulsar 5.0.1 wraps both controller handover responses in UnknownError.
+  def retryable?({:scalable_topic_subscribe_failed, {:UnknownError, "This broker is not the leader for topic: " <> _}}),
+    do: true
+
+  def retryable?(
+        {:scalable_topic_subscribe_failed, {:UnknownError, "The controller no longer serves subscription " <> _}}
+      ), do: true
+
   def retryable?({wrapper, reason}) when wrapper in @resolver_wrappers, do: retryable?(reason)
   def retryable?({code, _message}), do: code in @retryable_errors
   def retryable?(reason), do: reason in @retryable_errors

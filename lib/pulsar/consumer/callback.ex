@@ -195,7 +195,7 @@ defmodule Pulsar.Consumer.Callback do
   as a per-partition key for metrics or flow accounting, and `:base_topic` where business
   logic cares about the logical topic.
 
-  In a `Pulsar.QueueConsumer` of a scalable topic, each process consumes one segment instead:
+  In a `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`, each process consumes one segment:
   `:topic` is the `segment://` topic backing it, `:segment` its id, and `:partition` is `nil`.
   Segments come and go as the topic is split and merged, so a segment id is not a stable key the
   way a partition index is. See the [Scalable Topics](scalable_topics.md) guide.

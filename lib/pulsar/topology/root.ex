@@ -182,14 +182,31 @@ defmodule Pulsar.Topology.Root do
     :exit, reason -> {:error, reason}
   end
 
+  @doc false
+  def stream_segments(root) do
+    for {{:segment, id, {:stream, topic, ranges, gate}} = child_id, supervisor, :supervisor, _} <-
+          Supervisor.which_children(root),
+        into: %{} do
+      {{id, topic, ranges}, {child_id, supervisor, gate}}
+    end
+  end
+
+  @doc false
+  def add_stream_segments(root, segments, config), do: add_segments(root, segments, config)
+
+  @doc false
+  def remove_segment(root, child_id) do
+    :ok = Supervisor.terminate_child(root, child_id)
+    :ok = Supervisor.delete_child(root, child_id)
+  end
+
   # A segment leaves the layout once the broker has garbage collected it, so its worker has
   # nothing left to read. Deleting the child spec as well keeps a stopped segment from reading as
   # accounted for after it is gone. The controller is the only process changing the tree, so both
   # calls find the child.
   defp remove_segments(root, segments) do
     for {id, created_at} <- segments do
-      :ok = Supervisor.terminate_child(root, {:segment, id, created_at})
-      :ok = Supervisor.delete_child(root, {:segment, id, created_at})
+      :ok = remove_segment(root, {:segment, id, created_at})
       id
     end
   end
@@ -257,18 +274,36 @@ defmodule Pulsar.Topology.Root do
   # learns which segment it is so that the segment's lifecycle stays out of the callback. The
   # broker creates segment topics; one a worker created after the broker deleted it would hide
   # that its messages are gone.
-  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do
-    segment_opts =
-      Keyword.merge(opts,
-        topic: topic,
-        base_topic: Keyword.fetch!(opts, :topic),
-        partition: nil,
-        segment: id,
-        force_create_topic: false,
-        name: Topic.segment_name(Keyword.fetch!(opts, :name), id)
+  defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, %{worker: worker, opts: opts}) do
+    gate = :atomics.new(1, [])
+    child_id = {:segment, id, {:stream, topic, ranges, gate}}
+
+    opts =
+      opts
+      |> segment_options(id, topic)
+      |> Keyword.merge(
+        stream_gate: gate,
+        bucket_ranges: ranges,
+        subscription_type: if(ranges == [], do: :exclusive, else: :key_shared),
+        ack_type: if(ranges == [], do: :cumulative, else: :individual)
       )
 
-    partition_supervisor_spec({:segment, id, created_at}, worker, segment_opts)
+    partition_supervisor_spec(child_id, worker, opts)
+  end
+
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do
+    partition_supervisor_spec({:segment, id, created_at}, worker, segment_options(opts, id, topic))
+  end
+
+  defp segment_options(opts, id, topic) do
+    Keyword.merge(opts,
+      topic: topic,
+      base_topic: Keyword.fetch!(opts, :topic),
+      partition: nil,
+      segment: id,
+      force_create_topic: false,
+      name: Topic.segment_name(Keyword.fetch!(opts, :name), id)
+    )
   end
 
   # A supervisor of its own gives each partition its own restart budget, so a broker dropping

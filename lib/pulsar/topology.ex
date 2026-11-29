@@ -18,7 +18,7 @@ defmodule Pulsar.Topology do
   @typedoc false
   @type status ::
           :initializing
-          | {:ready, :non_partitioned | {:partitioned, pos_integer()} | {:scalable, non_neg_integer()}}
+          | {:ready, :non_partitioned | {:partitioned, pos_integer()} | {:scalable, non_neg_integer()} | :stream}
 
   @doc false
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
@@ -59,8 +59,8 @@ defmodule Pulsar.Topology do
          children = supervisor_children(root, remaining(deadline)),
          %{kind: kind, pid: controller} <- controller_child(children),
          true <- expected_kind in [nil, kind],
-         :ok <- controller_ready(controller, deadline) do
-      if is_nil(expected_kind), do: :ok, else: workers_readiness(root, kind, deadline)
+         {:ok, shape} <- controller_ready(controller, deadline) do
+      if is_nil(expected_kind), do: :ok, else: workers_readiness(root, kind, shape, deadline)
     else
       {:error, _reason} = error -> error
       _not_a_matching_root -> {:error, :not_found}
@@ -79,12 +79,15 @@ defmodule Pulsar.Topology do
     end
   end
 
-  defp workers_readiness(root, kind, deadline) do
+  defp workers_readiness(root, kind, shape, deadline) do
     # Discovery can finish while we wait for its status, so take the partition snapshot afterward.
-    partitions = root |> supervisor_children(remaining(deadline)) |> partitions_from()
+    children = supervisor_children(root, remaining(deadline))
+    partitions = partitions_from(children)
     worker_module = worker_module(kind)
 
-    if partitions != [] and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) do
+    has_assignment? = partitions != [] or (shape == :stream and children != [])
+
+    if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) do
       :ok
     else
       {:error, :not_ready}
@@ -114,7 +117,7 @@ defmodule Pulsar.Topology do
   defp controller_ready(controller, deadline) when is_pid(controller) do
     case GenServer.call(controller, :status, remaining(deadline)) do
       :initializing -> {:error, :not_ready}
-      {:ready, _shape} -> :ok
+      {:ready, shape} -> {:ok, shape}
     end
   catch
     :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->

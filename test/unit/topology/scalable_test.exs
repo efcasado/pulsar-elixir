@@ -13,9 +13,12 @@ defmodule Pulsar.Topology.ScalableTest do
 
   defmodule OptsWorker do
     @moduledoc false
-    use Agent
+    use GenServer, restart: :transient
 
-    def start_link(opts), do: Agent.start_link(fn -> opts end)
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+    def init(opts), do: {:ok, opts}
+    def handle_call(:opts, _from, opts), do: {:reply, opts, opts}
+    def handle_cast(:drain_stream_segment, opts), do: {:noreply, opts}
   end
 
   # Stands in for the broker connection a session lives on: the controller monitors it, and
@@ -75,7 +78,140 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp segment_opts(root) do
-    for {id, worker} <- Topology.partitions(root), is_pid(worker), into: %{}, do: {id, Agent.get(worker, & &1)}
+    for {id, worker} <- Topology.partitions(root), is_pid(worker), into: %{}, do: {id, GenServer.call(worker, :opts)}
+  end
+
+  test "stream consumers use controller assignments, allowing an idle consumer and rejecting stale updates" do
+    broker = fake_broker()
+    leader = fake_broker()
+    test_pid = self()
+
+    subscriber = fn url, ^broker, command, :test ->
+      send(test_pid, {:subscribed, url, command})
+      {:ok, leader, 2}
+    end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    dag = %{update(1, 0, [segment(0, 0, 0xFFFF)]).dag | controller_broker_url: "pulsar://leader:6650"}
+    push(controller, broker, %Proto.CommandScalableTopicUpdate{session_id: 1, dag: dag})
+
+    assert_receive {:subscribed, "pulsar://leader:6650",
+                    %Proto.CommandScalableTopicSubscribe{topic: @topic, subscription: "orders", consumer_type: :STREAM}}
+
+    push_assignment(controller, leader, 2, 3, [])
+    assert :ok = Topology.await_ready(root, 1_000)
+    assert Topology.workers(root) == []
+
+    assigned = %Proto.ScalableAssignedSegment{
+      segment_id: 9,
+      segment_topic: "segment://public/default/orders/0000-ffff-9",
+      bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]
+    }
+
+    push_assignment(controller, leader, 2, 2, [assigned])
+    assert Topology.workers(root) == []
+
+    push_assignment(controller, leader, 2, 3, [assigned])
+    assert %{9 => worker_opts} = segment_opts(root)
+    assert worker_opts[:subscription_type] == :key_shared
+    assert worker_opts[:ack_type] == :individual
+    assert worker_opts[:bucket_ranges] == assigned.bucket_ranges
+    [worker] = Topology.workers(root)
+
+    push_assignment(controller, leader, 2, 4, [assigned])
+    assert Topology.workers(root) == [worker]
+
+    push_assignment(controller, leader, 2, 5, [])
+    ref = Process.monitor(worker)
+    {_child_id, _worker, gate} = Root.stream_segments(root)[{9, assigned.segment_topic, assigned.bucket_ranges}]
+    assert :atomics.get(gate, 1) == 1
+    assert GenServer.call(controller, :status) == :initializing
+    GenServer.stop(worker)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :normal}
+    assert :ok = Topology.await_ready(root, 1_000)
+    assert Topology.workers(root) == []
+  end
+
+  test "reopens the controller session with the same identity and preserves its live worker" do
+    old_broker = fake_broker()
+    new_broker = fake_broker()
+    test_pid = self()
+
+    subscriber = fn _url, broker, command, :test ->
+      id = if broker == old_broker, do: 11, else: 12
+      send(test_pid, {:subscribed, broker, command.consumer_name})
+      {:ok, broker, id}
+    end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, old_broker, 1}, {:ok, new_broker, 2}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    push(controller, old_broker, update(1, 0, []))
+    assert_receive {:subscribed, ^old_broker, name}
+
+    assignment = [
+      %Proto.ScalableAssignedSegment{segment_id: 1, segment_topic: "segment://public/default/orders/0000-ffff-1"}
+    ]
+
+    push_assignment(controller, old_broker, 11, 5, assignment)
+    [worker] = Topology.workers(root)
+
+    send(controller, {:scalable_topic_session_lost, old_broker, 11})
+    assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^new_broker, 2}}
+    push(controller, new_broker, update(2, 5, []))
+    assert_receive {:subscribed, ^new_broker, ^name}
+
+    push_assignment(controller, old_broker, 11, 10, [])
+    push_assignment(controller, new_broker, 12, 5, assignment)
+    assert Topology.workers(root) == [worker]
+  end
+
+  test "keeps a deliberately completed stream worker stopped when its segment changes mode" do
+    broker = fake_broker()
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    push(controller, broker, update(1, 0, []))
+
+    segment = %Proto.ScalableAssignedSegment{
+      segment_id: 0,
+      segment_topic: "segment://public/default/orders/0000-ffff-0"
+    }
+
+    push_assignment(controller, broker, 2, 0, [segment])
+
+    [{_key, {child, supervisor, _gate}}] = Enum.to_list(Root.stream_segments(root))
+    [worker] = Topology.workers(root)
+    GenServer.stop(worker)
+    assert Topology.partition_worker(supervisor) == :undefined
+
+    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+    push_assignment(controller, broker, 2, 0, [shared])
+
+    assert [{_key, {^child, ^supervisor, _gate}}] = Enum.to_list(Root.stream_segments(root))
+    assert Topology.workers(root) == []
+  end
+
+  defp push_assignment(controller, broker, id, epoch, segments) do
+    assignment = %Proto.ScalableConsumerAssignment{layout_epoch: epoch, segments: segments}
+    send(controller, {:scalable_assignment, broker, id, assignment})
+    :sys.get_state(controller)
   end
 
   test "consumes every segment of the layout, each on the topic backing it" do

@@ -31,7 +31,7 @@ Preserve these invariants from `docs/architecture.md`:
 6. Declared resources are restored automatically; callers restore runtime resources.
 7. An abnormal worker exit means failure and propagates upward. A deliberate consumer callback
    completion exits normally from a transient worker and remains stopped.
-8. Each logical resource has one worker per topic partition, or per segment of a scalable topic,
+8. Each logical resource has one worker per topic partition, or per segment it consumes on a scalable topic,
    each under a supervisor of its own that is its restart boundary. Additional consumers on the
    same subscription are separately named resources.
 
@@ -134,7 +134,12 @@ Run unit tests with:
 mix test --exclude integration --warnings-as-errors
 ```
 
-Integration tests require Docker.
+Integration tests require Docker and this entry in /etc/hosts so Stream consumers can connect
+to either broker's advertised controller address:
+
+```text
+127.0.0.1 broker1 broker2
+```
 
 The integration harness starts and stops the Docker Compose services automatically. Run all
 integration tests with:
