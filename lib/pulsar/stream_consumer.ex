@@ -95,10 +95,7 @@ defmodule Pulsar.StreamConsumer do
   defp with_delivery_worker(fun) do
     fun.()
   catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      {:error, :not_found}
-
-    :exit, {{reason, _detail}, {GenServer, :call, _call}} when reason in [:shutdown, :stream_delivery_failed] ->
+    :exit, {reason, {GenServer, :call, _call}} when reason not in [:timeout, :calling_self] ->
       {:error, :not_found}
   end
 

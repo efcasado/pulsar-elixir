@@ -81,13 +81,15 @@ A callback that returns `{:error, reason, state}` stops its worker before anothe
 reach that callback. `Pulsar.StreamConsumer.nack/2` does the same for a deferred delivery that is still
 pending. When the segment reattaches, the broker can replay outstanding messages, including an
 earlier part of the failed message's batch if batch-index acknowledgements are disabled.
-Repeated failures can exhaust the worker's supervision restart budget.
+A delivery that fails on every replay can exhaust the segment's restart budget and eventually
+restart the client's consumer branch.
 
 When a rebalance takes a segment away or changes how it is shared, the worker stops dispatching
 new callbacks and waits for already delivered messages to be acknowledged before releasing its
 subscription. An application that holds an acknowledgement also holds that handoff. On the first
 assignment, a worker retries an attachment conflict for up to 30 seconds before treating it as
-a failure. For later assignments, it keeps retrying with backoff and logs a sustained conflict.
+a failure. After the segment first attaches and during later assignments, it keeps retrying with
+backoff and logs a sustained conflict.
 Closing the stream leaves unacknowledged messages available for redelivery. Stream consumers use
 durable subscriptions and reject seeks and negative-acknowledgement redelivery options.
 

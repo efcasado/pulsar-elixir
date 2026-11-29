@@ -142,14 +142,15 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     assert_receive {:started, holder, %{segment: 0, subscription_type: :exclusive}}, 15_000
     holder_state = :sys.get_state(holder)
-    handoff = :atomics.new(1, [])
+    assert is_reference(holder_state.stream_handoff)
+    handoff = :atomics.new(2, [])
 
     contender = %{
       holder_state
       | broker_pid: nil,
         ready: false,
         consumer_id: :erlang.unique_integer([:positive, :monotonic]),
-        stream_handoff_deadline: handoff
+        stream_handoff: handoff
     }
 
     assert {:noreply, ^contender} = Worker.handle_continue({:subscribe, nil}, contender)
@@ -166,12 +167,15 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert {:stop, {:ConsumerBusy, "Exclusive consumer is already connected" <> _}, ^replacement} =
              Worker.handle_continue({:subscribe, nil}, replacement)
 
-    rebalancing = %{replacement | stream_handoff_deadline: nil}
     deadline = Backoff.deadline(0)
 
     log =
       capture_log(fn ->
-        assert {:noreply, ^rebalancing} = Worker.handle_info({:retry_subscribe, nil, 9_000, deadline}, rebalancing)
+        # A later assignment and a previously attached segment may both wait for an old owner.
+        for handoff <- [nil, holder_state.stream_handoff] do
+          reattaching = %{replacement | stream_handoff: handoff}
+          assert {:noreply, ^reattaching} = Worker.handle_info({:retry_subscribe, nil, 9_000, deadline}, reattaching)
+        end
       end)
 
     assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"

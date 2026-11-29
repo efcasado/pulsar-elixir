@@ -161,9 +161,9 @@ defmodule Pulsar.Consumer.Callback do
   `handle_invalid_message/2` accepts the same results. Its `{:ok, ...}` and `{:stop, ...}`
   results acknowledge the invalid message, including Pulsar's wire validation error when one
   applies; an incomplete chunk is acknowledged normally because its received bytes were intact.
-  `{:noreply, ...}` leaves acknowledgement to the callback, and `{:error, ...}` tracks the
-  message for redelivery. With a redelivery interval and dead letter policy, repeatedly returning
-  `{:error, ...}` intentionally sends an invalid message through normal DLQ processing.
+  `{:noreply, ...}` leaves acknowledgement to the callback. Returning `{:error, ...}` from a
+  stream callback exits the worker. With a redelivery interval and dead letter policy, other
+  consumers track these errors for redelivery and use normal DLQ processing.
 
   ### Notification callbacks
 

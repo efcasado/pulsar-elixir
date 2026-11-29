@@ -286,7 +286,7 @@ defmodule Pulsar.Topology.Root do
       |> segment_options(id, topic)
       |> Keyword.merge(
         stream_gate: gate,
-        stream_handoff_deadline: if(initial?, do: :atomics.new(1, [])),
+        stream_handoff: if(initial?, do: :atomics.new(2, [])),
         bucket_ranges: ranges,
         subscription_type: if(ranges == [], do: :exclusive, else: :key_shared),
         ack_type: if(ranges == [], do: :cumulative, else: :individual)

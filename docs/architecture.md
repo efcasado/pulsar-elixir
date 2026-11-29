@@ -311,8 +311,8 @@ conflict and keep retrying with backoff while the previous owner drains.
 
 A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
 worker abnormally. The broker connection closes the subscription and outstanding deliveries
-can be replayed when a worker reattaches to the segment. Repeated delivery failures spend the
-segment's restart budget and can propagate through the consumer's supervision tree.
+can be replayed when a worker reattaches to the segment. A delivery that fails on every replay
+can exhaust the segment's restart budget and eventually restart the client's consumer branch.
 
 ## Startup Is Asynchronous
 
