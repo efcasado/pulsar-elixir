@@ -59,7 +59,9 @@ defmodule Pulsar.Broker do
           request_timeout: timeout(),
           buffer: Pulsar.Protocol.buffer(),
           requests: %{
-            integer() => {GenServer.from() | :scalable_leave, integer()}
+            integer() =>
+              {GenServer.from()
+               | {:scalable_leave, :gen_tcp.socket() | :ssl.sslsocket(), non_neg_integer(), non_neg_integer()}, integer()}
           },
           actions: list(),
           consumers: %{integer() => {pid(), reference()}},
@@ -365,7 +367,8 @@ defmodule Pulsar.Broker do
   def disconnected(:cast, {event, _id}, _broker) when event in [:unwatch_scalable_topic, :forget_consumer],
     do: :keep_state_and_data
 
-  def disconnected(:info, {:expire_scalable_session, _id}, _broker), do: :keep_state_and_data
+  def disconnected(:info, {event, _id}, _broker) when event in [:expire_scalable_session, :retry_scalable_leave],
+    do: :keep_state_and_data
 
   def disconnected(:cast, {:send_ack_with_receipt, from, _command}, _broker) do
     {:keep_state_and_data, [{:reply, from, {:error, :disconnected}}]}
@@ -558,6 +561,13 @@ defmodule Pulsar.Broker do
       _session -> :keep_state_and_data
     end
   end
+
+  # The registration ended with the connection that held it, which a later socket replaces.
+  def connected(:info, {:retry_scalable_leave, {socket, id, backoff}}, %__MODULE__{socket: socket} = broker) do
+    {:keep_state, unsubscribe_scalable(broker, id, backoff)}
+  end
+
+  def connected(:info, {:retry_scalable_leave, _leave}, _broker), do: :keep_state_and_data
 
   def connected(:info, message, _broker) do
     Logger.warning("Discarding unexpected message: #{inspect(message)}")
@@ -1193,24 +1203,34 @@ defmodule Pulsar.Broker do
     %{broker | scalable_topic_sessions: Map.delete(broker.scalable_topic_sessions, id)}
   end
 
-  # A clean leave lets the controller rebalance at once. Nothing waits for it: as in the Java
-  # client, a failed one leaves the registration to the grace period after this connection closes.
-  defp unsubscribe_scalable(broker, id) do
+  # A clean leave lets the controller rebalance at once. The broker keeps a registration whose
+  # leave fails and expects the leave to be retried, so it is retried on this connection until
+  # it succeeds. Closing the connection instead starts the broker's grace period.
+  defp unsubscribe_scalable(broker, id, backoff \\ 0) do
     request_id = System.unique_integer([:positive, :monotonic])
     timestamp = System.monotonic_time(:millisecond)
-    requests = Map.put(broker.requests, request_id, {:scalable_leave, timestamp})
+    requests = Map.put(broker.requests, request_id, {{:scalable_leave, broker.socket, id, backoff}, timestamp})
     command = %Binary.CommandScalableTopicUnsubscribe{consumer_id: id, request_id: request_id}
     send_scalable_close(%{broker | requests: requests}, command)
   end
 
-  defp reply_to_caller(:scalable_leave, {:error, reason}) do
-    Logger.warning(
-      "Clean scalable consumer leave failed: #{inspect(reason)}; the broker keeps it until this connection closes"
-    )
+  defp reply_to_caller({:scalable_leave, _socket, _id, _backoff}, {:ok, _response}), do: :ok
+
+  defp reply_to_caller({:scalable_leave, socket, id, backoff}, {:error, reason}) do
+    if retry_leave?(reason) do
+      wait = Backoff.next(backoff)
+      Logger.warning("Leaving scalable consumer #{id} failed: #{inspect(reason)}; retrying in #{wait}ms")
+      Process.send_after(self(), {:retry_scalable_leave, {socket, id, wait}}, wait)
+    end
   end
 
-  defp reply_to_caller(:scalable_leave, {:ok, _response}), do: :ok
   defp reply_to_caller(from, reply), do: :gen_statem.reply(from, reply)
+
+  # A lost connection starts the grace period. A deposed controller drops its sessions, and the
+  # new leader evicts this one once its grace period passes.
+  defp retry_leave?(:connection_lost), do: false
+  defp retry_leave?({:UnknownError, "This broker is not the leader for topic: " <> _topic}), do: false
+  defp retry_leave?(_reason), do: true
 
   defp send_scalable_close(broker, command) do
     case send_command_internal(command, broker) do

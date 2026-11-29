@@ -312,9 +312,11 @@ When a broker reports a conflict that can occur during handoff, the segment work
 backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
 any other holder of that subscription. `await_ready/2` bounds how long the caller waits.
 
-A consumer that stops deregisters once, after any registration still in flight is answered or
-times out. If that fails, a warning is logged and the broker keeps the registration until the
-connection closes and its disconnect grace period passes, as with the Java client.
+A consumer that stops deregisters after any registration still in flight is answered or times
+out. The broker keeps a registration whose removal fails, for example while its metadata store is
+unavailable, so the connection retries with backoff until the broker accepts it. It stops when
+that connection closes or the controller moves to another broker. The broker evicts the
+registration once its grace period passes in both cases.
 
 A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
 worker abnormally. The broker connection closes the subscription and outstanding deliveries

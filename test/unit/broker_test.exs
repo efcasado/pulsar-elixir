@@ -411,7 +411,10 @@ defmodule Pulsar.BrokerTest do
       assert broker.requests == %{}
     end
 
-    test "sends a clean leave once and reports its failure", %{broker: broker, server: server} do
+    test "retries a rejected clean leave on its connection until the broker accepts it", %{
+      broker: broker,
+      server: server
+    } do
       id = 7
       broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :subscribed}}}
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
@@ -419,14 +422,38 @@ defmodule Pulsar.BrokerTest do
 
       error = %Proto.CommandError{request_id: request, error: :UnknownError, message: "metadata store unavailable"}
 
-      log =
-        capture_log(fn ->
-          assert {:keep_state, broker} = Broker.connected(:internal, {:command, error}, broker)
-          assert broker.requests == %{}
-        end)
+      {{:keep_state, broker}, log} = with_log(fn -> Broker.connected(:internal, {:command, error}, broker) end)
+      assert log =~ "Leaving scalable consumer #{id} failed"
+      assert_receive {:retry_scalable_leave, {_socket, ^id, _backoff}} = retry, 1_000
 
-      assert log =~ "Clean scalable consumer leave failed"
+      assert {:keep_state, broker} = Broker.connected(:info, retry, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id, request_id: request}} = read_command(server)
+
+      assert {:keep_state, broker} =
+               Broker.connected(:internal, {:command, %Proto.CommandSuccess{request_id: request}}, broker)
+
+      assert broker.requests == %{}
+
+      stale = {:retry_scalable_leave, {:previous_socket, id, 100}}
+      assert :keep_state_and_data = Broker.connected(:info, stale, broker)
       assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
+    end
+
+    test "stops retrying a clean leave once the controller has moved", %{broker: broker, server: server} do
+      id = 7
+      broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :subscribed}}}
+      assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{request_id: request}} = read_command(server)
+
+      error = %Proto.CommandError{
+        request_id: request,
+        error: :UnknownError,
+        message: "This broker is not the leader for topic: topic://public/default/t"
+      }
+
+      assert {:keep_state, broker} = Broker.connected(:internal, {:command, error}, broker)
+      assert broker.requests == %{}
+      refute_receive {:retry_scalable_leave, _leave}, 300
     end
 
     test "leaves only after the broker has answered an in-flight registration", %{
