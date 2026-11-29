@@ -89,6 +89,43 @@ defmodule Pulsar.BrokerTest do
     assert [{:next_event, :internal, {:command, %Proto.CommandPing{}}}] = actions
   end
 
+  test "takes a socket it cannot write to as a lost connection" do
+    {client, _server} = socket_pair()
+    :ok = :gen_tcp.close(client)
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+
+    assert {:next_state, :disconnected, ^broker, [{:reply, :from, {:error, :disconnected}}]} =
+             Broker.connected({:call, :from}, {:publish_message, <<0>>}, broker)
+  end
+
+  test "releases the monitors it held when the connection goes" do
+    # A producer outlives its connection's state, trapping the exit it is sent.
+    producer =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        Process.sleep(:infinity)
+      end)
+
+    monitor = Process.monitor(producer)
+
+    broker = %Broker{
+      socket: :dead_socket,
+      socket_module: :gen_tcp,
+      buffer: <<>>,
+      prev_backoff: 0,
+      requests: %{},
+      consumers: %{},
+      producers: %{1 => {producer, monitor}},
+      max_frame_size: 5_000_000
+    }
+
+    assert {:keep_state, %Broker{producers: producers}, _actions} = Broker.disconnected(:enter, :connected, broker)
+    assert producers == %{}
+
+    Process.exit(producer, :kill)
+    refute_receive {:DOWN, ^monitor, :process, ^producer, _reason}, 100
+  end
+
   test "discards unexpected messages rather than crashing the connection" do
     broker = %Broker{socket: :current_socket}
 

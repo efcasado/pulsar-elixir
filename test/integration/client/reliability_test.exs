@@ -10,15 +10,15 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
     :ok = System.create_topic(@topic)
   end
 
-  test "producer recovers from broker crash" do
+  test "producer registers again when its connection crashes" do
     {:ok, root} = Pulsar.Producer.start(@topic, producer_options())
 
-    assert_worker_restarts(Pulsar.Producer, root, fn producer ->
+    assert_producer_reconnects(root, fn producer ->
       Process.exit(broker(producer), :kill)
     end)
   end
 
-  test "producer recovers from broker-initiated topic unload" do
+  test "producer registers again after a broker-initiated topic unload" do
     # NOTE: add support the ExtensibleLoadManager config in the future
     # It adds a reassignment url to skip topic lookup
     # See: https://github.com/apache/pulsar/blob/master/pip/pip-307.md
@@ -26,7 +26,7 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
 
     {:ok, root} = Pulsar.Producer.start(topic, producer_options())
 
-    assert_worker_restarts(Pulsar.Producer, root, fn _producer ->
+    assert_producer_reconnects(root, fn _producer ->
       :ok = System.unload_topic(topic)
     end)
 
@@ -62,15 +62,22 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
   end
 
   # A reconnecting broker stays up and exits its workers to make them subscribe again. Trapped,
-  # that signal is a message a worker has to answer rather than outlive.
-  for {facade, callback} <- [{Pulsar.Consumer, DummyConsumer}, {Pulsar.Producer, nil}] do
-    test "#{inspect(facade)} restarts a worker its broker exits to reconnect" do
-      {:ok, root} = start_resource(unquote(facade), unquote(callback), "reconnect-exit")
+  # that signal is a message a consumer has to answer rather than outlive. A producer registers
+  # again instead, since what it has not had acknowledged exists nowhere else.
+  test "Pulsar.Consumer restarts a worker its broker exits to reconnect" do
+    {:ok, root} = start_resource(Pulsar.Consumer, DummyConsumer, "reconnect-exit")
 
-      assert_worker_restarts(unquote(facade), root, fn worker ->
-        send(worker, {:EXIT, broker(worker), :broker_disconnected})
-      end)
-    end
+    assert_worker_restarts(Pulsar.Consumer, root, fn worker ->
+      send(worker, {:EXIT, broker(worker), :broker_disconnected})
+    end)
+  end
+
+  test "Pulsar.Producer keeps a worker its broker exits to reconnect" do
+    {:ok, root} = start_resource(Pulsar.Producer, nil, "reconnect-exit")
+
+    assert_producer_reconnects(root, fn worker ->
+      send(worker, {:EXIT, broker(worker), :broker_disconnected})
+    end)
   end
 
   for {facade, kind, extra_opts} <- [
@@ -94,14 +101,16 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
       assert length(workers) == 4
       refs = Map.new(workers, &{Process.monitor(&1), &1})
       connections = workers |> Enum.map(&broker/1) |> Enum.uniq()
+      reregistered = watch_reregistrations(kind, workers)
 
       for connection <- connections, do: Process.exit(connection, :kill)
-      for {ref, worker} <- refs, do: assert_receive({:DOWN, ^ref, :process, ^worker, _reason})
 
+      assert_recovered(kind, refs, reregistered)
       assert :ok = facade.await_ready(root, timeout: 15_000)
       replacements = Topology.workers(root)
       assert length(replacements) == 4
-      assert Enum.all?(replacements, &(&1 not in workers))
+      assert_replaced(kind, workers, replacements)
+
       assert Pulsar.Client.lookup(kind, :partitioned, client) == {:ok, root}
       assert Process.whereis(client) == client_pid
       assert Process.whereis(Pulsar.Client.resource_supervisor(kind, client)) == branch
@@ -132,6 +141,50 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
     assert Process.alive?(root)
     assert Process.alive?(after_restart)
     assert before != after_restart
+  end
+
+  # A consumer's workers restart and subscribe again. A producer's register again in place, each
+  # reporting it once it has.
+  defp watch_reregistrations(:consumers, _workers), do: MapSet.new()
+
+  defp watch_reregistrations(:producers, workers) do
+    test = self()
+    ids = MapSet.new(workers, &:sys.get_state(&1).producer_id)
+    handler = {__MODULE__, make_ref()}
+
+    forward = fn _event, _measurements, metadata, _config ->
+      if MapSet.member?(ids, metadata.producer_id), do: send(test, {:reregistered, metadata.producer_id})
+    end
+
+    :ok = :telemetry.attach(handler, [:pulsar, :producer, :resent], forward, nil)
+    on_exit(fn -> :telemetry.detach(handler) end)
+    ids
+  end
+
+  defp assert_recovered(:consumers, refs, _reregistered) do
+    for {ref, worker} <- refs, do: assert_receive({:DOWN, ^ref, :process, ^worker, _reason}, 15_000)
+  end
+
+  defp assert_recovered(:producers, _refs, reregistered) do
+    for id <- reregistered, do: assert_receive({:reregistered, ^id}, 15_000)
+    refute_received {:DOWN, _ref, :process, _worker, _reason}
+  end
+
+  defp assert_replaced(:consumers, workers, replacements), do: assert(Enum.all?(replacements, &(&1 not in workers)))
+  defp assert_replaced(:producers, workers, replacements), do: assert(Enum.sort(replacements) == Enum.sort(workers))
+
+  # Its worker stays, registers again, and publishes a message sent while it was reconnecting.
+  defp assert_producer_reconnects(root, disconnect) do
+    :ok = Pulsar.Producer.await_ready(root)
+    [worker] = Topology.workers(root)
+    ref = Process.monitor(worker)
+
+    disconnect.(worker)
+    assert {:ok, %{}} = Pulsar.Producer.send(root, "after-disconnect", timeout: 15_000)
+    :ok = Pulsar.Producer.await_ready(root)
+
+    assert Topology.workers(root) == [worker]
+    refute_received {:DOWN, ^ref, :process, ^worker, _reason}
   end
 
   defp broker(worker) do

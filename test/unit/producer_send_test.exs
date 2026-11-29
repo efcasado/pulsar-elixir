@@ -134,7 +134,7 @@ defmodule Pulsar.Producer.SendTest do
       started_at = state.batch_started_at - 1_000
       {_second, state} = send_message(%{state | batch_started_at: started_at}, "b")
 
-      assert [{_sequence_id, {_callers, _metadata, sent_at}}] = Map.to_list(state.pending_frames)
+      assert [{_sequence_id, {_callers, _metadata, sent_at, _frame}}] = Map.to_list(state.pending_frames)
       assert sent_at == started_at
       assert is_nil(state.batch_started_at)
     end

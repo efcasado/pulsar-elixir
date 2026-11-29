@@ -119,6 +119,12 @@ defmodule Pulsar.Broker do
     :gen_statem.cast(broker, {:forget_consumer, consumer_id})
   end
 
+  @doc false
+  @spec forget_producer(GenServer.server(), integer()) :: :ok
+  def forget_producer(broker, producer_id) do
+    :gen_statem.cast(broker, {:forget_producer, producer_id})
+  end
+
   @doc """
   Registers a producer with this broker and monitors the process.
   """
@@ -300,12 +306,15 @@ defmodule Pulsar.Broker do
     # Fail all pending requests immediately to prevent timeouts
     fail_all_pending_requests(broker, :connection_lost)
 
-    # Restart all consumers and producers by exiting their processes
-    # The supervision trees will automatically restart them
+    # Exit every consumer and producer on this connection. A consumer restarts under its
+    # supervisor; a producer traps the exit and registers again, keeping what it was sending.
     restart_consumers_and_producers(broker)
 
     # A session lives on its connection, so its watcher opens a new one rather than restarting.
     notify_lost_scalable_topic_sessions(broker)
+
+    # Producers outlive the connection's state, so the monitors that state held go with it.
+    release_monitors(broker)
 
     actions = [{{:timeout, :reconnect}, wait, nil}]
     cleared_broker = %{reset_connection_state(broker) | prev_backoff: wait}
@@ -364,8 +373,8 @@ defmodule Pulsar.Broker do
   end
 
   # Sessions end with their connection, so there is nothing left to close.
-  def disconnected(:cast, {event, _id}, _broker) when event in [:unwatch_scalable_topic, :forget_consumer],
-    do: :keep_state_and_data
+  def disconnected(:cast, {event, _id}, _broker)
+      when event in [:unwatch_scalable_topic, :forget_consumer, :forget_producer], do: :keep_state_and_data
 
   def disconnected(:info, {event, _id}, _broker) when event in [:expire_scalable_session, :retry_scalable_leave],
     do: :keep_state_and_data
@@ -534,6 +543,17 @@ defmodule Pulsar.Broker do
     end
   end
 
+  def connected(:cast, {:forget_producer, id}, broker) do
+    case Map.pop(broker.producers, id) do
+      {nil, _producers} ->
+        :keep_state_and_data
+
+      {{_pid, monitor}, producers} ->
+        Process.demonitor(monitor, [:flush])
+        {:keep_state, %{broker | producers: producers}}
+    end
+  end
+
   # Automatic cleanup when monitored processes exit
   def connected(:info, {:DOWN, monitor_ref, :process, pid, reason}, broker) do
     {consumer_id, new_consumers} = remove_by_monitor_ref(broker.consumers, monitor_ref)
@@ -600,16 +620,18 @@ defmodule Pulsar.Broker do
     {:keep_state, close_scalable_topic_session(broker, session_id)}
   end
 
+  # A producer registers again under its id after a reconnection, on this connection or another.
   def connected({:call, from}, {:register_producer, producer_id, producer_pid}, broker) do
-    # Monitor the producer process
-    monitor_ref = Process.monitor(producer_pid)
+    case Map.get(broker.producers, producer_id) do
+      {^producer_pid, _monitor} ->
+        {:keep_state_and_data, [{:reply, from, :ok}]}
 
-    new_producers = Map.put(broker.producers, producer_id, {producer_pid, monitor_ref})
-    new_broker = %{broker | producers: new_producers}
-
-    Logger.debug("Registered producer #{producer_id} and monitoring process")
-    actions = [{:reply, from, :ok}]
-    {:keep_state, new_broker, actions}
+      previous ->
+        if previous, do: Process.demonitor(elem(previous, 1), [:flush])
+        producers = Map.put(broker.producers, producer_id, {producer_pid, Process.monitor(producer_pid)})
+        Logger.debug("Registered producer #{producer_id} and monitoring process")
+        {:keep_state, %{broker | producers: producers}, [{:reply, from, :ok}]}
+    end
   end
 
   # Command sending
@@ -644,8 +666,10 @@ defmodule Pulsar.Broker do
       :ok ->
         {:keep_state, broker, [{:reply, from, :ok}]}
 
-      {:error, reason} ->
-        {:keep_state, broker, [{:reply, from, {:error, reason}}]}
+      # A socket that cannot be written to is a lost connection, whether or not it has said so
+      # yet. Its producers hear of it as of any other, and keep what they were sending.
+      {:error, _reason} ->
+        {:next_state, :disconnected, broker, [{:reply, from, {:error, :disconnected}}]}
     end
   end
 
@@ -1055,6 +1079,11 @@ defmodule Pulsar.Broker do
     Enum.each(broker.requests, fn {_request_id, {from, _timestamp}} ->
       reply_to_caller(from, {:error, reason})
     end)
+  end
+
+  defp release_monitors(broker) do
+    for {_id, {_pid, monitor}} <- Map.merge(broker.consumers, broker.producers),
+        do: Process.demonitor(monitor, [:flush])
   end
 
   defp reset_connection_state(broker) do
