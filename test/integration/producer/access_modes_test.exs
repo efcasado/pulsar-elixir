@@ -190,11 +190,14 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert Process.alive?(worker_1)
     assert Process.alive?(worker_2)
 
+    # A send the fenced producer still holds when it registers again is told it was fenced. One
+    # made after it has gone finds it down.
     Utils.wait_for(fn ->
-      match?(
-        {:error, {:producer_died, _}},
-        Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client)
-      )
+      case Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client) do
+        {:error, {:ProducerFenced, _message}} -> true
+        {:error, {:producer_died, _reason}} -> true
+        _other -> false
+      end
     end)
 
     assert_receive {:DOWN, ^fenced_ref, :process, ^worker_1, _reason},

@@ -268,7 +268,7 @@ the owning broker's connection, and the broker sends the segment layout over it 
 again whenever a split or merge changes it. A session lives on its connection: when the
 connection is lost, the broker process tells the controller rather than exiting it, and the
 controller opens a new session with backoff. Its workers are unaffected unless they were on the
-same connection, in which case they restart like any other worker. Reconnecting therefore spends
+same connection, in which case they recover like any other worker. Reconnecting therefore spends
 no restart budget. The controller applies every layout it is sent, as the Java client does:
 applying one is idempotent, so a layout the broker repeats changes nothing.
 
@@ -407,8 +407,15 @@ supervisor owns the root.
 Recovery happens at the narrowest useful boundary:
 
 - An unexpected worker failure is restarted by its partition's supervisor.
-- A broker connection loss restarts the workers that depended on it while the client remains
-  available.
+- A broker connection loss restarts the consumer workers that depended on it while the client
+  remains available. Their state lives in the broker, which redelivers what they had not
+  acknowledged.
+- A producer worker that loses its broker registers again in place: through a connection loss, a
+  connection that reconnects, or a broker that closes it, as a topic unload does. What it sent
+  and has not had acknowledged exists only in the client, so it keeps those sends and takes new
+  ones meanwhile. Once registered, it sends them all again in order, under their sequence ids.
+  No restart budget is spent. A registration it cannot recover from answers every send it holds
+  with the reason, then exits the worker like any other failure.
 - A broker rejection a restart cannot fix, such as an incompatible schema or an `:exclusive`
   subscription already held, exits the worker like any other failure and is allowed to climb.
   A worker that is *finished* rather than failed is stopped instead, which costs no restart.

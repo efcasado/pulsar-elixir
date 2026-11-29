@@ -369,6 +369,8 @@ batch use the regular message event instead:
 | --- | --- | --- |
 | `[:pulsar, :producer, :batch, :published]` | `count` | A batched entry is published |
 | `[:pulsar, :producer, :message, :published]` | `count` | A message is published outside a batch |
+| `[:pulsar, :producer, :disconnected]` | `pending` | The producer lost its broker and registers again |
+| `[:pulsar, :producer, :resent]` | `count` | Registered again, the producer sent its pending entries again |
 
 For the batch event, `count` is the messages in that entry; for the message event it is always one.
 A delayed message uses the message event even on a batching producer because it cannot join a
@@ -376,6 +378,11 @@ batch. Both events carry `sequence_id` alongside the `topic`, `base_topic`, `par
 `producer_id` and `producer_name` that every producer event carries. Under `:key_based`, the batch
 event fires once per key, so a flush of three keys emits three events rather than one, and their
 counts sum to the batch.
+
+While a producer registers again after losing its broker, an entry or message counts as published
+when the producer takes it, and goes out once the producer has registered. `pending` on the
+disconnect event is the entries waiting for an acknowledgement at that moment, and `count` on the
+resend event is the entries sent again. The disconnect event also carries the `reason`.
 
 On the consumer side, `[:pulsar, :consumer, :message, :nacked]` counts messages while
 `[:pulsar, :consumer, :redelivery, :requested]` counts entries, since redelivery is asked for per

@@ -31,6 +31,13 @@ defmodule Pulsar.Test.Support.BrokerStub do
   @impl true
   def init({notify_pid, refuse}), do: {:ok, %{notify_pid: notify_pid, refuse: refuse, attempts: 0}}
 
+  # A producer tells its broker to forget it when it leaves; the test hears of it.
+  @impl true
+  def handle_cast(request, state) do
+    send(state.notify_pid, {:broker_cast, request})
+    {:noreply, state}
+  end
+
   @impl true
   def handle_call({:publish_message, frame}, _from, %{attempts: attempt} = state) do
     state = %{state | attempts: attempt + 1}
