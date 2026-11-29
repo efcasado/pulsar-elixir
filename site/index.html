@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="Send messages between Elixir apps with Apache Pulsar. Publish to a topic and let consumers read at their own pace.">
+    <title>pulsar-elixir · Apache Pulsar for Elixir</title>
+    <link rel="icon" type="image/png" href="mark.png">
+    <link rel="stylesheet" href="styles.css">
+    <script src="terminal.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-content">
+        <span class="wordmark"><img src="mark.png" width="34" height="34" alt="">pulsar-elixir</span>
+        <nav aria-label="Project links">
+          <a class="brand-link" href="https://pulsar-elixir.hexdocs.pm/"><img src="icons/docs.png" width="20" height="20" alt="">Docs</a>
+          <a class="brand-link" href="https://hex.pm/packages/pulsar_elixir"><img src="icons/hex.png" width="20" height="20" alt="">Hex</a>
+          <a class="brand-link" href="https://github.com/efcasado/pulsar-elixir"><img src="icons/github.png" width="20" height="20" alt="">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">Pulsar for Elixir</h1>
+        <p class="hero-description">Send and receive your first message with the Elixir client for Apache Pulsar.</p>
+        <div class="tutorial">
+          <a class="button" href="https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fefcasado%2Fpulsar-elixir%2Fmain%2Ftutorials%2Ffirst-message.livemd">Run in Livebook</a>
+          <p>The tutorial uses a local Pulsar broker.</p>
+        </div>
+      </section>
+
+      <section class="demo" aria-labelledby="demo-title">
+        <div class="demo-scroll">
+          <div class="demo-panel">
+            <div class="demo-intro">
+              <h2 id="demo-title">From publish to receive</h2>
+              <p>Start a client, subscribe a consumer, and send a message to a topic.</p>
+              <p class="scroll-hint" hidden>Scroll to step through the IEx session.</p>
+            </div>
+
+            <figure class="message-figure" aria-label="How a message moves through Pulsar">
+              <div class="terminal">
+                <div class="terminal-header">
+                  <span>IEx · local broker</span>
+                  <button class="terminal-control" type="button" aria-controls="iex-transcript" hidden>Show full transcript</button>
+                </div>
+                <pre id="iex-transcript" tabindex="0" aria-label="Example IEx transcript"><code><span class="terminal-step"><span class="syntax-prompt">iex&gt;</span> <span class="syntax-module">Mix</span>.install([
+<span class="syntax-prompt">...&gt;</span>   {<span class="syntax-atom">:pulsar</span>, <span class="syntax-string">"3.3.0"</span>, <span class="syntax-atom">hex: :pulsar_elixir</span>}
+<span class="syntax-prompt">...&gt;</span> ])
+<span class="syntax-prompt">iex&gt;</span> <span class="syntax-module">Logger</span>.configure(<span class="syntax-atom">level: :warning</span>)</span><span class="terminal-step">
+
+<span class="syntax-prompt">iex&gt;</span> <span class="syntax-keyword">defmodule</span> <span class="syntax-module">HelloConsumer</span> <span class="syntax-keyword">do</span>
+<span class="syntax-prompt">...&gt;</span>   <span class="syntax-keyword">use</span> <span class="syntax-module">Pulsar.Consumer.Callback</span>
+<span class="syntax-prompt">...&gt;</span>   <span class="syntax-keyword">def</span> handle_message(message, state) <span class="syntax-keyword">do</span>
+<span class="syntax-prompt">...&gt;</span>     <span class="syntax-module">IO</span>.puts(<span class="syntax-string">"Received: #{message.payload}"</span>)
+<span class="syntax-prompt">...&gt;</span>     {<span class="syntax-atom">:ok</span>, state}
+<span class="syntax-prompt">...&gt;</span>   <span class="syntax-keyword">end</span>
+<span class="syntax-prompt">...&gt;</span> <span class="syntax-keyword">end</span></span><span class="terminal-step">
+
+<span class="syntax-prompt">iex&gt;</span> topic = <span class="syntax-string">"persistent://public/default/hello"</span>
+<span class="syntax-prompt">iex&gt;</span> host = <span class="syntax-string">"pulsar://127.0.0.1:6650"</span>
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Client</span>.start_link(<span class="syntax-atom">host:</span> host)</span><span class="terminal-step">
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, producer} = <span class="syntax-module">Pulsar.Producer</span>.start(topic)
+<span class="syntax-prompt">iex&gt;</span> <span class="syntax-atom">:ok</span> = <span class="syntax-module">Pulsar.Producer</span>.await_ready(producer)</span><span class="terminal-step">
+
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, consumer} = <span class="syntax-module">Pulsar.Consumer</span>.start(
+<span class="syntax-prompt">...&gt;</span>   topic, <span class="syntax-string">"hello"</span>, <span class="syntax-module">HelloConsumer</span>, <span class="syntax-atom">durable: false</span>
+<span class="syntax-prompt">...&gt;</span> )
+<span class="syntax-prompt">iex&gt;</span> <span class="syntax-atom">:ok</span> = <span class="syntax-module">Pulsar.Consumer</span>.await_ready(consumer)</span><span class="terminal-step">
+
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Producer</span>.send(
+<span class="syntax-prompt">...&gt;</span>   producer, <span class="syntax-string">"Hello, Pulsar!"</span>
+<span class="syntax-prompt">...&gt;</span> )</span><span class="terminal-result">
+Received: Hello, Pulsar!</span></code></pre>
+              </div>
+              <ol class="message-path" role="list">
+                <li>
+                  <div class="flow-symbol"><img class="client-mark" src="mark.png" width="128" height="128" alt=""></div>
+                  <strong>Producer</strong>
+                  <span>Sends</span>
+                </li>
+                <li>
+                  <div class="flow-symbol">
+                    <a class="topic-mark" href="https://pulsar.apache.org/"><img src="icons/pulsar.png" width="48" height="48" alt="Apache Pulsar"></a>
+                  </div>
+                  <strong>Topic</strong>
+                  <span>Stores</span>
+                </li>
+                <li>
+                  <div class="flow-symbol"><img class="client-mark" src="mark.png" width="128" height="128" alt=""></div>
+                  <strong>Consumer</strong>
+                  <span>Reads</span>
+                </li>
+              </ol>
+            </figure>
+          </div>
+        </div>
+      </section>
+
+      <section class="features" aria-labelledby="features-title">
+        <h2 id="features-title">Features</h2>
+        <!-- Lucide icons, licensed under icons/LUCIDE-LICENSE.txt. -->
+        <ul class="feature-list" role="list">
+          <li>
+            <img class="feature-icon" src="icons/inbox.png" width="44" height="44" alt="">
+            <div>
+              <h3>Broadway and streams</h3>
+              <p>Consume with the <a href="https://pulsar-elixir.hexdocs.pm/reader.html">Reader API</a> or the <a href="https://github.com/efcasado/off_broadway_pulsar">Broadway integration</a>.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/network.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar.apache.org/docs/5.0.x/concepts-messaging/#subscription-types">Subscription types</a></h3>
+              <p>Choose exclusive, shared, failover, or key-shared delivery.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/list-checks.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/acknowledgements.html">ACKs and redelivery</a></h3>
+              <p>Acknowledge successful work and retry failed deliveries.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/minimize-2.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Producer.html#module-options">Compression</a></h3>
+              <p>LZ4, zlib, Snappy, and Zstandard.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/layers.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/batching.html">Batching</a></h3>
+              <p>Tune batch size, flush interval, and grouping by key.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/scissors.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/chunking.html">Chunking</a></h3>
+              <p>Split large payloads and reassemble them on receipt.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/split.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar.apache.org/docs/5.0.x/concepts-messaging/#partitioned-topics">Partitioned topics</a></h3>
+              <p>Publish across partitions with key-based routing.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/braces.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/schemas.html">Schemas</a></h3>
+              <p>Register JSON, Avro, or Protobuf schemas and check compatibility.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/archive-x.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/dead_letter_policies.html">Dead-letter topics</a></h3>
+              <p>Divert messages to a separate topic after their retry limit.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/funnel.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar.apache.org/docs/5.0.x/concepts-topic-compaction/">Compacted topics</a></h3>
+              <p>Read the latest value for each key.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/cable.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/architecture.html#broker-connection-pools">Connection pools</a></h3>
+              <p>Spread producer and consumer traffic across broker connections.</p>
+            </div>
+          </li>
+          <li>
+            <img class="feature-icon" src="icons/shield-check.png" width="44" height="44" alt="">
+            <div>
+              <h3><a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Client.html#start_link/1">TLS and authentication</a></h3>
+              <p>Encrypt broker connections and configure client authentication.</p>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </main>
+
+    <footer class="container site-footer">
+      <a href="https://github.com/efcasado/pulsar-elixir/blob/main/LICENSE">MIT license</a>
+      <p class="trademark">Apache Pulsar and its logo are trademarks of the <a href="https://www.apache.org/">Apache Software Foundation</a>.</p>
+    </footer>
+  </body>
+</html>

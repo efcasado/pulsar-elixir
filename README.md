@@ -43,6 +43,15 @@ Upgrading from 3.x? See the
 on a subscription are separately named resources.
 
 
+## Interactive Tutorial
+
+Send and read your first message in a guided Livebook worksheet. Fill in a few blanks and run
+each exercise against a local Pulsar broker. The notebook includes Docker setup, hints, and links
+to the relevant API docs.
+
+[Run in Livebook](https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fefcasado%2Fpulsar-elixir%2Fmain%2Ftutorials%2Ffirst-message.livemd)
+
+
 ## Quick Start
 
 Assuming you have Pulsar running on `localhost:6650`, the quickest way to consume messages
