@@ -120,17 +120,26 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
     assert_receive {:started, original, %{segment: 0}}, 15_000
     monitor = Process.monitor(original)
+    payload = "stream-delivery-with-private-payload"
 
-    :ok = System.produce_messages(topic, [{"key", "first"}, {"key", "second"}])
+    log =
+      capture_log([level: :error], fn ->
+        :ok = System.produce_messages(topic, [{"key", payload}, {"key", "second"}])
 
-    assert_receive {:delivered, ^original, %{payload: "first", message_id: id}}, 15_000
-    assert_receive {:DOWN, ^monitor, :process, ^original, {:stream_delivery_failed, :processing_failed}}, 15_000
-    assert_receive {:started, replacement, %{segment: 0}}, 15_000
-    refute replacement == original
-    refute_received {:delivered, ^original, %{payload: "second"}}
-    assert_receive {:delivered, ^replacement, replayed}, 15_000
-    assert %{payload: "first", message_id: ^id} = replayed
-    assert_receive {:delivered, ^replacement, %{payload: "second"}}, 15_000
+        assert_receive {:delivered, ^original, %{payload: ^payload, message_id: id}}, 15_000
+
+        assert_receive {:DOWN, ^monitor, :process, ^original, {:stream_delivery_failed, :processing_failed}}, 15_000
+
+        assert_receive {:started, replacement, %{segment: 0}}, 15_000
+        refute replacement == original
+        refute_received {:delivered, ^original, %{payload: "second"}}
+        assert_receive {:delivered, ^replacement, replayed}, 15_000
+        assert %{payload: ^payload, message_id: ^id} = replayed
+        assert_receive {:delivered, ^replacement, %{payload: "second"}}, 15_000
+      end)
+
+    assert log =~ "stream_delivery_failed"
+    refute log =~ payload
   end
 
   test "logs a sustained exclusive conflict and keeps waiting for the previous owner" do

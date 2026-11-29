@@ -25,7 +25,7 @@ message:
 | Result | Message outcome | Worker outcome |
 | --- | --- | --- |
 | `{:ok, state}` | Acknowledge | Continue |
-| `{:error, reason, state}` | Negatively acknowledge | Continue |
+| `{:error, reason, state}` | Negatively acknowledge | Stream workers exit for replay. Other workers continue. |
 | `{:noreply, state}` | Neither; the application decides later | Continue |
 | `{:stop, reason, state}` | Acknowledge | Finish with `reason` |
 
@@ -89,7 +89,9 @@ that work:
 - `message.message_id`, the broker message id
 
 The process doing the work calls `Pulsar.Consumer.ack/2` or `Pulsar.Consumer.nack/2` when it knows
-the outcome:
+the outcome. With `Pulsar.StreamConsumer`, use `Pulsar.StreamConsumer.ack/2` and
+`Pulsar.StreamConsumer.nack/2`. A NACK for a pending stream delivery stops the worker so the
+broker can replay outstanding messages.
 
 ```elixir
 defmodule AsyncBilling do

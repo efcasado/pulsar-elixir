@@ -348,6 +348,31 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
   end
 
+  test "preserves an exception raised while handling a stream acknowledgement" do
+    exception = ArgumentError.exception("invalid message id")
+
+    worker =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", _from, _request} -> exit({exception, []})
+        end
+      end)
+
+    assert {{^exception, []}, {GenServer, :call, _}} =
+             catch_exit(Pulsar.StreamConsumer.nack(worker, %Binary.MessageIdData{}))
+  end
+
+  test "omits deliveries and callback state from stream failure reports" do
+    status = %{
+      message: {:broker_message, "payload"},
+      state: %{callback_state: "private state"},
+      log: ["previous delivery"],
+      reason: {:stream_delivery_failed, :rejected}
+    }
+
+    assert Worker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
+  end
+
   test "reports protocol-invalid messages from the worker" do
     handler = {__MODULE__, :protocol_invalid, self()}
     event = [:pulsar, :consumer, :message, :invalid]

@@ -859,6 +859,16 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   @impl true
+  def format_status(%{reason: {:stream_delivery_failed, _reason}} = status) do
+    status
+    |> Map.replace(:message, :redacted)
+    |> Map.replace(:state, :redacted)
+    |> Map.replace(:log, [])
+  end
+
+  def format_status(status), do: status
+
+  @impl true
   def handle_call(:ready?, _from, state), do: {:reply, state.ready, state}
 
   def handle_call(:topic, _from, state) do
@@ -1030,8 +1040,8 @@ defmodule Pulsar.Consumer.Worker do
       wait = Backoff.next(backoff)
 
       # The broker uses the same errors for a draining owner and for a persistent conflict.
-      # Log once the backoff grows, leaving the active owner free to finish its drain.
-      if backoff < @stream_handoff_warning_backoff and wait >= @stream_handoff_warning_backoff do
+      # The backoff spaces warnings while the active owner finishes its drain.
+      if wait >= @stream_handoff_warning_backoff do
         Logger.warning("Waiting to attach #{state.topic} to subscription #{state.subscription_name}: #{inspect(reason)}")
       end
 
