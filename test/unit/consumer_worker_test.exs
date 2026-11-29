@@ -293,41 +293,6 @@ defmodule Pulsar.Consumer.WorkerTest do
              Worker.handle_call({:nack, [pending]}, self(), state)
   end
 
-  test "returns not found when a deferred ack or nack reaches a retired worker" do
-    worker = spawn(fn -> :ok end)
-    ref = Process.monitor(worker)
-    assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
-    assert {:error, :not_found} = Pulsar.StreamConsumer.ack(worker, %Binary.MessageIdData{})
-    assert {:error, :not_found} = Pulsar.StreamConsumer.nack(worker, %Binary.MessageIdData{})
-  end
-
-  test "returns not found when a pending stream ack or nack loses its worker" do
-    for acknowledge <- [&Pulsar.StreamConsumer.ack/2, &Pulsar.StreamConsumer.nack/2] do
-      worker =
-        spawn(fn ->
-          receive do
-            {:"$gen_call", _from, _request} -> exit(:broker_crashed)
-          end
-        end)
-
-      assert {:error, :not_found} = acknowledge.(worker, %Binary.MessageIdData{})
-    end
-  end
-
-  test "preserves an exception raised while handling a stream acknowledgement" do
-    exception = ArgumentError.exception("invalid message id")
-
-    worker =
-      spawn(fn ->
-        receive do
-          {:"$gen_call", _from, _request} -> exit({exception, []})
-        end
-      end)
-
-    assert {{^exception, []}, {GenServer, :call, _}} =
-             catch_exit(Pulsar.StreamConsumer.nack(worker, %Binary.MessageIdData{}))
-  end
-
   test "omits deliveries and callback state from stream failure reports" do
     status = %{
       message: {:broker_message, "payload"},

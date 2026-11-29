@@ -74,34 +74,19 @@ defmodule Pulsar.StreamConsumer do
 
   @doc """
   Cumulatively acknowledges messages on the worker that delivered them. Pass that worker's pid
-  when acknowledging from outside the callback. Returns `{:error, :not_found}` if the worker has
-  already stopped. See `Pulsar.Consumer.ack/2`.
+  when acknowledging from outside the callback. Returns the same errors as
+  `Pulsar.Consumer.ack/2`.
   """
   @spec ack(pid(), struct() | [struct()]) :: :ok | {:error, term()}
-  def ack(consumer, message_ids) when is_pid(consumer) do
-    with_delivery_worker(fn -> Consumer.ack(consumer, message_ids) end)
-  end
+  defdelegate ack(consumer, message_ids), to: Consumer
 
   @doc """
   Negatively acknowledges a deferred delivery on the worker that delivered it. If any of the
   given messages are still pending, the worker stops so the broker can replay outstanding
-  deliveries when the segment reattaches. Returns `{:error, :not_found}` if the worker has stopped.
+  deliveries when the segment reattaches. Returns the same errors as `Pulsar.Consumer.nack/2`.
   """
   @spec nack(pid(), struct() | [struct()]) :: :ok | {:error, term()}
-  def nack(consumer, message_ids) when is_pid(consumer) do
-    with_delivery_worker(fn -> Consumer.nack(consumer, message_ids) end)
-  end
-
-  defp with_delivery_worker(fun) do
-    fun.()
-  catch
-    :exit, {{exception, stacktrace}, {GenServer, :call, _call}} = reason
-    when is_exception(exception) and is_list(stacktrace) ->
-      exit(reason)
-
-    :exit, {reason, {GenServer, :call, _call}} when reason not in [:timeout, :calling_self] ->
-      {:error, :not_found}
-  end
+  defdelegate nack(consumer, message_ids), to: Consumer
 
   @doc """
   Grants flow permits to a segment's worker, or to every worker behind a stream consumer. See
