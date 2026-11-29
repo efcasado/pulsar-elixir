@@ -11,6 +11,7 @@ defmodule Pulsar.Consumer.Worker do
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Decoder
+  alias Pulsar.Consumer.Dispatch
   alias Pulsar.Consumer.Flow
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -296,25 +297,10 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_continue({:init_callback, init_args}, state) do
-    case state.callback_module.init(init_args, context(state)) do
-      {:ok, callback_state} ->
-        {:noreply, %{state | callback_state: callback_state, ready: true}}
-
-      {:error, reason} ->
-        {:stop, reason, state}
+    case Dispatch.init(state, init_args) do
+      {:ok, state} -> {:noreply, state}
+      {:error, reason} -> {:stop, reason, state}
     end
-  end
-
-  defp context(state) do
-    %{
-      topic: state.topic,
-      base_topic: state.base_topic,
-      partition: state.partition,
-      segment: state.segment,
-      subscription_name: state.subscription_name,
-      subscription_type: state.subscription_type,
-      consumer_name: state.consumer_name
-    }
   end
 
   defp subscribe(state) do
@@ -350,13 +336,13 @@ defmodule Pulsar.Consumer.Worker do
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, state) do
     Logger.info("Consumer #{state.consumer_id} became the active consumer for subscription #{state.subscription_name}")
 
-    dispatch_event(state, :became_active)
+    Dispatch.notify(state, :became_active)
   end
 
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, state) do
     Logger.info("Consumer #{state.consumer_id} became a passive consumer for subscription #{state.subscription_name}")
 
-    dispatch_event(state, :became_passive)
+    Dispatch.notify(state, :became_passive)
   end
 
   # A sealed segment that has been read to its end. The scalable topic goes on in the segments
@@ -372,7 +358,7 @@ defmodule Pulsar.Consumer.Worker do
   def handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state) do
     Logger.info("Consumer #{state.consumer_id} reached the end of terminated topic #{state.topic}")
 
-    dispatch_event(state, :reached_end_of_topic)
+    Dispatch.notify(state, :reached_end_of_topic)
   end
 
   def handle_info({:broker_message, message_data}, state) do
@@ -467,41 +453,7 @@ defmodule Pulsar.Consumer.Worker do
 
   # Nothing is handed to a callback before its init/2 has run, and the startup delay and the
   # gaps between subscribe retries both leave the worker reading its mailbox.
-  def handle_info(_message, %__MODULE__{ready: false} = state), do: {:noreply, state}
-
-  @impl true
-  def handle_info(message, state) do
-    case state.callback_module.handle_info(message, state.callback_state) do
-      {:noreply, new_callback_state} ->
-        {:noreply, %{state | callback_state: new_callback_state}}
-
-      {:noreply, new_callback_state, timeout_or_hibernate} ->
-        {:noreply, %{state | callback_state: new_callback_state}, timeout_or_hibernate}
-
-      {:stop, reason, new_callback_state} ->
-        {:stop, reason, %{state | callback_state: new_callback_state}}
-    end
-  end
-
-  defp dispatch_event(%__MODULE__{ready: false} = state, _callback_fun), do: {:noreply, state}
-
-  defp dispatch_event(state, callback_fun) do
-    case apply(state.callback_module, callback_fun, [state.callback_state]) do
-      {:ok, callback_state} ->
-        {:noreply, %{state | callback_state: callback_state}}
-
-      # Kept for callback compatibility: these notifications used the GenServer-style result
-      # before {:ok, state} made their notification-only role explicit.
-      {:noreply, callback_state} ->
-        {:noreply, %{state | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{state | callback_state: callback_state}, timeout_or_hibernate}
-
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{state | callback_state: callback_state}}
-    end
-  end
+  def handle_info(message, state), do: Dispatch.handle_info(message, state)
 
   # Answered before counting, so a consumer with no dead letter policy never walks a delivery.
   defp divert(%__MODULE__{max_redelivery: nil}, _messages), do: :deliver
@@ -648,15 +600,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp process_single_message(state, %Pulsar.Message{} = message, nacked_acc) do
-    # Every unusable delivery, including an incomplete chunked message, goes to its own
-    # callback so handle_message/2 can trust what it is given.
-    result =
-      if Pulsar.Message.valid?(message) do
-        state.callback_module.handle_message(message, state.callback_state)
-      else
-        state.callback_module.handle_invalid_message(message, state.callback_state)
-      end
-
+    result = Dispatch.message(state, message)
     message_ids_list = List.wrap(message.message_id)
 
     case result do
@@ -685,16 +629,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   @impl true
-  def terminate(_reason, %__MODULE__{ready: false}), do: :ok
-
   def terminate(reason, state) do
-    try do
-      state.callback_module.terminate(reason, state.callback_state)
-    rescue
-      error ->
-        Logger.warning("Error in callback terminate function: #{inspect(error)}")
-    end
-
+    Dispatch.terminate(reason, state)
     :ok
   end
 
@@ -739,47 +675,10 @@ defmodule Pulsar.Consumer.Worker do
     {:reply, :ok, track_nacked(state, message_ids)}
   end
 
-  def handle_call(_request, _from, %__MODULE__{ready: false} = state) do
-    {:reply, {:error, :not_ready}, state}
-  end
-
-  def handle_call(request, from, state) do
-    case state.callback_module.handle_call(request, from, state.callback_state) do
-      {:reply, reply, new_callback_state} ->
-        {:reply, reply, %{state | callback_state: new_callback_state}}
-
-      {:reply, reply, new_callback_state, timeout_or_hibernate} ->
-        {:reply, reply, %{state | callback_state: new_callback_state}, timeout_or_hibernate}
-
-      {:noreply, new_callback_state} ->
-        {:noreply, %{state | callback_state: new_callback_state}}
-
-      {:noreply, new_callback_state, timeout_or_hibernate} ->
-        {:noreply, %{state | callback_state: new_callback_state}, timeout_or_hibernate}
-
-      {:stop, reason, reply, new_callback_state} ->
-        {:stop, reason, reply, %{state | callback_state: new_callback_state}}
-
-      {:stop, reason, new_callback_state} ->
-        {:stop, reason, %{state | callback_state: new_callback_state}}
-    end
-  end
+  def handle_call(request, from, state), do: Dispatch.handle_call(request, from, state)
 
   @impl true
-  def handle_cast(_request, %__MODULE__{ready: false} = state), do: {:noreply, state}
-
-  def handle_cast(request, state) do
-    case state.callback_module.handle_cast(request, state.callback_state) do
-      {:noreply, new_callback_state} ->
-        {:noreply, %{state | callback_state: new_callback_state}}
-
-      {:noreply, new_callback_state, timeout_or_hibernate} ->
-        {:noreply, %{state | callback_state: new_callback_state}, timeout_or_hibernate}
-
-      {:stop, reason, new_callback_state} ->
-        {:stop, reason, %{state | callback_state: new_callback_state}}
-    end
-  end
+  def handle_cast(request, state), do: Dispatch.handle_cast(request, state)
 
   ## Private Functions
 
