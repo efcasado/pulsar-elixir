@@ -3,7 +3,6 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   import ExUnit.CaptureLog
 
-  alias Pulsar.Backoff
   alias Pulsar.Consumer.Callback
   alias Pulsar.Consumer.Worker
   alias Pulsar.StreamConsumer
@@ -134,7 +133,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:delivered, ^replacement, %{payload: "second"}}, 15_000
   end
 
-  test "an exclusive conflict shares the initial deadline across attempts and logs ongoing rebalances" do
+  test "logs a sustained exclusive conflict and keeps waiting for the previous owner" do
     topic = @topic <> "-conflict"
     :ok = System.create_scalable_topic(topic)
     consumer = start_stream(topic, :stream_conflict)
@@ -142,44 +141,24 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     assert_receive {:started, holder, %{segment: 0, subscription_type: :exclusive}}, 15_000
     holder_state = :sys.get_state(holder)
-    assert is_reference(holder_state.stream_handoff)
-    handoff = :atomics.new(2, [])
 
     contender = %{
       holder_state
       | broker_pid: nil,
         ready: false,
-        consumer_id: :erlang.unique_integer([:positive, :monotonic]),
-        stream_handoff: handoff
+        consumer_id: :erlang.unique_integer([:positive, :monotonic])
     }
 
-    assert {:noreply, ^contender} = Worker.handle_continue({:subscribe, nil}, contender)
-    assert :atomics.get(handoff, 1) > Backoff.deadline(0)
-    :ok = :atomics.put(handoff, 1, Backoff.deadline(0))
-
-    assert_receive {:retry_subscribe, nil, _backoff, _deadline} = retry
-
-    assert {:stop, {:ConsumerBusy, "Exclusive consumer is already connected" <> _}, ^contender} =
-             Worker.handle_info(retry, contender)
-
-    replacement = %{contender | consumer_id: :erlang.unique_integer([:positive, :monotonic])}
-
-    assert {:stop, {:ConsumerBusy, "Exclusive consumer is already connected" <> _}, ^replacement} =
-             Worker.handle_continue({:subscribe, nil}, replacement)
-
-    deadline = Backoff.deadline(0)
+    deadline = :erlang.monotonic_time(:millisecond) - 1
 
     log =
       capture_log(fn ->
-        # A later assignment and a previously attached segment may both wait for an old owner.
-        for handoff <- [nil, holder_state.stream_handoff] do
-          reattaching = %{replacement | stream_handoff: handoff}
-          assert {:noreply, ^reattaching} = Worker.handle_info({:retry_subscribe, nil, 9_000, deadline}, reattaching)
-        end
+        assert {:noreply, ^contender} = Worker.handle_info({:retry_subscribe, nil, 1_500, deadline}, contender)
       end)
 
     assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"
     assert log =~ "Exclusive consumer is already connected"
+    assert_receive {:retry_subscribe, nil, backoff, ^deadline} when backoff > 1_500, 5_000
   end
 
   defp start_stream(topic, name) do

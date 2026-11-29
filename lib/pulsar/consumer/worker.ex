@@ -26,7 +26,6 @@ defmodule Pulsar.Consumer.Worker do
     :partition,
     :segment,
     :stream_gate,
-    :stream_handoff,
     :bucket_ranges,
     {:stream_pending, %{}},
     {:stream_sequence, 0},
@@ -74,7 +73,6 @@ defmodule Pulsar.Consumer.Worker do
           partition: non_neg_integer() | nil,
           segment: non_neg_integer() | nil,
           stream_gate: :atomics.atomics_ref() | nil,
-          stream_handoff: :atomics.atomics_ref() | nil,
           bucket_ranges: [Binary.IntRange.t()] | nil,
           stream_pending: %{Ack.cursor_position() => {non_neg_integer(), Binary.MessageIdData.t()}},
           stream_sequence: non_neg_integer(),
@@ -1000,7 +998,6 @@ defmodule Pulsar.Consumer.Worker do
   defp do_attempt_subscribe(state, init_args, backoff, deadline) do
     case subscribe(state) do
       {:ok, broker_pid} ->
-        if state.stream_handoff, do: :atomics.put(state.stream_handoff, @handoff_attached_slot, 1)
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
 
       # The broker deletes a sealed segment's topic once it is garbage collected, which can reach
@@ -1030,45 +1027,21 @@ defmodule Pulsar.Consumer.Worker do
   defp subscribe_retry(%{stream_gate: gate} = state, {:ConsumerBusy, message} = reason, backoff, deadline)
        when not is_nil(gate) do
     if stream_handoff_busy?(message) do
-      retry = Backoff.retry_in(backoff, handoff_deadline(state.stream_handoff))
+      wait = Backoff.next(backoff)
 
-      case retry do
-        {:retry, _wait, next}
-        when backoff < @stream_handoff_warning_backoff and next >= @stream_handoff_warning_backoff ->
-          Logger.warning(
-            "Waiting to attach #{state.topic} to subscription #{state.subscription_name}: #{inspect(reason)}"
-          )
-
-        _ ->
-          :ok
+      # The broker uses the same errors for a draining owner and for a persistent conflict.
+      # Log once the backoff grows, leaving the active owner free to finish its drain.
+      if backoff < @stream_handoff_warning_backoff and wait >= @stream_handoff_warning_backoff do
+        Logger.warning("Waiting to attach #{state.topic} to subscription #{state.subscription_name}: #{inspect(reason)}")
       end
 
-      retry
+      {:retry, wait, wait}
     else
       Backoff.retry_in(reason, backoff, deadline)
     end
   end
 
   defp subscribe_retry(_state, reason, backoff, deadline), do: Backoff.retry_in(reason, backoff, deadline)
-
-  # A later assignment may be waiting for an application to acknowledge a revoked delivery.
-  defp handoff_deadline(nil), do: :infinity
-
-  # The first assignment keeps its deadline across worker and segment supervisor restarts.
-  defp handoff_deadline(handoff) do
-    case {:atomics.get(handoff, @handoff_attached_slot), :atomics.get(handoff, @handoff_deadline_slot)} do
-      {1, _deadline} ->
-        :infinity
-
-      {0, 0} ->
-        deadline = Backoff.deadline(@stream_handoff_retry_budget)
-        :ok = :atomics.put(handoff, @handoff_deadline_slot, deadline)
-        deadline
-
-      {0, deadline} ->
-        deadline
-    end
-  end
 
   defp stream_handoff_busy?("Exclusive consumer is already connected" <> _), do: true
   defp stream_handoff_busy?("Subscription is of different type. Active subscription type of 'Exclusive'" <> _), do: true

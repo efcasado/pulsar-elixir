@@ -290,14 +290,13 @@ defmodule Pulsar.Topology.Controller do
          %{id: segment.segment_id, topic: segment.segment_topic, bucket_ranges: ranges}}
       end)
 
-    initial? = is_nil(state.stream.assignment)
     state = %{state | session: %{state.session | epoch: epoch}, discovery_backoff: 0}
-    reconcile_assignment(put_in(state.stream.assignment, assignment), initial?)
+    reconcile_assignment(put_in(state.stream.assignment, assignment))
   end
 
   defp apply_assignment(state, _assignment), do: fail_discovery(state, :layout, :malformed_scalable_assignment)
 
-  defp reconcile_assignment(state, initial? \\ false) do
+  defp reconcile_assignment(state) do
     existing = Root.stream_segments(state.topology)
     assignment = state.stream.assignment
     draining = MapSet.new(Map.values(state.stream.drains))
@@ -306,8 +305,7 @@ defmodule Pulsar.Topology.Controller do
     current_ids = MapSet.new(Root.stream_segments(state.topology), fn {{id, _, _}, _} -> id end)
     additions = for {{id, _, _}, segment} <- assignment, not MapSet.member?(current_ids, id), do: segment
 
-    # A restarted controller can see its first assignment while the root still has workers.
-    case Root.add_stream_segments(state.topology, additions, state.config, initial? and map_size(existing) == 0) do
+    case Root.add_stream_segments(state.topology, additions, state.config) do
       {:ok, _added} when map_size(drains) == 0 -> {:noreply, %{state | status: {:ready, :stream}}}
       {:ok, _added} -> {:noreply, %{state | status: :initializing}}
       {:error, reason} -> fail_discovery(state, :layout, reason)

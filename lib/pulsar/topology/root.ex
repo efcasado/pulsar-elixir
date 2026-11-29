@@ -192,9 +192,7 @@ defmodule Pulsar.Topology.Root do
   end
 
   @doc false
-  def add_stream_segments(root, segments, config, initial?) do
-    add_segments(root, segments, Map.put(config, :initial_stream_assignment?, initial?))
-  end
+  def add_stream_segments(root, segments, config), do: add_segments(root, segments, config)
 
   @doc false
   def remove_segment(root, child_id) do
@@ -276,8 +274,7 @@ defmodule Pulsar.Topology.Root do
   # learns which segment it is so that the segment's lifecycle stays out of the callback. The
   # broker creates segment topics; one a worker created after the broker deleted it would hide
   # that its messages are gone.
-  defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, config) do
-    %{worker: worker, opts: opts, initial_stream_assignment?: initial?} = config
+  defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, %{worker: worker, opts: opts}) do
     gate = :atomics.new(1, [])
     child_id = {:segment, id, {:stream, topic, ranges, gate}}
 
@@ -286,7 +283,6 @@ defmodule Pulsar.Topology.Root do
       |> segment_options(id, topic)
       |> Keyword.merge(
         stream_gate: gate,
-        stream_handoff: if(initial?, do: :atomics.new(2, [])),
         bucket_ranges: ranges,
         subscription_type: if(ranges == [], do: :exclusive, else: :key_shared),
         ack_type: if(ranges == [], do: :cumulative, else: :individual)

@@ -304,10 +304,9 @@ The existing worker finishes acknowledging what it delivered, waits for broker a
 receipts and closes the subscription. The controller then removes its supervisor and can attach
 a replacement in the new mode. It can process further assignments and start other assigned
 segments while this handoff is in progress. Readiness waits for all these drains to finish.
-On the first assignment, a segment refused because the old subscription is still open gets a
-30-second retry budget shared by replacement workers. Exhausting it follows the normal failure
-propagation for a rejected subscription. During later assignments, workers log a sustained
-conflict and keep retrying with backoff while the previous owner drains.
+When a broker reports a conflict that can occur during handoff, the segment worker retries with
+backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
+any other holder of that subscription. `await_ready/2` bounds how long the caller waits.
 
 A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
 worker abnormally. The broker connection closes the subscription and outstanding deliveries

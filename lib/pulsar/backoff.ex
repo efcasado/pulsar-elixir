@@ -113,26 +113,23 @@ defmodule Pulsar.Backoff do
   @spec retry_in(term(), non_neg_integer(), integer() | :infinity) ::
           {:retry, pos_integer(), pos_integer()} | :give_up
   def retry_in(reason, previous, deadline) do
-    if retryable?(reason), do: retry_in(previous, deadline), else: :give_up
-  end
+    if retryable?(reason) do
+      wait = next(previous)
 
-  @doc "Schedules a retry for a reason the caller has already classified as retryable."
-  @spec retry_in(non_neg_integer(), integer() | :infinity) ::
-          {:retry, pos_integer(), pos_integer()} | :give_up
-  def retry_in(previous, deadline) do
-    wait = next(previous)
-
-    case retry_wait(deadline, wait) do
-      :exhausted -> :give_up
-      retry_wait -> {:retry, retry_wait, wait}
+      case retry_wait(deadline, wait) do
+        :exhausted -> :give_up
+        retry_wait -> {:retry, retry_wait, wait}
+      end
+    else
+      :give_up
     end
   end
 
   @doc """
   The monotonic millisecond a retry started now may keep trying until.
   """
-  @spec deadline(non_neg_integer()) :: integer()
-  def deadline(budget \\ @retry_budget), do: System.monotonic_time(:millisecond) + budget
+  @spec deadline() :: integer()
+  def deadline, do: System.monotonic_time(:millisecond) + @retry_budget
 
   @doc false
   @spec retryable?(term()) :: boolean()
