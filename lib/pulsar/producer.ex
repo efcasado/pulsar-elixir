@@ -175,7 +175,9 @@ defmodule Pulsar.Producer do
   On a topic with deduplication enabled it can instead answer `{:ok, :deduplicated}`: the broker
   recognised the sequence id as one it had already stored, kept the message it had, and assigned
   this call no message id. A message sent again after a reconnection keeps its sequence id, so one
-  the broker had stored before the connection went down is answered this way. Deduplication matches on the sequence id alone and never on the
+  the broker had stored before the connection went down is answered this way. So is a chunked
+  message the broker had stored part of: the stored chunks were never acknowledged with a message
+  id, so no chunked message id can be given. Deduplication matches on the sequence id alone and never on the
   payload, so the message it kept is not necessarily the one passed here. Before 3.0 this was
   reported as `{:ok, message_id}`, with a message id referring to nothing.
 

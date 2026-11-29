@@ -160,14 +160,36 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:ok, :deduplicated})
       assert whole.pending_frames == %{}
 
-      # Stored in part: only the chunks it had not stored go out again.
-      {_from, partial} = send_message(state, String.duplicate("y", 24))
+      # Stored in part: only the chunks it had not stored go out again. With no message id for the
+      # stored chunk, the message is answered as one the broker had already stored.
+      {from, partial} = send_message(state, String.duplicate("y", 24))
       [first | _rest] = published()
-      _partial = partial |> disconnect(ctx.broker) |> registered(ctx.broker, persisted: first.metadata.sequence_id)
+      partial = partial |> disconnect(ctx.broker) |> registered(ctx.broker, persisted: first.metadata.sequence_id)
 
       resent = published()
       assert length(resent) == 2
       refute Enum.any?(resent, &(&1.metadata.sequence_id == first.metadata.sequence_id))
+
+      _partial = Enum.reduce(resent, partial, &receipt(&2, &1.metadata.sequence_id))
+      assert_replied(from, {:ok, :deduplicated})
+    end
+
+    test "answers each chunked message stored whole once", ctx do
+      state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
+      {first, state} = send_message(state, String.duplicate("a", 24))
+      {second, state} = send_message(state, String.duplicate("b", 24))
+      last = published() |> List.last() |> get_in([:metadata, Access.key(:sequence_id)])
+
+      state = state |> disconnect(ctx.broker) |> registered(ctx.broker, persisted: last)
+
+      assert published() == []
+      # Each answered once, though every one of its chunks was settled.
+      for {_pid, ref} = from <- [first, second] do
+        assert_replied(from, {:ok, :deduplicated})
+        refute_received {^ref, _reply}
+      end
+
+      assert state.pending_messages == 0
     end
 
     test "tells every waiting caller why once it cannot register", ctx do

@@ -618,7 +618,8 @@ defmodule Pulsar.Producer.Worker do
   defp expire_overdue(state), do: expire_due_sends(state)
 
   # A stored chunk counts as acknowledged, with no message id. A message stored whole is answered
-  # as a send the broker discarded as already stored is.
+  # as a send the broker discarded as already stored is. Counted in one pass, since a producer can
+  # hold many chunks when it reconnects.
   defp settle_stored_chunks(state) do
     stored = state.persisted_sequence_id
 
@@ -631,26 +632,26 @@ defmodule Pulsar.Producer.Worker do
           entry
       end)
 
-    state = %{state | pending_frames: pending}
+    settled =
+      Enum.reduce(pending, %{}, fn
+        {_sequence_id, {_callers, %{uuid: uuid, message_id: _}, _sent_at, _frame}}, settled ->
+          Map.update(settled, uuid, 1, &(&1 + 1))
 
-    pending
-    |> Enum.filter(fn {sequence_id, {_callers, metadata, _sent_at, _frame}} ->
-      sequence_id <= stored and match?(%{uuid: _}, metadata) and chunks_settled?(pending, metadata)
-    end)
-    |> Enum.uniq_by(fn {_sequence_id, {_callers, metadata, _sent_at, _frame}} -> metadata.uuid end)
-    |> Enum.reduce(state, fn {sequence_id, _entry}, state ->
+        _entry, settled ->
+          settled
+      end)
+
+    # One chunk of each message stored whole, by which the message is answered once.
+    whole =
+      for {sequence_id, {_callers, %{uuid: uuid, num_chunks: num_chunks}, _sent_at, _frame}} <- pending,
+          Map.get(settled, uuid) == num_chunks,
+          into: %{},
+          do: {uuid, sequence_id}
+
+    Enum.reduce(whole, %{state | pending_frames: pending}, fn {_uuid, sequence_id}, state ->
       {:ok, _callers, state} = resolve_send(state, sequence_id, {:ok, :deduplicated})
       state
     end)
-  end
-
-  defp chunks_settled?(pending, %{uuid: uuid, num_chunks: num_chunks}) do
-    settled =
-      Enum.count(pending, fn {_sequence_id, {_callers, metadata, _sent_at, _frame}} ->
-        match?(%{uuid: ^uuid, message_id: _}, metadata)
-      end)
-
-    settled == num_chunks
   end
 
   # A connection lost again meanwhile is reported as it goes down, and the rest is sent again once
@@ -933,14 +934,7 @@ defmodule Pulsar.Producer.Worker do
       Map.put(producer_metadata(state), :uuid, uuid)
     )
 
-    chunked_msg_id = %{
-      first_chunk_message_id: List.first(sorted_chunks),
-      last_chunk_message_id: List.last(sorted_chunks),
-      uuid: uuid,
-      num_chunks: num_chunks
-    }
-
-    state = answer(state, callers, {:ok, chunked_msg_id})
+    state = answer(state, callers, {:ok, chunked_message_id(sorted_chunks, uuid, num_chunks)})
 
     chunk_seq_ids = Enum.map(chunks_with_receipts, fn {seq_id, _} -> seq_id end)
 
@@ -950,6 +944,21 @@ defmodule Pulsar.Producer.Worker do
       |> Map.new()
 
     %{state | pending_frames: final_pending}
+  end
+
+  # A chunk the broker had stored before a reconnection was never acknowledged with a message id,
+  # so a message it belongs to is answered as one the broker discarded as already stored.
+  defp chunked_message_id(message_ids, uuid, num_chunks) do
+    if Enum.any?(message_ids, &is_nil/1) do
+      :deduplicated
+    else
+      %{
+        first_chunk_message_id: List.first(message_ids),
+        last_chunk_message_id: List.last(message_ids),
+        uuid: uuid,
+        num_chunks: num_chunks
+      }
+    end
   end
 
   defp register_with_broker(state, broker_pid) do
