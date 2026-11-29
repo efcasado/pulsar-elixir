@@ -24,6 +24,7 @@ defmodule Pulsar.StreamConsumer.Worker do
   alias Pulsar.Backoff
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Decoder
+  alias Pulsar.Consumer.Dispatch
   alias Pulsar.Consumer.Flow
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -164,8 +165,8 @@ defmodule Pulsar.StreamConsumer.Worker do
   end
 
   def handle_continue(:init_callback, state) do
-    case state.callback_module.init(state.init_args, context(state)) do
-      {:ok, callback_state} -> {:noreply, %{state | callback_state: callback_state, ready: true}}
+    case Dispatch.init(state, state.init_args) do
+      {:ok, state} -> {:noreply, state}
       {:error, reason} -> {:stop, reason, state}
     end
   end
@@ -273,15 +274,7 @@ defmodule Pulsar.StreamConsumer.Worker do
     {:stop, reason, state}
   end
 
-  def handle_info(_message, %__MODULE__{ready: false} = state), do: {:noreply, state}
-
-  def handle_info(message, state) do
-    case state.callback_module.handle_info(message, state.callback_state) do
-      {:noreply, callback_state} -> {:noreply, %{state | callback_state: callback_state}}
-      {:noreply, callback_state, timeout} -> {:noreply, %{state | callback_state: callback_state}, timeout}
-      {:stop, reason, callback_state} -> {:stop, reason, %{state | callback_state: callback_state}}
-    end
-  end
+  def handle_info(message, state), do: Dispatch.handle_info(message, state)
 
   @impl true
   def handle_call(:ready?, _from, state), do: {:reply, state.ready and state.phase == :active, state}
@@ -317,33 +310,14 @@ defmodule Pulsar.StreamConsumer.Worker do
     end
   end
 
-  def handle_call(_request, _from, %__MODULE__{ready: false} = state), do: {:reply, {:error, :not_ready}, state}
-
-  def handle_call(request, from, state) do
-    case state.callback_module.handle_call(request, from, state.callback_state) do
-      {:reply, reply, callback_state} -> {:reply, reply, %{state | callback_state: callback_state}}
-      {:reply, reply, callback_state, timeout} -> {:reply, reply, %{state | callback_state: callback_state}, timeout}
-      {:noreply, callback_state} -> {:noreply, %{state | callback_state: callback_state}}
-      {:noreply, callback_state, timeout} -> {:noreply, %{state | callback_state: callback_state}, timeout}
-      {:stop, reason, reply, callback_state} -> {:stop, reason, reply, %{state | callback_state: callback_state}}
-      {:stop, reason, callback_state} -> {:stop, reason, %{state | callback_state: callback_state}}
-    end
-  end
+  def handle_call(request, from, state), do: Dispatch.handle_call(request, from, state)
 
   @impl true
-  def handle_cast(_request, %__MODULE__{ready: false} = state), do: {:noreply, state}
-
-  def handle_cast(request, state) do
-    case state.callback_module.handle_cast(request, state.callback_state) do
-      {:noreply, callback_state} -> {:noreply, %{state | callback_state: callback_state}}
-      {:noreply, callback_state, timeout} -> {:noreply, %{state | callback_state: callback_state}, timeout}
-      {:stop, reason, callback_state} -> {:stop, reason, %{state | callback_state: callback_state}}
-    end
-  end
+  def handle_cast(request, state), do: Dispatch.handle_cast(request, state)
 
   @impl true
   def terminate(reason, state) do
-    terminate_callback(reason, state)
+    Dispatch.terminate(reason, state)
     :ok
   end
 
@@ -391,7 +365,7 @@ defmodule Pulsar.StreamConsumer.Worker do
   # The callback's part ends with the release. Removing the idle worker later then waits on no
   # callback cleanup, and nothing more reaches the callback in the meantime.
   defp release(state) do
-    state = terminate_callback({:shutdown, :segment_released}, state)
+    state = Dispatch.terminate({:shutdown, :segment_released}, state)
     if state.controller, do: send(state.controller, {:segment_released, self()})
     {:noreply, %{state | phase: :released}}
   end
@@ -500,15 +474,7 @@ defmodule Pulsar.StreamConsumer.Worker do
   ## Delivery
 
   defp deliver(%Pulsar.Message{} = message, {:cont, state}) do
-    # Every unusable delivery, including an incomplete chunked message, goes to its own callback
-    # so handle_message/2 can trust what it is given.
-    result =
-      if Pulsar.Message.valid?(message) do
-        state.callback_module.handle_message(message, state.callback_state)
-      else
-        state.callback_module.handle_invalid_message(message, state.callback_state)
-      end
-
+    result = Dispatch.message(state, message)
     ids = List.wrap(message.message_id)
     state = track_delivery(state, ids)
 
@@ -597,30 +563,6 @@ defmodule Pulsar.StreamConsumer.Worker do
   end
 
   ## Helpers
-
-  defp terminate_callback(_reason, %__MODULE__{ready: false} = state), do: state
-
-  defp terminate_callback(reason, state) do
-    try do
-      state.callback_module.terminate(reason, state.callback_state)
-    rescue
-      error -> Logger.warning("Error in callback terminate function: #{inspect(error)}")
-    end
-
-    %{state | ready: false}
-  end
-
-  defp context(state) do
-    %{
-      topic: state.topic,
-      base_topic: state.base_topic,
-      partition: state.partition,
-      segment: state.segment,
-      subscription_name: state.subscription_name,
-      subscription_type: state.subscription_type,
-      consumer_name: state.consumer_name
-    }
-  end
 
   # The metadata Pulsar.Consumer.Worker reports, so that both kinds of events group the same way.
   defp consumer_metadata(state) do
