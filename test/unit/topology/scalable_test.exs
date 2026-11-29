@@ -206,6 +206,66 @@ defmodule Pulsar.Topology.ScalableTest do
     assert Topology.workers(root) == []
   end
 
+  test "reads a stream worker's exit from its supervisor when it exits before the drain monitor" do
+    broker = fake_broker()
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    push(controller, broker, update(1, 0, []))
+
+    segment = %Proto.ScalableAssignedSegment{
+      segment_id: 0,
+      segment_topic: "segment://public/default/orders/0000-ffff-0"
+    }
+
+    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+
+    # The controller looked up a live worker, which then exited before its monitor was set.
+    lose_worker_before_monitor = fn exit ->
+      push_assignment(controller, broker, 2, 0, [segment])
+      [{_key, {child, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
+      [worker] = Topology.workers(root)
+      ref = Process.monitor(worker)
+      exit.(worker)
+      assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+
+      drain = make_ref()
+
+      :sys.replace_state(controller, fn state ->
+        assignment = %{
+          {0, segment.segment_topic, shared.bucket_ranges} => %{
+            id: 0,
+            topic: segment.segment_topic,
+            bucket_ranges: shared.bucket_ranges
+          }
+        }
+
+        %{state | stream: %{state.stream | assignment: assignment, drains: %{drain => child}}}
+      end)
+
+      send(controller, {:DOWN, drain, :process, worker, :noproc})
+      :sys.get_state(controller)
+      child
+    end
+
+    completed = lose_worker_before_monitor.(&GenServer.stop/1)
+    assert [{_key, {^completed, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
+    assert Topology.workers(root) == []
+
+    :ok = Root.remove_segment(root, completed)
+    crashed = lose_worker_before_monitor.(&Process.exit(&1, :kill))
+    assert [{_key, {child, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
+    refute child == crashed
+    assert %{0 => worker_opts} = segment_opts(root)
+    assert worker_opts[:bucket_ranges] == shared.bucket_ranges
+  end
+
   test "replaces a released stream worker in the segment's new mode" do
     broker = fake_broker()
     subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end

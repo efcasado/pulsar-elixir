@@ -114,7 +114,7 @@ defmodule Pulsar.Topology.Controller do
       when is_map_key(drains, ref) do
     {child_id, drains} = Map.pop!(drains, ref)
 
-    if !(callback_completion?(reason) and assigned?(child_id, state.stream.assignment)) do
+    if !(callback_completion?(state, child_id, reason) and assigned?(child_id, state.stream.assignment)) do
       :ok = Root.remove_segment(state.topology, child_id)
     end
 
@@ -342,6 +342,16 @@ defmodule Pulsar.Topology.Controller do
   defp assigned?({:segment, id, {:stream, topic, _ranges}}, assignment) do
     Enum.any?(Map.keys(assignment), &match?({^id, ^topic, _ranges}, &1))
   end
+
+  # A worker that exited before its drain monitor was set never received the drain, and its
+  # supervisor only keeps a stopped child after a successful exit.
+  defp callback_completion?(state, child_id, :noproc) do
+    Enum.any?(Root.stream_segments(state.topology), fn {_key, {id, supervisor}} ->
+      id == child_id and Topology.partition_worker(supervisor) == :undefined
+    end)
+  end
+
+  defp callback_completion?(_state, _child_id, reason), do: callback_completion?(reason)
 
   # A drained worker exits with {:shutdown, :segment_released}. Any other successful exit is a
   # deliberate callback completion.
