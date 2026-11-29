@@ -33,11 +33,13 @@
 
       <section class="demo" aria-label="Publish and consume a message in IEx">
         <div class="terminal">
-          <div class="terminal-header">IEx · local broker</div>
-          <pre id="iex-transcript" tabindex="0" aria-label="Example IEx transcript"><code><span class="syntax-prompt">iex&gt;</span> <span class="syntax-module">Mix</span>.install([
-<span class="syntax-prompt">...&gt;</span>   {<span class="syntax-atom">:pulsar</span>, <span class="syntax-string">"3.3.0"</span>, <span class="syntax-atom">hex: :pulsar_elixir</span>}
-<span class="syntax-prompt">...&gt;</span> ])
-<span class="syntax-prompt">iex&gt;</span> <span class="syntax-module">Logger</span>.configure(<span class="syntax-atom">level: :warning</span>)
+          <div class="terminal-header">
+            <span>IEx · installed client and local broker</span>
+            <span class="terminal-scroll-hint" hidden>Scroll to trace the message</span>
+          </div>
+          <pre id="iex-transcript" tabindex="0" aria-label="Example IEx transcript"><code><span class="syntax-prompt">iex&gt;</span> topic = <span class="syntax-string">"persistent://public/default/hello"</span>
+<span class="syntax-prompt">iex&gt;</span> host = <span class="syntax-string">"pulsar://127.0.0.1:6650"</span>
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Client</span>.start_link(<span class="syntax-atom">host:</span> host)
 
 <span class="syntax-prompt">iex&gt;</span> <span class="syntax-keyword">defmodule</span> <span class="syntax-module">HelloConsumer</span> <span class="syntax-keyword">do</span>
 <span class="syntax-prompt">...&gt;</span>   <span class="syntax-keyword">use</span> <span class="syntax-module">Pulsar.Consumer.Callback</span>
@@ -47,17 +49,13 @@
 <span class="syntax-prompt">...&gt;</span>   <span class="syntax-keyword">end</span>
 <span class="syntax-prompt">...&gt;</span> <span class="syntax-keyword">end</span>
 
-<span class="syntax-prompt">iex&gt;</span> topic = <span class="syntax-string">"persistent://public/default/hello"</span>
-<span class="syntax-prompt">iex&gt;</span> host = <span class="syntax-string">"pulsar://127.0.0.1:6650"</span>
-<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Client</span>.start_link(<span class="syntax-atom">host:</span> host)
-<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, producer} = <span class="syntax-module">Pulsar.Producer</span>.start(topic)
-<span class="syntax-prompt">iex&gt;</span> <span class="syntax-atom">:ok</span> = <span class="syntax-module">Pulsar.Producer</span>.await_ready(producer)
-
 <span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, consumer} = <span class="syntax-module">Pulsar.Consumer</span>.start(
 <span class="syntax-prompt">...&gt;</span>   topic, <span class="syntax-string">"hello"</span>, <span class="syntax-module">HelloConsumer</span>, <span class="syntax-atom">durable: false</span>
 <span class="syntax-prompt">...&gt;</span> )
 <span class="syntax-prompt">iex&gt;</span> <span class="syntax-atom">:ok</span> = <span class="syntax-module">Pulsar.Consumer</span>.await_ready(consumer)
 
+<span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, producer} = <span class="syntax-module">Pulsar.Producer</span>.start(topic)
+<span class="syntax-prompt">iex&gt;</span> <span class="syntax-atom">:ok</span> = <span class="syntax-module">Pulsar.Producer</span>.await_ready(producer)
 <span class="syntax-prompt">iex&gt;</span> {<span class="syntax-atom">:ok</span>, _} = <span class="syntax-module">Pulsar.Producer</span>.send(
 <span class="syntax-prompt">...&gt;</span>   producer, <span class="syntax-string">"Hello, Pulsar!"</span>
 <span class="syntax-prompt">...&gt;</span> )<span class="terminal-result">
@@ -89,11 +87,7 @@ Received: Hello, Pulsar!</span></code></pre>
 
       <section class="features" aria-labelledby="features-title">
         <div class="section-heading">
-          <h2 id="features-title" tabindex="-1">Features</h2>
-          <div class="feature-controls" role="group" aria-label="Scroll features" hidden>
-            <button type="button" aria-label="Previous features" aria-controls="feature-list">←</button>
-            <button type="button" aria-label="Next features" aria-controls="feature-list">→</button>
-          </div>
+          <h2 id="features-title">Features</h2>
         </div>
         <!-- Lucide icons, licensed under icons/LUCIDE-LICENSE.txt. -->
         <ul class="feature-list" id="feature-list" role="list" aria-labelledby="features-title">

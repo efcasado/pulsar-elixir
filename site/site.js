@@ -1,56 +1,94 @@
+const transcript = document.querySelector("#iex-transcript");
+const scrollHint = document.querySelector(".terminal-scroll-hint");
+const messagePath = document.querySelector(".message-path");
+let messageFrame = null;
+
+function updateMessagePosition() {
+  messageFrame = null;
+  const distance = transcript.scrollHeight - transcript.clientHeight;
+  const scrollable = distance > 0;
+  messagePath.classList.toggle("is-scroll-linked", scrollable);
+  scrollHint.hidden = !scrollable;
+  if (!scrollable) return;
+
+  const progress = Math.max(0, Math.min(1, transcript.scrollTop / distance));
+  // The producer and consumer are centered in the first and third columns.
+  const position = (1 + 4 * progress) * 100 / 6;
+  messagePath.style.setProperty("--message-position", `${position}%`);
+}
+
+function scheduleMessagePosition() {
+  if (messageFrame === null) messageFrame = requestAnimationFrame(updateMessagePosition);
+}
+
+transcript.addEventListener("scroll", scheduleMessagePosition, { passive: true });
+new ResizeObserver(scheduleMessagePosition).observe(transcript);
+updateMessagePosition();
+
 const features = document.querySelector("#feature-list");
-const featureControls = document.querySelector(".feature-controls");
-const [previousFeatures, nextFeatures] = featureControls.querySelectorAll("button");
-const [firstFeature, secondFeature] = features.children;
-let targetOffset = null;
+let featureDrag = null;
+let draggedFeatures = false;
 
-function updateFeatureControls() {
-  const end = features.scrollWidth - features.clientWidth;
-  const scrollable = end > 1;
-  if (!scrollable && featureControls.contains(document.activeElement)) {
-    document.querySelector("#features-title").focus({ preventScroll: true });
+function updateFeatureTrack() {
+  const scrollable = features.scrollWidth > features.clientWidth;
+  features.classList.toggle("is-draggable", scrollable);
+  features.tabIndex = scrollable ? 0 : -1;
+}
+
+features.addEventListener("pointerdown", (event) => {
+  if (!event.isPrimary || event.button !== 0 || featureDrag) return;
+  draggedFeatures = false;
+  if (event.pointerType !== "mouse" || !features.classList.contains("is-draggable")) return;
+
+  featureDrag = {
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startOffset: features.scrollLeft,
+  };
+});
+
+window.addEventListener("pointermove", (event) => {
+  if (event.pointerId !== featureDrag?.pointerId) return;
+  if (!(event.buttons & 1)) {
+    endFeatureDrag(event);
+    return;
   }
-  featureControls.hidden = !scrollable;
+  const distance = event.clientX - featureDrag.startX;
+  if (!draggedFeatures && Math.abs(distance) < 6) return;
 
-  if (targetOffset !== null && Math.abs(features.scrollLeft - targetOffset) <= 1) {
-    targetOffset = null;
+  if (!draggedFeatures) {
+    features.setPointerCapture(event.pointerId);
+    features.classList.add("is-dragging");
+    features.focus({ preventScroll: true });
+    draggedFeatures = true;
   }
-  const position = targetOffset ?? features.scrollLeft;
-  previousFeatures.setAttribute("aria-disabled", position <= 1);
-  nextFeatures.setAttribute("aria-disabled", position >= end - 1);
+  features.scrollLeft = featureDrag.startOffset - distance;
+});
+
+function endFeatureDrag(event) {
+  if (event && event.pointerId !== featureDrag?.pointerId) return;
+  featureDrag = null;
+  features.classList.remove("is-dragging");
 }
 
-function clearFeatureTarget() {
-  targetOffset = null;
-  updateFeatureControls();
-}
-
-for (const control of [previousFeatures, nextFeatures]) {
-  control.addEventListener("click", () => {
-    if (control.getAttribute("aria-disabled") === "true") return;
-
-    const cardSpacing = secondFeature.getBoundingClientRect().left - firstFeature.getBoundingClientRect().left;
-    const end = features.scrollWidth - features.clientWidth;
-    if (cardSpacing <= 0 || end <= 1) return;
-
-    const position = targetOffset ?? features.scrollLeft;
-    const card = control === nextFeatures
-      ? Math.floor((position + 1) / cardSpacing) + 1
-      : Math.ceil((position - 1) / cardSpacing) - 1;
-    const nextOffset = card * cardSpacing;
-    targetOffset = Math.max(0, Math.min(end, nextOffset));
-    features.scrollTo({ left: targetOffset });
-    updateFeatureControls();
-  });
-}
-
-features.addEventListener("scroll", updateFeatureControls, { passive: true });
-for (const event of ["pointerdown", "keydown", "focusin", "scrollend"]) {
-  features.addEventListener(event, clearFeatureTarget);
-}
-features.addEventListener("wheel", clearFeatureTarget, { passive: true });
-new ResizeObserver(clearFeatureTarget).observe(features);
-updateFeatureControls();
+window.addEventListener("pointerup", endFeatureDrag);
+window.addEventListener("pointercancel", endFeatureDrag);
+window.addEventListener("blur", () => endFeatureDrag());
+features.addEventListener("lostpointercapture", endFeatureDrag);
+features.addEventListener("dragstart", (event) => {
+  if (featureDrag) event.preventDefault();
+});
+features.addEventListener("selectstart", (event) => {
+  if (featureDrag) event.preventDefault();
+});
+features.addEventListener("click", (event) => {
+  if (!draggedFeatures || event.detail === 0) return;
+  // Some browsers still dispatch a click on the original card after a drag.
+  event.preventDefault();
+  event.stopPropagation();
+}, true);
+new ResizeObserver(updateFeatureTrack).observe(features);
+updateFeatureTrack();
 
 const selector = document.querySelector(".subscription-selector");
 const modeButtons = [...selector.querySelectorAll("button")];
