@@ -1,6 +1,11 @@
 defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
   use Pulsar.Test.Case, async: true
 
+  import ExUnit.CaptureLog
+
+  alias Pulsar.Backoff
+  alias Pulsar.Consumer.Callback
+  alias Pulsar.Consumer.Worker
   alias Pulsar.StreamConsumer
 
   @topic "topic://public/default/scalable-stream-test"
@@ -10,7 +15,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   defmodule Deferred do
     @moduledoc false
-    use Pulsar.Consumer.Callback
+    use Callback
 
     def init(pid, context) do
       send(pid, {:started, self(), context})
@@ -20,6 +25,26 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     def handle_message(message, pid) do
       send(pid, {:delivered, self(), message})
       {:noreply, pid}
+    end
+  end
+
+  defmodule FailOnce do
+    @moduledoc false
+    use Callback
+
+    def init({pid, _failure} = state, context) do
+      send(pid, {:started, self(), context})
+      {:ok, state}
+    end
+
+    def handle_message(message, {pid, failure} = state) do
+      send(pid, {:delivered, self(), message})
+
+      if :atomics.compare_exchange(failure, 1, 0, 1) == :ok do
+        {:error, :processing_failed, state}
+      else
+        {:ok, state}
+      end
     end
   end
 
@@ -80,6 +105,77 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:delivered, successor, %{payload: "after-split", message_id: id}}, 20_000
     refute successor == predecessor
     assert :ok = StreamConsumer.ack(successor, id)
+  end
+
+  test "replays a failed delivery before delivering the next message for its key" do
+    topic = @topic <> "-replay"
+    :ok = System.create_scalable_topic(topic)
+
+    {:ok, consumer} =
+      StreamConsumer.start(topic, "orders", FailOnce,
+        client: @client,
+        initial_position: :earliest,
+        init_args: {self(), :atomics.new(1, [])}
+      )
+
+    on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
+    assert_receive {:started, original, %{segment: 0}}, 15_000
+    monitor = Process.monitor(original)
+
+    :ok = System.produce_messages(topic, [{"key", "first"}, {"key", "second"}])
+
+    assert_receive {:delivered, ^original, %{payload: "first", message_id: id}}, 15_000
+    assert_receive {:DOWN, ^monitor, :process, ^original, {:stream_delivery_failed, :processing_failed}}, 15_000
+    assert_receive {:started, replacement, %{segment: 0}}, 15_000
+    refute replacement == original
+    refute_received {:delivered, ^original, %{payload: "second"}}
+    assert_receive {:delivered, ^replacement, replayed}, 15_000
+    assert %{payload: "first", message_id: ^id} = replayed
+    assert_receive {:delivered, ^replacement, %{payload: "second"}}, 15_000
+  end
+
+  test "an exclusive conflict shares the initial deadline across attempts and logs ongoing rebalances" do
+    topic = @topic <> "-conflict"
+    :ok = System.create_scalable_topic(topic)
+    consumer = start_stream(topic, :stream_conflict)
+    on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
+
+    assert_receive {:started, holder, %{segment: 0, subscription_type: :exclusive}}, 15_000
+    holder_state = :sys.get_state(holder)
+    handoff = :atomics.new(1, [])
+
+    contender = %{
+      holder_state
+      | broker_pid: nil,
+        ready: false,
+        consumer_id: :erlang.unique_integer([:positive, :monotonic]),
+        stream_handoff_deadline: handoff
+    }
+
+    assert {:noreply, ^contender} = Worker.handle_continue({:subscribe, nil}, contender)
+    assert :atomics.get(handoff, 1) > Backoff.deadline(0)
+    :ok = :atomics.put(handoff, 1, Backoff.deadline(0))
+
+    assert_receive {:retry_subscribe, nil, _backoff, _deadline} = retry
+
+    assert {:stop, {:ConsumerBusy, "Exclusive consumer is already connected" <> _}, ^contender} =
+             Worker.handle_info(retry, contender)
+
+    replacement = %{contender | consumer_id: :erlang.unique_integer([:positive, :monotonic])}
+
+    assert {:stop, {:ConsumerBusy, "Exclusive consumer is already connected" <> _}, ^replacement} =
+             Worker.handle_continue({:subscribe, nil}, replacement)
+
+    rebalancing = %{replacement | stream_handoff_deadline: nil}
+    deadline = Backoff.deadline(0)
+
+    log =
+      capture_log(fn ->
+        assert {:noreply, ^rebalancing} = Worker.handle_info({:retry_subscribe, nil, 9_000, deadline}, rebalancing)
+      end)
+
+    assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"
+    assert log =~ "Exclusive consumer is already connected"
   end
 
   defp start_stream(topic, name) do

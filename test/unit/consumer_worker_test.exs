@@ -44,6 +44,18 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
   end
 
+  defmodule FailingCallback do
+    @moduledoc false
+    use Pulsar.Consumer.Callback
+
+    def handle_message(%{payload: "first"}, pid), do: {:error, :processing_failed, pid}
+
+    def handle_message(message, pid) do
+      send(pid, {:handled, message})
+      {:ok, pid}
+    end
+  end
+
   defmodule EndOfTopicCallback do
     @moduledoc false
     use Pulsar.Consumer.Callback
@@ -279,11 +291,48 @@ defmodule Pulsar.Consumer.WorkerTest do
     assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, _ref}, %{message_id: [%{entryId: 0}]}}}
   end
 
-  test "returns not found when a deferred acknowledgement reaches a retired worker" do
+  test "stops a stream at an explicit callback failure before acknowledging a later batch message" do
+    for ack_type <- [:cumulative, :individual] do
+      state = %{
+        reporting_state()
+        | acks: Ack.new(ack_type: ack_type),
+          stream_gate: :atomics.new(1, []),
+          callback_module: FailingCallback
+      }
+
+      payload = batch_payload(["first", "second"])
+
+      assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} =
+               Worker.handle_info(delivery(:NONE, payload, num_messages_in_batch: 2), state)
+
+      refute_received {:handled, _message}
+      refute_received {:"$gen_cast", {:send_ack_with_receipt, _, _}}
+    end
+  end
+
+  test "negatively acknowledging a pending stream delivery fails the worker even while draining" do
+    pending = %Binary.MessageIdData{ledgerId: 1, entryId: 2}
+    acknowledged = %{pending | entryId: 1}
+
+    state = %{
+      reporting_state()
+      | stream_gate: :atomics.new(1, []),
+        stream_pending: %{Ack.cursor_position(pending) => {0, pending}},
+        draining?: true
+    }
+
+    assert {:reply, :ok, ^state} = Worker.handle_call({:nack, [acknowledged]}, self(), state)
+
+    assert {:stop, {:stream_delivery_failed, :nack}, :ok, ^state} =
+             Worker.handle_call({:nack, [pending]}, self(), state)
+  end
+
+  test "returns not found when a deferred ack or nack reaches a retired worker" do
     worker = spawn(fn -> :ok end)
     ref = Process.monitor(worker)
     assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
     assert {:error, :not_found} = Pulsar.StreamConsumer.ack(worker, %Binary.MessageIdData{})
+    assert {:error, :not_found} = Pulsar.StreamConsumer.nack(worker, %Binary.MessageIdData{})
   end
 
   test "reports protocol-invalid messages from the worker" do

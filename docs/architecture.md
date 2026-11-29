@@ -303,7 +303,16 @@ controller marks the segment as unavailable for delivery, including to any repla
 The existing worker finishes acknowledging what it delivered, waits for broker acknowledgement
 receipts and closes the subscription. The controller then removes its supervisor and can attach
 a replacement in the new mode. It can process further assignments and start other assigned
-segments while this handoff is in progress.
+segments while this handoff is in progress. Readiness waits for all these drains to finish.
+On the first assignment, a segment refused because the old subscription is still open gets a
+30-second retry budget shared by replacement workers. Exhausting it follows the normal failure
+propagation for a rejected subscription. During later assignments, workers log a sustained
+conflict and keep retrying with backoff while the previous owner drains.
+
+A stream callback failure or a manual negative acknowledgement of a pending delivery exits the
+worker abnormally. The broker connection closes the subscription and outstanding deliveries
+can be replayed when a worker reattaches to the segment. Repeated delivery failures spend the
+segment's restart budget and can propagate through the consumer's supervision tree.
 
 ## Startup Is Asynchronous
 
@@ -512,6 +521,6 @@ session request.
 6. Declared resources are restored automatically; owners restore runtime resources.
 7. An abnormal worker exit means failure and is passed upward. A deliberate consumer callback
    completion exits normally from a transient worker and remains stopped.
-8. Each logical resource has one worker per topic partition, or per segment of a scalable topic,
+8. Each logical resource has one worker per topic partition, or per segment it consumes on a scalable topic,
    each under a supervisor of its own that is its restart boundary. Additional consumers on the
    same subscription are separately named resources.

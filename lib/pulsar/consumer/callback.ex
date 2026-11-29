@@ -145,6 +145,10 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
+  On a `Pulsar.StreamConsumer`, `{:error, reason, new_state}` exits the worker so the broker
+  can replay the unacknowledged delivery when the segment reattaches. For manual acknowledgement,
+  use `Pulsar.StreamConsumer.ack/2` and `Pulsar.StreamConsumer.nack/2`.
+
   A worker is transient: `:normal`, `:shutdown`, and `{:shutdown, term}` finish it without a
   restart. Any other stop reason is a failure and supervision restarts it. Stopping one worker
   does not stop the logical consumer; use `Pulsar.Consumer.stop/2` to remove the whole resource.

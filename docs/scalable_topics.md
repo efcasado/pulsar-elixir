@@ -67,7 +67,8 @@ Start separately named stream consumers on the same subscription to distribute w
 gives each stream consumer an assignment. Clients must be able to reach the controller broker's
 advertised address. The controller can assign an entire segment to one consumer or
 share a segment by key buckets. Several workers can run at once, so callbacks on separate
-segments can be interleaved. `await_ready/2` accepts an assignment with zero segments.
+segments can be interleaved. `await_ready/2` waits for the current assignment, including the
+drain of any revoked workers. Once those drains finish, an assignment with zero segments is ready.
 
 Acknowledgements are cumulative **within the worker that delivered the message**. A callback's
 `{:ok, state}` acknowledges all preceding deliveries on that worker. To defer acknowledgement,
@@ -76,13 +77,19 @@ and the message ID when processing is complete. Work finished on one callback wo
 other workers' cursors alone. When a worker shares a segment by key bucket, it sends individual
 acknowledgements for the messages it received, in callback delivery order.
 
+A callback that returns `{:error, reason, state}` stops its worker before another message can
+reach that callback. `Pulsar.StreamConsumer.nack/2` does the same for a deferred delivery that is still
+pending. When the segment reattaches, the broker can replay outstanding messages, including an
+earlier part of the failed message's batch if batch-index acknowledgements are disabled.
+Repeated failures can exhaust the worker's supervision restart budget.
+
 When a rebalance takes a segment away or changes how it is shared, the worker stops dispatching
 new callbacks and waits for already delivered messages to be acknowledged before releasing its
-subscription. An application that holds an acknowledgement also holds that handoff. If the
-broker and client lack batch-index acknowledgements, an interrupted batch can be replayed in
-full. Closing
-the stream leaves unacknowledged messages available for redelivery. Stream consumers use durable
-subscriptions and reject seeks and negative-acknowledgement redelivery options.
+subscription. An application that holds an acknowledgement also holds that handoff. On the first
+assignment, a worker retries an attachment conflict for up to 30 seconds before treating it as
+a failure. For later assignments, it keeps retrying with backoff and logs a sustained conflict.
+Closing the stream leaves unacknowledged messages available for redelivery. Stream consumers use
+durable subscriptions and reject seeks and negative-acknowledgement redelivery options.
 
 ## Queue Segments
 

@@ -60,7 +60,8 @@ defmodule Pulsar.StreamConsumer do
   Waits for a stream consumer and the workers of its assigned segments to be ready.
   See `Pulsar.Consumer.await_ready/2`.
 
-  An empty assignment is ready once the broker confirms it.
+  An empty assignment is ready once the broker confirms it and any previous workers finish
+  draining. While a revoked worker drains, this call waits even if other workers can deliver.
   """
   @spec await_ready(pid() | String.t() | atom(), keyword()) :: :ok | {:error, :not_found | :timeout}
   defdelegate await_ready(consumer, opts \\ []), to: Consumer
@@ -78,12 +79,26 @@ defmodule Pulsar.StreamConsumer do
   """
   @spec ack(pid(), struct() | [struct()]) :: :ok | {:error, term()}
   def ack(consumer, message_ids) when is_pid(consumer) do
-    Consumer.ack(consumer, message_ids)
+    with_delivery_worker(fn -> Consumer.ack(consumer, message_ids) end)
+  end
+
+  @doc """
+  Negatively acknowledges a deferred delivery on the worker that delivered it. If any of the
+  given messages are still pending, the worker stops so the broker can replay outstanding
+  deliveries when the segment reattaches. Returns `{:error, :not_found}` if the worker has stopped.
+  """
+  @spec nack(pid(), struct() | [struct()]) :: :ok | {:error, term()}
+  def nack(consumer, message_ids) when is_pid(consumer) do
+    with_delivery_worker(fn -> Consumer.nack(consumer, message_ids) end)
+  end
+
+  defp with_delivery_worker(fun) do
+    fun.()
   catch
     :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
       {:error, :not_found}
 
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
+    :exit, {{reason, _detail}, {GenServer, :call, _call}} when reason in [:shutdown, :stream_delivery_failed] ->
       {:error, :not_found}
   end
 

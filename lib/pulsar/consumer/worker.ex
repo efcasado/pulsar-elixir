@@ -26,6 +26,7 @@ defmodule Pulsar.Consumer.Worker do
     :partition,
     :segment,
     :stream_gate,
+    :stream_handoff_deadline,
     :bucket_ranges,
     {:stream_pending, %{}},
     {:stream_sequence, 0},
@@ -73,6 +74,7 @@ defmodule Pulsar.Consumer.Worker do
           partition: non_neg_integer() | nil,
           segment: non_neg_integer() | nil,
           stream_gate: :atomics.atomics_ref() | nil,
+          stream_handoff_deadline: :atomics.atomics_ref() | nil,
           bucket_ranges: [Binary.IntRange.t()] | nil,
           stream_pending: %{Ack.cursor_position() => {non_neg_integer(), Binary.MessageIdData.t()}},
           stream_sequence: non_neg_integer(),
@@ -666,14 +668,7 @@ defmodule Pulsar.Consumer.Worker do
         {:stop, reason, new_state, nacked_ids} -> {{:stop, reason}, new_state, nacked_ids}
       end
 
-    if nacked_ids != [] do
-      :telemetry.execute(
-        [:pulsar, :consumer, :message, :nacked],
-        %{count: length(nacked_ids)},
-        consumer_metadata(state)
-      )
-    end
-
+    report_nacked(state, nacked_ids)
     new_state = track_nacked(new_state, nacked_ids)
 
     case outcome do
@@ -707,6 +702,16 @@ defmodule Pulsar.Consumer.Worker do
         {:stop, _reason, _state, _nacked_ids} = result -> {:halt, result}
       end
     end
+  end
+
+  defp report_nacked(_state, []), do: :ok
+
+  defp report_nacked(state, ids) do
+    :telemetry.execute(
+      [:pulsar, :consumer, :message, :nacked],
+      %{count: length(ids)},
+      consumer_metadata(state)
+    )
   end
 
   defp track_nacked(state, []), do: state
@@ -818,6 +823,12 @@ defmodule Pulsar.Consumer.Worker do
       {:noreply, new_callback_state} ->
         {:continue, %{state | callback_state: new_callback_state}, nacked_acc}
 
+      {:error, reason, new_callback_state} when not is_nil(state.stream_gate) ->
+        # A later cumulative ack would cover this delivery. Let the broker replay it
+        # when the subscription reattaches, and leave the rest of this batch unread.
+        report_nacked(state, message_ids_list)
+        {:stop, {:stream_delivery_failed, reason}, %{state | callback_state: new_callback_state}, nacked_acc}
+
       {:error, reason, new_callback_state} ->
         redelivery_count = Pulsar.Message.redelivery_count(message)
 
@@ -873,6 +884,18 @@ defmodule Pulsar.Consumer.Worker do
     if state.draining?, do: {:reply, :ok, state, drain_continue(state)}, else: {:reply, :ok, state}
   end
 
+  def handle_call({:nack, message_ids}, _from, %{stream_gate: gate} = state)
+      when is_list(message_ids) and not is_nil(gate) do
+    case Enum.filter(message_ids, &Map.has_key?(state.stream_pending, Ack.cursor_position(&1))) do
+      [] ->
+        {:reply, :ok, state}
+
+      pending ->
+        report_nacked(state, pending)
+        {:stop, {:stream_delivery_failed, :nack}, :ok, state}
+    end
+  end
+
   def handle_call({:nack, message_ids}, _from, state) when is_list(message_ids) do
     # Manual NACK follows the same pattern as auto-NACK:
     # - Add to nacked_messages if redelivery_interval is configured (for periodic redelivery)
@@ -880,14 +903,7 @@ defmodule Pulsar.Consumer.Worker do
     #   from the broker. The DLQ will only trigger on subsequent redeliveries when the message
     #   comes back through handle_message with an updated redelivery_count.
 
-    if message_ids != [] do
-      :telemetry.execute(
-        [:pulsar, :consumer, :message, :nacked],
-        %{count: length(message_ids)},
-        consumer_metadata(state)
-      )
-    end
-
+    report_nacked(state, message_ids)
     {:reply, :ok, track_nacked(state, message_ids)}
   end
 
@@ -984,6 +1000,7 @@ defmodule Pulsar.Consumer.Worker do
   defp do_attempt_subscribe(state, init_args, backoff, deadline) do
     case subscribe(state) do
       {:ok, broker_pid} ->
+        if state.stream_handoff_deadline, do: :atomics.put(state.stream_handoff_deadline, 1, 0)
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
 
       # The broker deletes a sealed segment's topic once it is garbage collected, which can reach
@@ -1010,16 +1027,45 @@ defmodule Pulsar.Consumer.Worker do
 
   # An old stream owner can still hold the Exclusive slot or the previous dispatch mode
   # while it drains. A live Shared or Failover subscription is a different consumer model.
-  defp subscribe_retry(%{stream_gate: gate}, {:ConsumerBusy, message}, backoff, deadline) when not is_nil(gate) do
+  defp subscribe_retry(%{stream_gate: gate} = state, {:ConsumerBusy, message} = reason, backoff, deadline)
+       when not is_nil(gate) do
     if stream_handoff_busy?(message) do
-      wait = Backoff.next(backoff)
-      {:retry, wait, wait}
+      retry = Backoff.retry_in(backoff, handoff_deadline(state.stream_handoff_deadline))
+
+      case retry do
+        {:retry, _wait, next}
+        when backoff < @stream_handoff_warning_backoff and next >= @stream_handoff_warning_backoff ->
+          Logger.warning(
+            "Waiting to attach #{state.topic} to subscription #{state.subscription_name}: #{inspect(reason)}"
+          )
+
+        _ ->
+          :ok
+      end
+
+      retry
     else
-      Backoff.retry_in({:ConsumerBusy, message}, backoff, deadline)
+      Backoff.retry_in(reason, backoff, deadline)
     end
   end
 
   defp subscribe_retry(_state, reason, backoff, deadline), do: Backoff.retry_in(reason, backoff, deadline)
+
+  # A later assignment may be waiting for an application to acknowledge a revoked delivery.
+  defp handoff_deadline(nil), do: :infinity
+
+  # The first assignment keeps its deadline across worker and segment supervisor restarts.
+  defp handoff_deadline(handoff) do
+    case :atomics.get(handoff, 1) do
+      0 ->
+        deadline = Backoff.deadline(@stream_handoff_retry_budget)
+        :ok = :atomics.put(handoff, 1, deadline)
+        deadline
+
+      deadline ->
+        deadline
+    end
+  end
 
   defp stream_handoff_busy?("Exclusive consumer is already connected" <> _), do: true
   defp stream_handoff_busy?("Subscription is of different type. Active subscription type of 'Exclusive'" <> _), do: true
