@@ -2,6 +2,9 @@ defmodule Pulsar.ConsumerTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer
+  alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
+
+  @message_id %MessageIdData{ledgerId: 1, entryId: 1}
 
   describe "start/4" do
     test "rejects the removed consumer count option before accessing a client" do
@@ -31,6 +34,36 @@ defmodule Pulsar.ConsumerTest do
       assert_raise NimbleOptions.ValidationError, fn ->
         Consumer.await_ready(:consumer, timeout: :soon)
       end
+    end
+  end
+
+  describe "manual acknowledgement" do
+    test "returns an error for a stale worker pid" do
+      worker = dead_pid()
+
+      assert Consumer.ack(worker, @message_id) == {:error, :noproc}
+      assert Consumer.nack(worker, @message_id) == {:error, :noproc}
+    end
+
+    test "returns the exit reason when the worker exits before replying" do
+      for {acknowledge, reason} <- [
+            {&Consumer.ack/2, {:shutdown, :finished}},
+            {&Consumer.nack/2, :broker_crashed}
+          ] do
+        worker =
+          spawn(fn ->
+            receive do
+              {:"$gen_call", _from, _request} -> exit(reason)
+            end
+          end)
+
+        assert acknowledge.(worker, [@message_id]) == {:error, reason}
+      end
+    end
+
+    test "preserves the calling_self exit for calls from the worker itself" do
+      assert {:calling_self, _call} = catch_exit(Consumer.ack(self(), @message_id))
+      assert {:calling_self, _call} = catch_exit(Consumer.nack(self(), @message_id))
     end
   end
 
