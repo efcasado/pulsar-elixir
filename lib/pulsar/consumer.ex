@@ -198,6 +198,9 @@ defmodule Pulsar.Consumer do
   `ack(self(), ...)` is a `GenServer` call a process makes to itself, which exits with
   `:calling_self` and takes the consumer down.
 
+  Returns `{:error, :noproc}` if the delivery worker has already exited. If the call
+  times out or the worker exits before replying, returns `{:error, reason}`.
+
   ## Batched messages
 
   The broker acknowledges entries, not the messages inside them, so acking a batched message
@@ -227,18 +230,26 @@ defmodule Pulsar.Consumer do
   puts automatic and manual ACKs, NACKs, cumulative scope, batches, and retries together.
   """
   @spec ack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
-  def ack(consumer, message_ids) when is_pid(consumer), do: Worker.ack(consumer, message_ids)
+  def ack(consumer, message_ids) when is_pid(consumer) do
+    Worker.ack(consumer, message_ids)
+  catch
+    :exit, {reason, {GenServer, :call, _call}} when consumer != self() -> {:error, reason}
+  end
 
   @doc """
   Negatively acknowledges one or more messages, asking the broker to redeliver them.
 
-  Takes the pid of the worker that delivered them, on the same terms as `ack/2`.
+  Takes the pid of the worker that delivered them, with the same error results as `ack/2`.
 
   Redelivered messages that exceed `:max_redelivery` go to the dead letter topic when
   `:dead_letter_policy` is configured, whether they were acknowledged manually or not.
   """
   @spec nack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
-  def nack(consumer, message_ids) when is_pid(consumer), do: Worker.nack(consumer, message_ids)
+  def nack(consumer, message_ids) when is_pid(consumer) do
+    Worker.nack(consumer, message_ids)
+  catch
+    :exit, {reason, {GenServer, :call, _call}} when consumer != self() -> {:error, reason}
+  end
 
   @doc """
   Grants a consumer more flow permits.

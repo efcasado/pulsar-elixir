@@ -114,6 +114,10 @@ The pid is deliberately the short-lived worker, not the stable consumer root or 
 name. An acknowledgement carries that worker's broker-side consumer id, so another worker cannot
 answer for it.
 
+A call to a worker that has already exited returns `{:error, :noproc}`. If the worker exits
+before replying, the error carries its exit reason. Pulsar can redeliver messages the broker
+still considers unacknowledged.
+
 Do not call `Pulsar.Consumer.ack(self(), ...)` synchronously from inside the callback. The callback
 already runs in that GenServer, so it would call itself and exit with `:calling_self`. Capture the
 pid and hand it to another process as above, or return `{:ok, state}` for automatic acknowledgement.
