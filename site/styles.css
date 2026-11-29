@@ -9,8 +9,7 @@
   --border: #ded3ed;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
   --header-height: 3.25rem;
-  --footer-height: 2.75rem;
-  scroll-padding-block: calc(var(--header-height) + 1rem) calc(var(--footer-height) + 1rem);
+  scroll-padding-block: calc(var(--header-height) + 1rem) 1rem;
 }
 
 *, *::before, *::after {
@@ -54,13 +53,10 @@ a:focus-visible, button:focus-visible {
   margin-inline: auto;
 }
 
-.site-header, .site-footer {
+.site-header {
   position: sticky;
   z-index: 3;
   background: #faf8fe;
-}
-
-.site-header {
   top: 0;
   border-bottom: 1px solid var(--border);
 }
@@ -119,6 +115,9 @@ nav a:hover, .site-footer a:hover {
 }
 
 .hero {
+  display: grid;
+  align-content: center;
+  min-height: calc(100svh - var(--header-height));
   padding-block: clamp(3rem, 7.5vw, 6.5rem) clamp(2.5rem, 6vw, 4.5rem);
   text-align: center;
 }
@@ -163,6 +162,8 @@ h1 {
 }
 
 .message-figure {
+  grid-row: 1;
+  grid-column: 2;
   display: grid;
   align-content: center;
   min-height: 13rem;
@@ -175,6 +176,8 @@ h1 {
 }
 
 .terminal {
+  grid-row: 1;
+  grid-column: 1;
   border-radius: 0.625rem;
   background: #180e28;
   color: #faf5ff;
@@ -199,6 +202,8 @@ h1 {
 }
 
 .terminal pre {
+  max-height: 22rem;
+  overflow: auto;
   padding: 0.9rem 1rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -206,6 +211,11 @@ h1 {
 
 .terminal code {
   font: inherit;
+}
+
+.terminal pre:focus-visible {
+  outline: 2px solid #a7f0d0;
+  outline-offset: -2px;
 }
 
 .syntax-string, .terminal-result {
@@ -305,6 +315,43 @@ h1 {
   border-top: 1px solid var(--border);
   padding-block: clamp(2rem, 5vw, 3.5rem);
 }
+
+.is-scroll-driven > .chapter-panel {
+  position: sticky;
+  top: var(--chapter-top);
+}
+
+.is-scroll-driven::after {
+  content: "";
+  display: block;
+  height: var(--scroll-travel);
+  pointer-events: none;
+}
+
+.feature-scroll-hint, .subscription-scroll-hint {
+  display: none;
+}
+
+.is-scroll-driven .feature-scroll-hint, .is-scroll-driven .subscription-scroll-hint {
+  display: inline;
+  color: var(--muted);
+  font-size: 0.875em;
+}
+
+.is-scroll-driven .subscription-context, .is-scroll-driven #reset-routing {
+  display: none;
+}
+
+.is-scroll-driven .subscription-demo {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "description description" "board board" "status controls";
+  align-items: center;
+}
+
+.is-scroll-driven .subscription-description { grid-area: description; }
+.is-scroll-driven .routing-board { grid-area: board; }
+.is-scroll-driven .routing-controls { grid-area: controls; }
+.is-scroll-driven .routing-status { grid-area: status; }
 
 .section-heading {
   display: flex;
@@ -521,7 +568,6 @@ button[aria-disabled="true"] {
 }
 
 .site-footer {
-  bottom: 0;
   border-top: 1px solid var(--border);
 }
 
@@ -541,20 +587,8 @@ button[aria-disabled="true"] {
   color: var(--muted);
 }
 
-.has-tall-bars {
-  scroll-padding-block: 1rem;
-}
-
-.has-tall-bars :is(.site-header, .site-footer) {
-  position: static;
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  :is(.hero, .features, .subscriptions) > *, .demo > .terminal, .message-figure > * {
-    translate: 0 var(--section-offset, 0px);
-  }
-
-  .feature-list:not(.is-dragging) {
+  :not(.is-scroll-driven) > .chapter-panel .feature-list:not(.is-dragging) {
     scroll-behavior: smooth;
   }
 
@@ -595,6 +629,29 @@ button[aria-disabled="true"] {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .message-figure, .terminal {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .terminal pre {
+    max-height: 18rem;
+  }
+
+  .is-scroll-driven .subscription-intro {
+    margin-bottom: 0.65rem;
+  }
+
+  .is-scroll-driven .subscription-selector {
+    gap: 0.3rem;
+  }
+
+  .is-scroll-driven .subscription-selector button {
+    min-height: 2.5rem;
+    padding-inline: 0.45rem;
+    font-size: 0.875rem;
+  }
+
   .feature-list {
     grid-auto-flow: row;
     grid-template-columns: minmax(0, 1fr);
@@ -614,7 +671,7 @@ button[aria-disabled="true"] {
     scroll-padding-block: 1rem;
   }
 
-  .site-header, .site-footer {
+  .site-header {
     position: static;
   }
 }
@@ -626,5 +683,113 @@ button[aria-disabled="true"] {
 
   .routing-board {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Keep the board the same height as messages and labels move between lanes. */
+#subscription-chapter.is-scroll-driven .subscription-description {
+  min-height: 3.2em;
+}
+
+#subscription-chapter.is-scroll-driven .lane-heading {
+  min-height: 1.65rem;
+}
+
+@media (max-width: 56rem) {
+  #subscription-chapter.is-scroll-driven .message-list {
+    min-height: 3.3rem;
+  }
+}
+
+@media (max-width: 32rem) {
+  #subscription-chapter.is-scroll-driven .section-heading {
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+
+  #subscription-chapter.is-scroll-driven h2 {
+    font-size: 1.3125rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .section-heading a {
+    font-size: 0.8125rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .subscription-intro {
+    margin-bottom: 0.4rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .subscription-selector {
+    flex-wrap: nowrap;
+  }
+
+  #subscription-chapter.is-scroll-driven .subscription-selector button {
+    min-height: 2.25rem;
+    padding: 0.35rem 0.28rem;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  #subscription-chapter.is-scroll-driven .subscription-demo {
+    gap: 0.4rem;
+    margin-top: 0.55rem;
+    padding: 0.55rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .subscription-description {
+    min-height: 4.05em;
+    font-size: 0.875rem;
+    line-height: 1.35;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-lane {
+    padding: 0.4rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .lane-heading {
+    min-height: 2.2rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-lane h3 {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  #subscription-chapter.is-scroll-driven .lane-state {
+    font-size: 0.75rem;
+    line-height: 1.4;
+  }
+
+  #subscription-chapter.is-scroll-driven .message-list {
+    gap: 0.25rem;
+    margin-top: 0.3rem;
+    min-height: 2.9rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-lane:not(.routing-topic) .message-list {
+    min-height: 4.1rem;
+  }
+
+  #subscription-chapter.is-scroll-driven .message-token {
+    padding: 0.1rem 0.15rem;
+    font-size: 0.6875rem;
+    line-height: 1.25;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-status,
+  #subscription-chapter.is-scroll-driven .routing-controls button {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+
+  #subscription-chapter.is-scroll-driven .routing-controls button {
+    min-height: 2.375rem;
+    padding: 0.4rem 0.65rem;
   }
 }

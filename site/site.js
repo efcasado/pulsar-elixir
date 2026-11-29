@@ -1,74 +1,26 @@
 const root = document.documentElement;
 const header = document.querySelector(".site-header");
-const footer = document.querySelector(".site-footer");
-const main = document.querySelector("main");
-const sections = [...main.querySelectorAll(":scope > section")];
+const transcript = document.querySelector("#iex-transcript");
 const scrollHint = document.querySelector(".message-scroll-hint");
-const messageFigure = document.querySelector(".message-figure");
 const messagePath = document.querySelector(".message-path");
 const scrollMotion = window.matchMedia("(prefers-reduced-motion: no-preference)");
 let pageFrame = null;
-let topInset = 0;
-let bottomInset = 0;
 
 function unitProgress(value) {
   return Math.max(0, Math.min(1, value));
 }
 
-function updatePageMotion() {
-  pageFrame = null;
-  if (!scrollMotion.matches) return;
+function updateMessagePosition() {
+  const travel = transcript.scrollHeight - transcript.clientHeight;
+  const scrollable = travel > 1;
+  messagePath.classList.toggle("is-scroll-linked", scrollable);
+  scrollHint.hidden = !scrollable;
+  if (!scrollable) return;
 
-  const top = topInset;
-  const bottom = window.innerHeight - bottomInset;
-  const height = Math.max(1, bottom - top);
-  // Measure the sections, then translate their contents so the motion never changes these bounds.
-  const bounds = sections.map(section => section.getBoundingClientRect());
-  const figure = messageFigure.getBoundingClientRect();
-  const scrollTop = window.scrollY;
-  const scrollEnd = root.scrollHeight - window.innerHeight;
-
-  sections.forEach((section, index) => {
-    const { top: sectionTop, bottom: sectionBottom, height: sectionHeight } = bounds[index];
-    const entering = unitProgress((bottom - sectionTop) / Math.min(sectionHeight, height * 0.6));
-    const leaving = 1 - unitProgress((sectionBottom - top) / Math.min(sectionHeight, height * 0.45));
-    const offset = (1 - entering) * 28 - leaving * 18;
-    section.style.setProperty("--section-offset", `${offset}px`);
-  });
-
-  const figureCenter = scrollTop + figure.top + figure.height / 2;
-  const mintStart = Math.max(0, figureCenter - bottom + height * 0.12);
-  const mintTravel = Math.max(1, Math.min(height * 0.76, scrollEnd - mintStart));
-  const progress = unitProgress((scrollTop - mintStart) / mintTravel);
+  const progress = unitProgress(transcript.scrollTop / travel);
   // The producer and consumer are centered in the first and third columns.
   messagePath.style.setProperty("--message-position", `${(1 + 4 * progress) * 100 / 6}%`);
 }
-
-function schedulePageMotion() {
-  if (scrollMotion.matches && pageFrame === null) {
-    pageFrame = requestAnimationFrame(updatePageMotion);
-  }
-}
-
-function updatePageInsets() {
-  root.classList.toggle("has-tall-bars", header.offsetHeight + footer.offsetHeight > window.innerHeight * 0.3);
-  topInset = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
-  bottomInset = getComputedStyle(footer).position === "sticky" ? footer.offsetHeight : 0;
-  root.style.setProperty("--header-height", `${topInset}px`);
-  root.style.setProperty("--footer-height", `${bottomInset}px`);
-  schedulePageMotion();
-}
-
-const chromeObserver = new ResizeObserver(updatePageInsets);
-chromeObserver.observe(header);
-chromeObserver.observe(footer);
-new ResizeObserver(schedulePageMotion).observe(main);
-window.addEventListener("scroll", schedulePageMotion, { passive: true });
-window.addEventListener("resize", updatePageInsets);
-scrollMotion.addEventListener("change", schedulePageMotion);
-messagePath.classList.add("is-scroll-linked");
-scrollHint.hidden = false;
-updatePageInsets();
 
 const features = document.querySelector("#feature-list");
 let featureDrag = null;
@@ -135,6 +87,9 @@ features.addEventListener("click", (event) => {
 new ResizeObserver(updateFeatureTrack).observe(features);
 updateFeatureTrack();
 
+const featureChapter = document.querySelector("#feature-chapter");
+const subscriptionChapter = document.querySelector("#subscription-chapter");
+const subscriptionPanel = subscriptionChapter.firstElementChild;
 const selector = document.querySelector(".subscription-selector");
 const modeButtons = [...selector.querySelectorAll("button")];
 const demo = document.querySelector("#subscription-demo");
@@ -143,9 +98,9 @@ const [queue, consumerA, consumerB] = demo.querySelectorAll(".message-list");
 const [stateA, stateB] = demo.querySelectorAll(".lane-state");
 const messages = [...queue.children];
 const deliver = demo.querySelector("#deliver-message");
-const disconnect = demo.querySelector("#disconnect-consumer");
 const reset = demo.querySelector("#reset-routing");
 const [statusMode, status] = demo.querySelector(".routing-status").children;
+const routingAnnouncement = demo.querySelector("#routing-announcement");
 
 const states = {
   exclusive: ["Connected", "Rejected"],
@@ -155,82 +110,211 @@ const states = {
 };
 
 let mode = "shared";
-let nextMessage = 0;
-let disconnected = false;
+let step = -1;
+let chapterTop = 0;
+let chapterRoom = 0;
+let featureTravel = 0;
+let lastFeatureProgress = null;
+let subscriptionRunway = 0;
+let subscriptionTravel = 0;
+let scene = -1;
+let sceneDirection = 1;
 
-function resetRouting() {
-  nextMessage = 0;
-  disconnected = false;
-  for (const message of messages) message.classList.remove("is-delivered");
-  queue.append(...messages);
-
-  [stateA.textContent, stateB.textContent] = states[mode];
-  disconnect.hidden = mode !== "failover";
-  disconnect.setAttribute("aria-disabled", "false");
-  deliver.setAttribute("aria-disabled", "false");
-  statusMode.textContent = "";
-  status.textContent = `${messages.length} messages ready to deliver.`;
+function eventCount(type) {
+  return messages.length + (type === "failover" ? 1 : 0);
 }
 
-function selectMode(value) {
-  mode = value;
-  for (const button of modeButtons) {
-    button.setAttribute("aria-pressed", button.dataset.mode === mode);
-  }
-  description.textContent = document.querySelector(`#mode-${mode}`).textContent;
-  resetRouting();
-  const selected = modeButtons.find(button => button.dataset.mode === mode);
-  statusMode.textContent = `${selected.textContent} selected. ${description.textContent} `;
-}
-
-function routesToB(message) {
-  switch (mode) {
-    case "shared": return nextMessage % 2 === 1;
+function routesToB(type, message, index) {
+  switch (type) {
+    case "shared": return index % 2 === 1;
     case "key_shared": return message.dataset.key === "blue";
-    case "failover": return disconnected;
+    case "failover": return index >= 3;
     default: return false;
   }
 }
 
-deliver.addEventListener("click", () => {
-  const message = messages[nextMessage];
-  if (!message) return;
+function renderRouting(position) {
+  if (step === position) return;
+  step = position;
+  const failedOver = mode === "failover" && step > 3;
+  const delivered = step - (failedOver ? 1 : 0);
 
-  const toB = routesToB(message);
-  const recipient = toB ? consumerB : consumerA;
-  recipient.append(message);
-  message.classList.add("is-delivered");
-  nextMessage += 1;
+  for (const [index, message] of messages.entries()) {
+    const lane = index >= delivered ? queue : routesToB(mode, message, index) ? consumerB : consumerA;
+    if (message.parentElement === lane) continue;
 
-  const remaining = messages.length - nextMessage;
-  if (remaining === 0) {
-    deliver.setAttribute("aria-disabled", "true");
-    disconnect.setAttribute("aria-disabled", "true");
+    const after = [...lane.children].find(child => messages.indexOf(child) > index);
+    lane.insertBefore(message, after ?? null);
+    message.classList.toggle("is-delivered", lane !== queue);
   }
-  const summary = remaining === 0 ? "All messages delivered." : `${remaining} remaining.`;
+
+  [stateA.textContent, stateB.textContent] = failedOver ? ["Disconnected", "Active"] : states[mode];
+  deliver.textContent = mode === "failover" && step === 3 ? "Fail over" : "Deliver next";
+  deliver.setAttribute("aria-disabled", step >= eventCount(mode));
   statusMode.textContent = "";
-  status.textContent = `${message.textContent} delivered to Consumer ${toB ? "B" : "A"}. ${summary}`;
-});
 
-disconnect.addEventListener("click", () => {
-  if (disconnect.getAttribute("aria-disabled") === "true") return;
+  const remaining = messages.length - delivered;
+  if (mode === "failover" && step === 4) {
+    status.textContent = "A disconnected. B takes over.";
+  } else if (delivered === 0) {
+    status.textContent = `${remaining} messages ready to deliver.`;
+  } else {
+    const message = messages[delivered - 1];
+    const consumer = message.parentElement === consumerB ? "B" : "A";
+    const summary = remaining ? `${remaining} remaining.` : "All delivered.";
+    status.textContent = `${message.textContent} to Consumer ${consumer}. ${summary}`;
+  }
+}
 
-  disconnected = true;
-  stateA.textContent = "Disconnected";
-  stateB.textContent = "Active";
-  disconnect.setAttribute("aria-disabled", "true");
-  statusMode.textContent = "";
-  status.textContent = "Consumer A disconnected. Consumer B will receive the remaining messages.";
-});
+function selectMode(button) {
+  mode = button.dataset.mode;
+  for (const option of modeButtons) option.setAttribute("aria-pressed", option === button);
+  description.textContent = document.querySelector(`#mode-${mode}`).textContent;
+  step = -1;
+  renderRouting(0);
+  statusMode.textContent = `${button.textContent} selected. ${description.textContent} `;
+}
 
-for (const button of modeButtons) {
+function chapterStart(chapter) {
+  return window.scrollY + chapter.getBoundingClientRect().top - chapterTop;
+}
+
+function chapterProgress(chapter, travel) {
+  return unitProgress((window.scrollY - chapterStart(chapter)) / travel);
+}
+
+function jumpToSubscription(fraction) {
+  const offset = subscriptionTravel * unitProgress(fraction / modeButtons.length);
+  window.scrollTo({ top: Math.ceil(chapterStart(subscriptionChapter) + offset), behavior: "instant" });
+  scheduleDeck();
+}
+
+function playSubscriptions(progress) {
+  const position = progress * modeButtons.length;
+  const index = Math.min(Math.floor(position), modeButtons.length - 1);
+  const button = modeButtons[index];
+
+  if (scene !== index) {
+    // Enter each type with an empty board even when arriving from the following type.
+    sceneDirection = scene >= 0 && index < scene ? -1 : 1;
+    scene = index;
+    selectMode(button);
+  }
+
+  // Reversing direction within a type rewinds from the side where it was entered.
+  const fraction = position - index;
+  const localProgress = sceneDirection === 1 ? fraction : 1 - fraction;
+  const last = eventCount(button.dataset.mode);
+  renderRouting(Math.min(last, Math.floor(localProgress * (last + 1))));
+}
+
+function updateDeck() {
+  pageFrame = null;
+  updateMessagePosition();
+
+  if (featureTravel) {
+    const progress = chapterProgress(featureChapter, featureTravel);
+    const focus = document.activeElement;
+    const hasKeyboardFocus = features.contains(focus) && focus.matches(":focus-visible");
+    if (progress !== lastFeatureProgress && !featureDrag && !hasKeyboardFocus) {
+      features.scrollLeft = progress * (features.scrollWidth - features.clientWidth);
+    }
+    lastFeatureProgress = progress;
+  }
+
+  if (subscriptionTravel) {
+    if (subscriptionChapter.getBoundingClientRect().top >= window.innerHeight) {
+      scene = -1;
+      return;
+    }
+    playSubscriptions(chapterProgress(subscriptionChapter, subscriptionTravel));
+  }
+}
+
+function scheduleDeck() {
+  if (pageFrame === null) pageFrame = requestAnimationFrame(updateDeck);
+}
+
+function setChapterTravel(chapter, travel) {
+  chapter.style.setProperty("--scroll-travel", `${travel}px`);
+  chapter.classList.toggle("is-scroll-driven", travel > 0);
+  if (travel > 0 && chapter.firstElementChild.offsetHeight > chapterRoom) {
+    chapter.classList.remove("is-scroll-driven");
+    return 0;
+  }
+  return travel;
+}
+
+function updateSubscriptionBounds() {
+  if (!subscriptionChapter.classList.contains("is-scroll-driven")) return;
+
+  const endOfPage = root.scrollHeight - window.innerHeight;
+  const availableTravel = endOfPage - chapterStart(subscriptionChapter);
+  subscriptionTravel = Math.min(subscriptionRunway, Math.max(0, availableTravel));
+  if (subscriptionPanel.offsetHeight > chapterRoom || subscriptionTravel < modeButtons.length * 64) {
+    subscriptionTravel = 0;
+    subscriptionChapter.classList.remove("is-scroll-driven");
+    status.parentElement.setAttribute("aria-live", "polite");
+    scene = -1;
+  }
+  scheduleDeck();
+}
+
+function updateDeckLayout() {
+  const headerHeight = getComputedStyle(header).position === "sticky" ? header.offsetHeight : 0;
+  root.style.setProperty("--header-height", `${headerHeight}px`);
+  chapterTop = headerHeight + 12;
+  root.style.setProperty("--chapter-top", `${chapterTop}px`);
+  chapterRoom = window.innerHeight - chapterTop - 12;
+  const overflow = features.scrollWidth - features.clientWidth;
+  const featureDistance = scrollMotion.matches && overflow > 1 ? Math.max(520, Math.min(1200, overflow * 0.48)) : 0;
+  const sceneDistance = Math.max(560, Math.min(880, window.innerHeight * 0.95));
+  const subscriptionDistance = scrollMotion.matches ? modeButtons.length * sceneDistance : 0;
+
+  featureTravel = setChapterTravel(featureChapter, featureDistance);
+  lastFeatureProgress = null;
+  subscriptionRunway = setChapterTravel(subscriptionChapter, subscriptionDistance);
+  subscriptionTravel = subscriptionRunway;
+  updateSubscriptionBounds();
+  status.parentElement.setAttribute("aria-live", subscriptionTravel ? "off" : "polite");
+  if (!subscriptionTravel) scene = -1;
+  scheduleDeck();
+}
+
+for (const [index, button] of modeButtons.entries()) {
   button.addEventListener("click", () => {
-    if (button.dataset.mode !== mode) selectMode(button.dataset.mode);
+    selectMode(button);
+    if (!subscriptionTravel) return;
+
+    scene = index;
+    sceneDirection = 1;
+    jumpToSubscription(index);
+    routingAnnouncement.textContent = `${button.textContent} selected. ${description.textContent}`;
   });
 }
 
-reset.addEventListener("click", resetRouting);
-selectMode(mode);
+deliver.addEventListener("click", () => {
+  const last = eventCount(mode);
+  if (step >= last) return;
+
+  renderRouting(step + 1);
+  if (!subscriptionTravel || scene < 0) return;
+
+  const fraction = (step + 0.1) / (last + 1);
+  jumpToSubscription(scene + (sceneDirection === 1 ? fraction : 1 - fraction));
+  routingAnnouncement.textContent = status.textContent;
+});
+reset.addEventListener("click", () => renderRouting(0));
+selectMode(modeButtons.find(button => button.dataset.mode === mode));
 selector.hidden = false;
 demo.hidden = false;
 document.querySelector(".subscription-summaries").hidden = true;
+
+const layoutObserver = new ResizeObserver(updateDeckLayout);
+layoutObserver.observe(header);
+new ResizeObserver(updateSubscriptionBounds).observe(subscriptionPanel);
+transcript.addEventListener("scroll", scheduleDeck, { passive: true });
+window.addEventListener("scroll", scheduleDeck, { passive: true });
+window.addEventListener("resize", updateDeckLayout);
+scrollMotion.addEventListener("change", updateDeckLayout);
+updateDeckLayout();
