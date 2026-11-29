@@ -1265,6 +1265,24 @@ h1 {
   color: var(--accent);
 }
 
+.footer-content .credit {
+  font-size: 0.875rem;
+}
+
+.credit .heart {
+  margin-inline: 0.15em;
+}
+
+.credit a {
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.credit a:hover {
+  text-decoration: underline;
+}
+
 /* ---------- Motion ---------- */
 
 @media (prefers-reduced-motion: no-preference) {
