@@ -55,6 +55,6 @@ defmodule Pulsar.Client.BootstrapTest do
   end
 
   defp client_opts(client, producer) do
-    [name: client, producers: [producer]]
+    [name: client, producers: [{Producer, producer}]]
   end
 end

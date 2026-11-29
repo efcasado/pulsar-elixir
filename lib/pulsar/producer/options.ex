@@ -177,16 +177,36 @@ defmodule Pulsar.Producer.Options do
   """
   @spec validate!(keyword()) :: keyword()
   def validate!(opts) do
-    case opts |> NimbleOptions.validate!(@schema) |> validate_chunking() do
-      {:ok, opts} -> opts
+    with {:ok, opts} <- opts |> NimbleOptions.validate!(@schema) |> validate_chunking(),
+         {:ok, opts} <- validate_topic(opts) do
+      opts
+    else
       {:error, error} -> raise error
     end
   end
 
   @spec validate(keyword()) :: {:ok, keyword()} | {:error, NimbleOptions.ValidationError.t()}
   def validate(opts) do
-    with {:ok, opts} <- NimbleOptions.validate(opts, @schema) do
-      validate_chunking(opts)
+    with {:ok, opts} <- NimbleOptions.validate(opts, @schema),
+         {:ok, opts} <- validate_chunking(opts) do
+      validate_topic(opts)
+    end
+  end
+
+  # Publishing to a scalable topic means routing each message to a segment by its key, which this
+  # client does not do yet. A segment topic is one segment of one, which only the broker routes to.
+  defp validate_topic(opts) do
+    topic = Keyword.fetch!(opts, :topic)
+
+    if Pulsar.Topic.scalable?(topic) or Pulsar.Topic.segment?(topic) do
+      {:error,
+       %NimbleOptions.ValidationError{
+         key: :topic,
+         value: topic,
+         message: "producing to a scalable topic (topic://) or one of its segments (segment://) is not supported yet"
+       }}
+    else
+      {:ok, opts}
     end
   end
 

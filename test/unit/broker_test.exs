@@ -313,6 +313,105 @@ defmodule Pulsar.BrokerTest do
     end
   end
 
+  describe "scalable topic sessions" do
+    setup do
+      {client, server} = socket_pair()
+
+      broker = %Broker{socket_module: :gen_tcp, socket: client, supports_scalable_topics: true}
+      %{broker: broker, server: server}
+    end
+
+    test "records whether the broker serves scalable topics" do
+      flags = %Proto.FeatureFlags{supports_scalable_topics: true}
+
+      for {feature_flags, expected} <- [{flags, true}, {%Proto.FeatureFlags{}, false}, {nil, false}] do
+        command = %Proto.CommandConnected{server_version: "test", protocol_version: 21, feature_flags: feature_flags}
+
+        assert {:keep_state, updated} =
+                 fn -> Broker.connected(:internal, {:command, command}, %Broker{}) end |> with_log() |> elem(0)
+
+        assert updated.supports_scalable_topics == expected
+      end
+    end
+
+    test "opens a session with a lookup and routes the broker's updates to its watcher", %{broker: broker, server: server} do
+      call = {:watch_scalable_topic, "topic://public/default/t", self(), false}
+
+      assert {:keep_state, broker, [{:reply, :from, {:ok, session_id}}]} =
+               Broker.connected({:call, :from}, call, broker)
+
+      assert {:ok,
+              %Proto.CommandScalableTopicLookup{
+                session_id: ^session_id,
+                topic: "topic://public/default/t",
+                create_if_missing: false
+              }} = read_command(server)
+
+      update = %Proto.CommandScalableTopicUpdate{session_id: session_id}
+      assert :keep_state_and_data = Broker.connected(:internal, {:command, update}, broker)
+      assert_receive {:scalable_topic_update, _broker, ^update}
+    end
+
+    test "answers a watch it cannot send as disconnected, which is retried", %{broker: broker} do
+      :ok = :gen_tcp.close(broker.socket)
+      call = {:watch_scalable_topic, "topic://public/default/t", self(), true}
+
+      assert {:keep_state, broker, [{:reply, :from, {:error, :disconnected}}]} =
+               Broker.connected({:call, :from}, call, broker)
+
+      assert broker.scalable_topic_sessions == %{}
+      assert Pulsar.Backoff.retryable?(:disconnected)
+    end
+
+    test "turns a watch away until the handshake says scalable topics are served", %{broker: broker} do
+      call = {:watch_scalable_topic, "topic://public/default/t", self(), true}
+
+      answers = [{nil, {:error, :disconnected}}, {false, {:error, :scalable_topics_not_supported}}]
+
+      for {supported, expected} <- answers do
+        broker = %{broker | supports_scalable_topics: supported}
+
+        assert {:keep_state_and_data, [{:reply, :from, ^expected}]} =
+                 Broker.connected({:call, :from}, call, broker)
+      end
+    end
+
+    test "drops an update for a session it does not know" do
+      update = %Proto.CommandScalableTopicUpdate{session_id: 7}
+
+      assert :keep_state_and_data = Broker.connected(:internal, {:command, update}, %Broker{})
+      refute_receive {:scalable_topic_update, _broker, _update}, 100
+    end
+
+    test "closes a session on request", %{broker: broker, server: server} do
+      broker = %{broker | scalable_topic_sessions: %{7 => {self(), make_ref()}}}
+
+      assert {:keep_state, updated} = Broker.connected(:cast, {:unwatch_scalable_topic, 7}, broker)
+      assert updated.scalable_topic_sessions == %{}
+      assert {:ok, %Proto.CommandScalableTopicClose{session_id: 7}} = read_command(server)
+    end
+
+    test "closes the session of a watcher that exits", %{broker: broker, server: server} do
+      monitor_ref = make_ref()
+      broker = %{broker | scalable_topic_sessions: %{7 => {self(), monitor_ref}}}
+
+      assert {:keep_state, updated} = down(broker, monitor_ref)
+      assert updated.scalable_topic_sessions == %{}
+      assert {:ok, %Proto.CommandScalableTopicClose{session_id: 7}} = read_command(server)
+    end
+
+    test "tells each watcher its session is lost when the connection goes", %{broker: broker} do
+      broker = %{broker | scalable_topic_sessions: %{7 => {self(), Process.monitor(self())}}}
+
+      {result, _log} = with_log(fn -> Broker.disconnected(:enter, :connected, broker) end)
+
+      assert {:keep_state, cleared, _actions} = result
+      assert cleared.scalable_topic_sessions == %{}
+      assert cleared.supports_scalable_topics == nil
+      assert_receive {:scalable_topic_session_lost, _broker, 7}
+    end
+  end
+
   describe "drop_ssl_opts/1" do
     test "strips TLS-only options before a plain TCP connect" do
       opts = [verify: :verify_peer, cacertfile: "/ca.pem", certfile: "/c.pem", keyfile: "/k.pem"]

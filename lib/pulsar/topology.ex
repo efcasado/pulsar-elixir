@@ -16,7 +16,9 @@ defmodule Pulsar.Topology do
     timeout: [type: :timeout, default: 5_000]
   ]
   @typedoc false
-  @type status :: :initializing | {:ready, :non_partitioned | {:partitioned, pos_integer()}}
+  @type status ::
+          :initializing
+          | {:ready, :non_partitioned | {:partitioned, pos_integer()} | {:scalable, non_neg_integer()}}
 
   @doc false
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
@@ -169,8 +171,8 @@ defmodule Pulsar.Topology do
   @doc """
   Returns `{index, pid}` for each partition worker under `root`.
 
-  A non-partitioned topology answers its worker at index zero. Workers and stale pids have no
-  partitions and answer an empty list.
+  A non-partitioned topology answers its worker at index zero, and a scalable one each segment's
+  worker at its segment id. Workers and stale pids have no partitions and answer an empty list.
 
   Partition indexes come from the child ids rather than a worker's position in the list.
 
@@ -226,6 +228,7 @@ defmodule Pulsar.Topology do
     Enum.flat_map(children, fn
       {{:topic, :non_partitioned}, pid, :supervisor, _modules} -> [{0, pid}]
       {{:partition, index}, pid, :supervisor, _modules} -> [{index, pid}]
+      {{:segment, id, _created_at}, pid, :supervisor, _modules} -> [{id, pid}]
       _child -> []
     end)
   end

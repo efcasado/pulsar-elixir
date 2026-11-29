@@ -15,7 +15,7 @@ defmodule Pulsar.Client.Bootstrap do
   @impl true
   def init({kind, opts}) do
     client = Keyword.fetch!(opts, :name)
-    pending = Enum.map(Keyword.fetch!(opts, kind), &{Client.resource_module(kind), &1})
+    pending = Keyword.fetch!(opts, kind)
 
     state = %{client: client, kind: kind, pending: pending, declared: length(pending), backoff: 0}
 

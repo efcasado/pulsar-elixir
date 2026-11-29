@@ -172,6 +172,10 @@ defmodule Pulsar.Reader do
   end
 
   defp start_reader(topic, opts) do
+    if Pulsar.Topic.scalable?(topic) or Pulsar.Topic.segment?(topic) do
+      raise ArgumentError, "reading a scalable topic (topic://) or one of its segments (segment://) is not supported yet"
+    end
+
     opts = validate_options!(opts)
 
     case start_consumer(topic, Keyword.fetch!(opts, :client), opts) do

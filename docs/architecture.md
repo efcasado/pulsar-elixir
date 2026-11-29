@@ -44,12 +44,13 @@ share runtime state with one belonging to `:analytics`.
 
 ## Public Boundaries
 
-Applications work through four public modules:
+Applications work through five public modules:
 
 | Module | Responsibility |
 | --- | --- |
 | `Pulsar.Client` | Owns one connection context and the resources using it |
 | `Pulsar.Consumer` | Starts, stops, and controls logical consumers |
+| `Pulsar.QueueConsumer` | The same for queue consumers of Pulsar 5 scalable topics |
 | `Pulsar.Producer` | Starts, stops, and publishes through logical producers |
 | `Pulsar.Reader` | Provides stream-based reading through a temporary consumer |
 
@@ -200,10 +201,11 @@ Consumer workers are `restart: :transient`: a callback can finish its worker wit
 workers remains `:permanent`, so abnormal worker failures are restarted and can be passed upward.
 Producer workers are permanent because they have no worker-level completion callback.
 
-Stopping is the other half of that, and it happens at one level only. `Pulsar.Consumer.stop/2`
-and `Pulsar.Producer.stop/2` take the resource's root out of whatever supervises it, which no
-restart type undoes, and OTP terminates everything below it. A callback may finish
-its own consumer worker, but that intentionally does not remove the logical consumer: sibling
+Stopping is the other half of that, and it happens at one level only. The `stop/2` of
+`Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` takes the resource's root out of
+whatever supervises it, which no restart type undoes, and OTP terminates everything below it. A
+callback may finish its own consumer worker, but that intentionally does not remove the logical
+consumer: sibling
 workers and the stable root remain. A callback that wants the whole resource stopped forwards
 the notification to a process that can call the facade.
 
@@ -236,14 +238,57 @@ for a partitioned one.
 
 **Discovery.** Metadata answering zero partitions means non-partitioned, and discovery then stops
 polling — there is nothing for the topology to grow into. A partitioned topology keeps checking on
-`:partition_discovery_interval_ms`. Growth is one-way: Pulsar topics do not shrink, so a lower
-transient result never removes partitions.
+`:partition_discovery_interval_ms`. Growth is one-way: partitioned topics do not shrink, so a lower
+transient result never removes partitions. Scalable topics do, and are covered
+[below](#scalable-topics).
 
 **Mismatches are refused rather than reconciled.** A non-partitioned topology later told it has
 partitions answers `{:error, {:incompatible_topology, :non_partitioned, count}}`, and a tree holding
 both a non-partitioned topic and partitions answers `{:error, :inconsistent_topology}`. Neither
 is repaired in place, because either would mean the topic changed identity underneath a running
 resource.
+
+## Scalable Topics
+
+A queue consumer of a Pulsar 5 scalable topic (`topic://`), started through `Pulsar.QueueConsumer`,
+is the same resource again, in the same consumer branch and registry: one stable
+root, a controller, and below it one supervisor and worker per *segment* rather than per
+partition. Each segment's supervisor has the child id `{:segment, id, created_at}`, and its
+worker subscribes to the `segment://` topic backing it, with `:segment` set to the id and
+`:base_topic` to the configured topic. The creation time is part of the id because a scalable
+topic deleted and created again numbers its segments from zero: the same id is then another
+segment. <code>Pulsar.Topology.partitions/1</code> answers each segment's worker at its id, so
+readiness, listings and stopping need no special case.
+
+What differs is how the controller learns the shape, and that the shape can shrink.
+
+**The layout is pushed, not polled.** The controller looks the topic up and opens a session on
+the owning broker's connection, and the broker sends the segment layout over it at once and
+again whenever a split or merge changes it. A session lives on its connection: when the
+connection is lost, the broker process tells the controller rather than exiting it, and the
+controller opens a new session with backoff. Its workers are unaffected unless they were on the
+same connection, in which case they restart like any other worker. Reconnecting therefore spends
+no restart budget. The controller applies every layout it is sent, as the Java client does:
+applying one is idempotent, so a layout the broker repeats changes nothing.
+
+**Segments are removed.** Every segment in the layout is consumed, sealed ones included, since a
+sealed segment can still hold messages the subscription has not read. The broker drops a sealed
+segment from the layout once its retention period has passed, no subscription has anything left
+in it, and none of its parents remain; with no retention configured, sealed segments are kept.
+The controller then removes the segment's supervisor: terminated and its child spec deleted, so
+that nothing reads it as a stopped segment afterwards. A segment added by a split or merge already
+has the subscription's cursor at its start, since the broker copies its parents' subscriptions
+onto it, so its worker starts at the configured position like any other. Segment workers subscribe
+without creating the topic, since one recreated after the broker deleted it would hide that its
+messages are gone. A worker that finds its segment's topic gone, because the broker deleted it
+before the layout dropping the segment arrived, stops normally rather than failing, and stays
+stopped until that layout removes it. A drained sealed segment is not reported to the callback as
+the end of a topic; the topic continues in the segments that replaced it.
+
+A layout the controller cannot apply, or a lookup the broker refuses for good, such as a missing
+topic that may not be created, stops the controller like a terminal metadata failure. A session
+that sends no layout in time is given up on and opened again, so that a lost lookup does not
+strand the consumer. Every well-formed segment is consumed, whatever its state.
 
 ## Startup Is Asynchronous
 
@@ -252,8 +297,9 @@ startup proceeds in stages:
 
 1. The client starts its registries and supervisors.
 2. A consumer or producer registers its stable topology root.
-3. <code>Pulsar.Topology.Controller</code> asks <code>Pulsar.Topology.Resolver</code> for partition metadata.
-4. The topology creates the required partitions and their workers.
+3. <code>Pulsar.Topology.Controller</code> asks <code>Pulsar.Topology.Resolver</code> for partition metadata,
+   or for a scalable topic opens a session for its segment layout.
+4. The topology creates the required partitions or segments and their workers.
 5. Workers resolve the topic broker and register or subscribe.
 
 The public `start` call returns after step 2. This keeps broker availability and metadata
@@ -263,17 +309,17 @@ resource between registration and readiness.
 For example, publishing by name can return `{:error, :not_found}` before a declared
 producer has been registered, and `{:error, :not_ready}` while its topology is initializing.
 Applications that publish during startup or from a consumer callback should handle both.
-`Pulsar.Consumer.await_ready/2` and `Pulsar.Producer.await_ready/2` provide a bounded wait for
-initial topology construction and worker initialization when an application needs a startup
-barrier. This readiness is a snapshot: broker availability and worker restarts can still affect
-the following operation.
+The `await_ready/2` of `Pulsar.Consumer`, `Pulsar.QueueConsumer` and `Pulsar.Producer` provides a
+bounded wait for initial topology construction and worker initialization when an application
+needs a startup barrier. This readiness is a snapshot: broker availability and worker restarts
+can still affect the following operation.
 
 Initial transient metadata failures are retried with backoff by the controller. Terminal
 metadata failures exit it and participate in the resource's restart budget rather than leaving
 the root initializing forever. Resolver also finds the topic owner when workers connect. Once a
 partitioned topology is ready, the controller periodically checks for newly added partitions and
-adds the missing partitions without replacing the existing ones. Pulsar topics do not shrink, so a
-lower transient metadata result does not remove partitions.
+adds the missing partitions without replacing the existing ones. Partitioned topics do not shrink,
+so a lower transient metadata result does not remove partitions.
 
 A partition that has been stopped is never rebuilt. Its `:undefined` slot is what the controller
 reads to know the partition is accounted for. A normally finished transient consumer worker is
@@ -297,15 +343,15 @@ Resources can enter a client in two ways:
 | Kind | How it starts | After a branch or client restart |
 | --- | --- | --- |
 | Declared | In the client's `:consumers` or `:producers` options | Recreated by Bootstrap |
-| Runtime | Through `Pulsar.Consumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
+| Runtime | Through `Pulsar.Consumer.start/1`, `Pulsar.QueueConsumer.start/1` or `Pulsar.Producer.start/1` | The caller must restore it |
 
 Declared resources are appropriate when the set is known when the host supervision tree is
 built. Runtime resources are useful for dynamic sets, such as one consumer per tenant, but
 their owner must recreate them after the client or their resource branch restarts.
 
-Stopping either kind through `Pulsar.Consumer.stop/2` or `Pulsar.Producer.stop/2` asks its
-owning supervisor to remove it. The same API also handles a resource started directly, so
-callers do not need to know which supervisor owns the root.
+Stopping either kind through the `stop/2` of its module asks its owning supervisor to remove it.
+The same API also handles a resource started directly, so callers do not need to know which
+supervisor owns the root.
 
 ## Failure and Recovery
 
@@ -408,6 +454,11 @@ supervision-tree mechanics they share. The stateless
 <code>Pulsar.Topology.Resolver</code> performs broker metadata and owner lookups.
 These modules remain behind the Consumer and Producer facades.
 
+For a scalable topic the controller applies each pushed layout with
+<code>Pulsar.Topology.Root.reconcile_segments/3</code>, which starts the segments that are missing and
+removes the ones no longer in the layout. <code>Pulsar.Broker</code> routes a session's updates by its
+session id and closes the session for a watcher that exits.
+
 After a metadata lookup, the controller reconciles the root and remembers the resulting partition
 count. A pass adds missing partitions from highest index to lowest. Existing partitions are not
 replaced, partitions that have been stopped are left alone, and a lower metadata result never
@@ -428,7 +479,12 @@ Discovery and reconciliation logs report topology changes and failures. Their te
 use `[:pulsar, :topology, :discovery, ...]` and
 `[:pulsar, :topology, :reconciliation, ...]`; resolver spans use
 `[:pulsar, :topology, :resolver, ...]`. Metadata polling follows
-`:partition_discovery_interval_ms`.
+`:partition_discovery_interval_ms`. For a scalable topic, a discovery span covers opening the
+session and succeeds once it is open, before its first layout arrives; each layout applied is a
+reconciliation span with `:epoch` and `:desired_segment_count`, whose stop event adds
+`:segment_count` and the segments added and removed. The resolver's
+`[:pulsar, :topology, :resolver, :watch_scalable_topic, ...]` span covers the lookup and the
+session request.
 
 ## Design Invariants
 
@@ -441,6 +497,6 @@ use `[:pulsar, :topology, :discovery, ...]` and
 6. Declared resources are restored automatically; owners restore runtime resources.
 7. An abnormal worker exit means failure and is passed upward. A deliberate consumer callback
    completion exits normally from a transient worker and remains stopped.
-8. Each logical resource has one worker per topic partition, each under a supervisor of its own
-   that is its restart boundary. Additional consumers on the same subscription are separately
-   named resources.
+8. Each logical resource has one worker per topic partition, or per segment of a scalable topic,
+   each under a supervisor of its own that is its restart boundary. Additional consumers on the
+   same subscription are separately named resources.

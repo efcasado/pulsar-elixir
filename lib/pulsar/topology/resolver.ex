@@ -115,6 +115,35 @@ defmodule Pulsar.Topology.Resolver do
     end
   end
 
+  @doc """
+  Opens a session following the segment layout of the scalable topic `topic`, on the broker that
+  owns it, and returns that broker with the session id. See `Pulsar.Broker.watch_scalable_topic/4`
+  for what `watcher` then receives.
+
+  ## Options
+
+    * `:client` - the client to look the topic up through (default: `:default`)
+    * `:create_if_missing` - passed on to the broker (default: `true`)
+  """
+  @spec watch_scalable_topic(String.t(), pid(), keyword()) :: {:ok, pid(), non_neg_integer()} | {:error, term()}
+  def watch_scalable_topic(topic, watcher, opts \\ []) do
+    client = Keyword.get(opts, :client, :default)
+
+    :telemetry.span(
+      [:pulsar, :topology, :resolver, :watch_scalable_topic],
+      %{topic: topic, client: client},
+      fn ->
+        result =
+          with {:ok, broker} <- lookup_topic(topic, client: client),
+               {:ok, session_id} <- Pulsar.Broker.watch_scalable_topic(broker, topic, watcher, opts) do
+            {:ok, broker, session_id}
+          end
+
+        {result, %{success: match?({:ok, _broker, _session_id}, result), topic: topic, client: client}}
+      end
+    )
+  end
+
   defp get_broker_url(%{brokerServiceUrl: service_url, brokerServiceUrlTls: service_url_tls}) do
     service_url_tls || service_url
   end

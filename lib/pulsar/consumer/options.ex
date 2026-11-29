@@ -5,7 +5,7 @@ defmodule Pulsar.Consumer.Options do
     topic: [
       type: :string,
       required: true,
-      doc: "Topic to subscribe to."
+      doc: "Topic to subscribe to. A Pulsar 5 scalable topic (`topic://`) is consumed with `Pulsar.QueueConsumer`."
     ],
     subscription_name: [
       type: :string,
@@ -248,13 +248,27 @@ defmodule Pulsar.Consumer.Options do
   """
   @spec validate!(keyword()) :: keyword()
   def validate!(opts) do
-    opts
-    |> NimbleOptions.validate!(@schema)
-    |> validate_flow!()
-    |> validate_ack_type!()
+    opts =
+      opts
+      |> NimbleOptions.validate!(@schema)
+      |> validate_flow!()
+      |> validate_ack_type!()
+
+    topic = Keyword.fetch!(opts, :topic)
+    refuse_segment_topic!(topic)
+
+    if Pulsar.Topic.scalable?(topic) do
+      raise ArgumentError,
+            "a scalable topic (topic://) is consumed with Pulsar.QueueConsumer, declared on a client as " <>
+              "{Pulsar.QueueConsumer, opts}, got: #{inspect(topic)}"
+    end
+
+    refuse_scalable_dead_letter_topic!(opts)
   end
 
-  defp validate_flow!(opts) do
+  @doc false
+  @spec validate_flow!(keyword()) :: keyword()
+  def validate_flow!(opts) do
     if Keyword.fetch!(opts, :flow_policy) == :auto and Keyword.fetch!(opts, :flow_initial) == 0 do
       raise ArgumentError,
             "flow_policy: :auto with flow_initial: 0 never receives a message: the broker is " <>
@@ -276,6 +290,33 @@ defmodule Pulsar.Consumer.Options do
             "ack_type: :cumulative is not supported on a #{inspect(subscription_type)} subscription, which " <>
               "has no single cursor to move: the broker rejects the acknowledgement. Use " <>
               ":exclusive or :failover, or ack individually."
+    end
+
+    opts
+  end
+
+  # A segment topic is the broker's to create and delete, and is consumed through the scalable
+  # topic it belongs to. Shared with Pulsar.QueueConsumer.
+  @doc false
+  @spec refuse_segment_topic!(String.t()) :: :ok
+  def refuse_segment_topic!(topic) do
+    if Pulsar.Topic.segment?(topic) do
+      raise ArgumentError,
+            "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
+              "with Pulsar.QueueConsumer instead, got: #{inspect(topic)}"
+    end
+
+    :ok
+  end
+
+  # The dead letter producer could not publish to one, so the consumer would fail as it starts.
+  defp refuse_scalable_dead_letter_topic!(opts) do
+    topic = get_in(opts, [:dead_letter_policy, :topic])
+
+    if is_binary(topic) and (Pulsar.Topic.scalable?(topic) or Pulsar.Topic.segment?(topic)) do
+      raise ArgumentError,
+            "a dead letter topic cannot be a scalable topic (topic://) or a segment of one, which this " <>
+              "client cannot produce to yet, got: #{inspect(topic)}"
     end
 
     opts

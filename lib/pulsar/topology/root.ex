@@ -149,6 +149,63 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
+  @typep segment_outcome :: %{
+           segment_count: non_neg_integer(),
+           added_segments: [non_neg_integer()],
+           removed_segments: [non_neg_integer()]
+         }
+
+  @doc false
+  @spec reconcile_segments(
+          pid(),
+          [%{id: non_neg_integer(), created_at: non_neg_integer(), topic: String.t()}],
+          map()
+        ) ::
+          {:ok, segment_outcome()} | {:error, term()}
+  def reconcile_segments(root, segments, config) do
+    # A segment is its id and when it was created: a topic deleted and created again numbers its
+    # segments from zero, so an id can come back as another segment.
+    existing =
+      MapSet.new(
+        for {{:segment, id, created_at}, _pid, :supervisor, _modules} <- Supervisor.which_children(root),
+            do: {id, created_at}
+      )
+
+    wanted = MapSet.new(segments, &{&1.id, &1.created_at})
+    removed = remove_segments(root, MapSet.difference(existing, wanted))
+
+    with {:ok, added} <-
+           add_segments(root, Enum.reject(segments, &MapSet.member?(existing, {&1.id, &1.created_at})), config) do
+      {:ok, %{segment_count: MapSet.size(wanted), added_segments: added, removed_segments: removed}}
+    end
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  # A segment leaves the layout once the broker has garbage collected it, so its worker has
+  # nothing left to read. Deleting the child spec as well keeps a stopped segment from reading as
+  # accounted for after it is gone. The controller is the only process changing the tree, so both
+  # calls find the child.
+  defp remove_segments(root, segments) do
+    for {id, created_at} <- segments do
+      :ok = Supervisor.terminate_child(root, {:segment, id, created_at})
+      :ok = Supervisor.delete_child(root, {:segment, id, created_at})
+      id
+    end
+  end
+
+  # A segment that a split or merge creates already has a cursor for the subscription, at its
+  # start: the broker copies its parents' subscriptions onto it before it takes a message. Its
+  # worker resumes from that cursor, so the configured position does not skip anything in it.
+  defp add_segments(root, segments, config) do
+    Enum.reduce_while(segments, {:ok, []}, fn segment, {:ok, added} ->
+      case start_partition(root, segment_child_spec(segment, config)) do
+        :ok -> {:cont, {:ok, [segment.id | added]}}
+        {:error, reason} -> {:halt, {:error, {:segment_start_failed, segment.id, reason}}}
+      end
+    end)
+  end
+
   defp partition_width(partitions), do: Enum.max(partitions) + 1
 
   defp add_missing_partitions(root, desired, existing, config) do
@@ -194,6 +251,24 @@ defmodule Pulsar.Topology.Root do
       )
 
     partition_supervisor_spec({:partition, partition_index}, worker, partition_opts)
+  end
+
+  # A segment is consumed like a partition: its worker subscribes to the topic backing it, and
+  # learns which segment it is so that the segment's lifecycle stays out of the callback. The
+  # broker creates segment topics; one a worker created after the broker deleted it would hide
+  # that its messages are gone.
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do
+    segment_opts =
+      Keyword.merge(opts,
+        topic: topic,
+        base_topic: Keyword.fetch!(opts, :topic),
+        partition: nil,
+        segment: id,
+        force_create_topic: false,
+        name: Topic.segment_name(Keyword.fetch!(opts, :name), id)
+      )
+
+    partition_supervisor_spec({:segment, id, created_at}, worker, segment_opts)
   end
 
   # A supervisor of its own gives each partition its own restart budget, so a broker dropping

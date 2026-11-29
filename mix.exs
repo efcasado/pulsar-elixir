@@ -35,6 +35,7 @@ defmodule Pulsar.MixProject do
           "docs/dead_letter_policies.md",
           "docs/schemas.md",
           "docs/reader.md",
+          "docs/scalable_topics.md",
           "docs/upgrading_to_3.0.md",
           "docs/upgrading_to_4.0.md"
         ],
@@ -63,6 +64,7 @@ defmodule Pulsar.MixProject do
           "Pulsar.Producer.Worker",
           "Pulsar.Topology",
           "Pulsar.Topology.Root",
+          "Pulsar.Topology.Root.reconcile_segments/3",
           "Pulsar.Topology.Controller",
           "Pulsar.Topology.Resolver",
           "Pulsar.Topology.kind/1",

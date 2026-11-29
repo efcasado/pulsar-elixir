@@ -17,6 +17,7 @@ An Elixir client for [Apache Pulsar](https://pulsar.apache.org/).
 - 📥 Consumers (including stream-friendly Reader interface; see [guide](https://hexdocs.pm/pulsar_elixir/reader.html))
 - 📤 Producers
 - 🪾 Partitioned topics
+- 📈 Scalable topics (Pulsar 5) (see [guide](https://hexdocs.pm/pulsar_elixir/scalable_topics.html))
 - 🏎️ Compacted topics
 - ✅ ACK, NACK, and redelivery (see [guide](https://hexdocs.pm/pulsar_elixir/acknowledgements.html))
 - 📝 Schemas (see [guide](https://hexdocs.pm/pulsar_elixir/schemas.html))

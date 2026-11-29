@@ -24,6 +24,26 @@ defmodule Pulsar.ChildSpecTest do
     end
   end
 
+  describe "Pulsar.QueueConsumer.child_spec/1" do
+    @queue [topic: "topic://public/default/orders", subscription_name: "svc", callback_module: MyApp.Handler]
+
+    test "is a supervisor spec keyed on the queue consumer's name" do
+      spec = Pulsar.QueueConsumer.child_spec(@queue)
+
+      assert spec.type == :supervisor
+      assert spec.restart == :permanent
+      assert spec.id == {Pulsar.QueueConsumer, "topic://public/default/orders-svc"}
+      assert {Pulsar.QueueConsumer, :start_link, [_opts]} = spec.start
+    end
+
+    test "gives two queue consumers on one topic distinct ids, preferring an explicit name" do
+      refute Pulsar.QueueConsumer.child_spec(@queue).id ==
+               Pulsar.QueueConsumer.child_spec(Keyword.put(@queue, :subscription_name, "other")).id
+
+      assert Pulsar.QueueConsumer.child_spec(Keyword.put(@queue, :name, :orders)).id == {Pulsar.QueueConsumer, :orders}
+    end
+  end
+
   describe "Pulsar.Consumer.child_spec/1" do
     test "is a supervisor spec keyed on the consumer's name" do
       spec =

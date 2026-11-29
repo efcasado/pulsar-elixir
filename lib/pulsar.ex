@@ -2,10 +2,11 @@ defmodule Pulsar do
   @moduledoc """
   An Apache Pulsar client for Elixir.
 
-  The core API is centered on four modules:
+  The core API is centered on five modules:
 
   - `Pulsar.Client` — a connection context for one Pulsar cluster
   - `Pulsar.Consumer` — subscribes to a topic and dispatches to a callback module
+  - `Pulsar.QueueConsumer` — does the same for a Pulsar 5 scalable topic, read as a queue
   - `Pulsar.Producer` — publishes to a topic
   - `Pulsar.Reader` — exposes stream-based, non-durable reading
 

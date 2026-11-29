@@ -74,8 +74,12 @@ defmodule Pulsar.Consumer do
   Returns the stable consumer root. See the module documentation for the options.
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
-  def start_link(opts) do
-    opts = Options.validate!(opts)
+  def start_link(opts), do: opts |> Options.validate!() |> start_root()
+
+  # Pulsar.QueueConsumer starts the same tree; the two differ in the options they accept.
+  @doc false
+  @spec start_root(keyword()) :: Supervisor.on_start()
+  def start_root(opts) do
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
 
@@ -101,11 +105,14 @@ defmodule Pulsar.Consumer do
   `{:error, :not_ready}` until discovery completes.
   """
   @spec start(keyword()) :: DynamicSupervisor.on_start_child()
-  def start(opts) when is_list(opts) do
-    opts = Options.validate!(opts)
-    client = Keyword.fetch!(opts, :client)
+  def start(opts) when is_list(opts), do: opts |> Options.validate!() |> start_under_client(__MODULE__)
 
-    Client.start_resource(Client.resource_supervisor(:consumers, client), {__MODULE__, opts})
+  # Adds a consumer of `module` with validated options to its client's consumer branch, for this
+  # module and Pulsar.QueueConsumer alike.
+  @doc false
+  @spec start_under_client(keyword(), module()) :: DynamicSupervisor.on_start_child()
+  def start_under_client(opts, module) do
+    Client.start_resource(Client.resource_supervisor(:consumers, Keyword.fetch!(opts, :client)), {module, opts})
   end
 
   @doc """

@@ -23,8 +23,8 @@ defmodule Pulsar.Client do
 
   ## Declared and runtime resources
 
-  For sets only known at runtime — a consumer per tenant, say — `Pulsar.Consumer.start/1`
-  and `Pulsar.Producer.start/1` add to a running client:
+  For sets only known at runtime — a consumer per tenant, say — `Pulsar.Consumer.start/1`,
+  `Pulsar.QueueConsumer.start/1` and `Pulsar.Producer.start/1` add to a running client:
 
       Pulsar.Consumer.start(
         topic: topic,
@@ -36,9 +36,9 @@ defmodule Pulsar.Client do
   Declared resources are recreated after their client or resource branch restarts. Runtime
   resources are not; their caller must restore them.
 
-  Both forms initialize asynchronously. `Pulsar.Consumer.await_ready/2` and
-  `Pulsar.Producer.await_ready/2` provide a bounded topology-and-worker readiness barrier when
-  one is needed.
+  Both forms initialize asynchronously. The `await_ready/2` of `Pulsar.Consumer`,
+  `Pulsar.QueueConsumer` and `Pulsar.Producer` provides a bounded topology-and-worker readiness
+  barrier when one is needed.
 
   `consumers/1` and `producers/1` list the logical resources currently running under a
   client. Partitioned resources still appear once: the returned pid is their stable root,
@@ -55,7 +55,7 @@ defmodule Pulsar.Client do
   alias Pulsar.Client.Bootstrap
   alias Pulsar.Producer.EpochStore
 
-  @resource_modules %{consumers: Pulsar.Consumer, producers: Pulsar.Producer}
+  @consumer_modules %{Pulsar.Consumer => Pulsar.Consumer.Options, Pulsar.QueueConsumer => Pulsar.QueueConsumer.Options}
 
   @schema [
             name: [
@@ -82,12 +82,13 @@ defmodule Pulsar.Client do
               """
             ],
             consumers: [
-              type: {:list, :keyword_list},
+              type: {:list, {:or, [:keyword_list, {:tuple, [:atom, :keyword_list]}]}},
               default: [],
               doc: """
-              Consumers declared under this client, each a keyword list of `Pulsar.Consumer`
-              options. Their `:client` is set to this one. See the module documentation for
-              the lifecycle of declared resources.
+              Consumers declared under this client, each `{module, opts}` with `module` one of
+              `Pulsar.Consumer` and `Pulsar.QueueConsumer`, or a keyword list of `Pulsar.Consumer`
+              options. Their `:client` is set to this one. See the module documentation for the
+              lifecycle of declared resources.
               """
             ],
             worker_restart_intensity: [
@@ -303,8 +304,9 @@ defmodule Pulsar.Client do
   @doc """
   Returns the consumer resources currently running under a client.
 
-  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1`, regardless
-  of how many partitions or workers that consumer has. Returns an empty list while the
+  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1` or
+  `Pulsar.QueueConsumer.start/1`, regardless of how many partitions, segments or workers that
+  consumer has. Returns an empty list while the
   client or its consumer branch is unavailable. The order is unspecified.
   """
   @spec consumers(atom()) :: [pid()]
@@ -354,10 +356,6 @@ defmodule Pulsar.Client do
   def broker_registry(client_name) do
     Module.concat([__MODULE__, client_name, BrokerRegistry])
   end
-
-  @doc false
-  @spec resource_module(:consumers | :producers) :: module()
-  def resource_module(kind), do: Map.fetch!(@resource_modules, kind)
 
   @doc false
   @spec registry(:consumers | :producers, atom()) :: atom()
@@ -643,28 +641,49 @@ defmodule Pulsar.Client do
     client = Keyword.fetch!(opts, :name)
 
     opts
-    |> Keyword.update!(:consumers, &validate_each!(&1, Pulsar.Consumer, Pulsar.Consumer.Options, client))
-    |> Keyword.update!(:producers, &validate_each!(&1, Pulsar.Producer, Pulsar.Producer.Options, client))
+    |> Keyword.update!(:consumers, &validate_each!(&1, :consumers, client))
+    |> Keyword.update!(:producers, &validate_each!(&1, :producers, client))
   end
 
-  defp validate_each!(entries, module, options, client) do
+  # Each declaration is kept as the module that starts it and its validated options, which is
+  # what Bootstrap starts.
+  defp validate_each!(entries, kind, client) do
     entries
-    |> Enum.map(&options.validate!(Keyword.put(&1, :client, client)))
-    |> reject_duplicate_names!(module, client)
+    |> Enum.map(&declaration!(kind, &1, client))
+    |> reject_duplicate_names!(kind, client)
   end
+
+  defp declaration!(:producers, opts, client) do
+    {Pulsar.Producer, Pulsar.Producer.Options.validate!(Keyword.put(opts, :client, client))}
+  end
+
+  defp declaration!(:consumers, {module, opts}, client) do
+    case Map.fetch(@consumer_modules, module) do
+      {:ok, options} ->
+        {module, options.validate!(Keyword.put(opts, :client, client))}
+
+      :error ->
+        raise ArgumentError,
+              "Pulsar client #{inspect(client)} declares a consumer of #{inspect(module)}, which is not " <>
+                "one of #{@consumer_modules |> Map.keys() |> Enum.map_join(", ", &inspect/1)}"
+    end
+  end
+
+  defp declaration!(:consumers, opts, client), do: declaration!(:consumers, {Pulsar.Consumer, opts}, client)
 
   # Two declarations resolving to one registry name would leave the second silently
-  # discarded, since starting it reports the first as already started.
-  defp reject_duplicate_names!(entries, module, client) do
+  # discarded, since starting it reports the first as already started. Queue consumers and
+  # consumers share one registry, so they are checked together.
+  defp reject_duplicate_names!(entries, kind, client) do
     duplicates =
       entries
-      |> Enum.frequencies_by(&module.id/1)
+      |> Enum.frequencies_by(fn {module, opts} -> module.id(opts) end)
       |> Enum.filter(fn {_name, count} -> count > 1 end)
       |> Enum.map(fn {name, _count} -> name end)
 
     if duplicates != [] do
       raise ArgumentError,
-            "Pulsar client #{inspect(client)} declares more than one #{inspect(module)} named " <>
+            "Pulsar client #{inspect(client)} declares more than one of its #{kind} named " <>
               "#{Enum.map_join(duplicates, ", ", &inspect/1)}. Give each declaration a distinct :name."
     end
 

@@ -142,6 +142,7 @@ defmodule Pulsar.Consumer.WorkerTest do
                topic: "persistent://public/default/orders-partition-2",
                base_topic: @topic,
                partition: 2,
+               segment: nil,
                subscription_name: "order-service",
                subscription_type: :shared,
                consumer_name: "orders-order-service-partition-2-1"
@@ -856,6 +857,19 @@ defmodule Pulsar.Consumer.WorkerTest do
                Worker.handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state)
 
       assert carried.callback_state == :drained
+    end
+
+    test "keeps a drained segment of a scalable topic from the callback, which goes on running" do
+      state = %{
+        worker_state()
+        | callback_module: EndOfTopicCallback,
+          callback_state: :started,
+          ready: true,
+          segment: 0,
+          partition: nil
+      }
+
+      assert {:noreply, ^state} = Worker.handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state)
     end
   end
 
