@@ -339,6 +339,47 @@ worker abnormally. The broker connection closes the subscription and outstanding
 can be replayed when a worker reattaches to the segment. A delivery that fails on every replay
 can exhaust the segment's restart budget and eventually restart the client's consumer branch.
 
+**A producer routes through one process.** A `Pulsar.Producer` of a scalable topic watches the
+layout as a queue consumer does, except that it ignores a layout older than the last one its
+session applied: Pulsar 5.0.1 can deliver a session's first snapshot after a newer update. Its root has a `Pulsar.Producer.Router` beside the controller,
+and a supervisor and worker for each active segment, with the child id
+`{:segment, id, {:producer, created_at}}`. Every send goes to the router, which forwards it to a
+segment's worker: a key to the active segment whose range holds its hash, a message without one
+to any active segment. The Java client's `ScalableTopicProducer` routes through one object in the
+same way. A send and a change of layout are never concurrent, so each send is routed by the
+layout in force when the router takes it.
+
+The router keeps every send it forwards until the worker answers it, and relays the answer to the
+caller, who waits on the router. It answers `{:error, :send_timeout}` itself once a send's
+`:send_timeout` has passed since it first took it, so a send that moves between segments keeps
+one deadline. A worker that goes down fails what it had not had answered, as a partition's worker
+does. The router holds sends for its segment until its replacement is found under the segment's
+supervisor. A segment's supervisor that restarts has a new pid, which the router asks the
+controller for. `await_ready/2` waits for the router to know a worker for every active segment.
+
+After every layout it is sent, the controller starts a worker for each active segment that has
+none, then tells the router the active segments and every other segment still in the tree. That
+includes one the broker dropped from the layout while the watch was away, without the controller
+seeing it sealed. The controller removes a producer's segment only once the router has finished
+with it. The router
+holds new sends for the range of each segment no longer active, and tells its worker that the
+segment was sealed. The worker closes its producer on the segment. The broker answers the close
+once its pending writes are done, and the connection forwards their receipts and errors ahead of
+that answer, so the worker answers each, as it would have. It tries a close that times out
+again, since those answers may still come. It leaves the rest unanswered, and tells the router it
+has handed back. The router then sends those again to the segments that replaced it,
+in the order it first took them, followed by what it held. Sends with the same key are routed
+alike at any one moment, and what waited goes out in order, so a key's messages keep the order
+the router took them in.
+
+The router then tells the controller, which removes the sealed segment. The router can route to
+a new segment as soon as its worker starts. The worker holds those sends until it first
+registers, and only then encodes them: the broker's answer says which sequence id comes next,
+which a worker restarted under the same producer name cannot know before. A sealed segment's
+worker that registers finds the segment terminated and waits to be told. A router that restarts is sent the layout again: it tells every
+sealed segment in the tree to hand back, so that each is removed. The sends it was holding are
+lost with it, and their callers are answered `{:error, {:producer_died, reason}}`.
+
 ## Startup Is Asynchronous
 
 Starting a client or resource establishes ownership; it is not a readiness check. Resource

@@ -193,21 +193,48 @@ defmodule Pulsar.Producer.Options do
     end
   end
 
-  # Publishing to a scalable topic means routing each message to a segment by its key, which this
-  # client does not do yet. A segment topic is one segment of one, which only the broker routes to.
+  # A segment topic is one segment of a scalable topic, which only the broker routes to.
   defp validate_topic(opts) do
     topic = Keyword.fetch!(opts, :topic)
 
-    if Pulsar.Topic.scalable?(topic) or Pulsar.Topic.segment?(topic) do
-      {:error,
-       %NimbleOptions.ValidationError{
-         key: :topic,
-         value: topic,
-         message: "producing to a scalable topic (topic://) or one of its segments (segment://) is not supported yet"
-       }}
-    else
-      {:ok, opts}
+    cond do
+      Pulsar.Topic.segment?(topic) ->
+        refuse(:topic, topic, "a segment topic (segment://) belongs to a scalable topic: publish to that topic:// topic")
+
+      Pulsar.Topic.scalable?(topic) ->
+        validate_scalable(opts)
+
+      true ->
+        {:ok, opts}
     end
+  end
+
+  # A scalable topic routes each key to a segment by its own hash, and has its own producer on each
+  # segment, which an exclusive access mode would make one producer per segment rather than per
+  # topic. A batch must not mix the entry buckets a stream consumer can be assigned, which this
+  # producer does not batch by yet. The chunks of a message without a key would fall in different
+  # entry buckets, so a stream consumer could not put them back together.
+  defp validate_scalable(opts) do
+    cond do
+      opts[:hashing_scheme] != Hash.default_scheme() ->
+        refuse(:hashing_scheme, opts[:hashing_scheme], "a scalable topic (topic://) routes keys by its own hash")
+
+      opts[:access_mode] != :shared ->
+        refuse(:access_mode, opts[:access_mode], "a scalable topic (topic://) is published to with :shared access only")
+
+      opts[:batch_enabled] ->
+        refuse(:batch_enabled, true, "batching is not supported on a scalable topic (topic://) yet")
+
+      opts[:chunking_enabled] ->
+        refuse(:chunking_enabled, true, "chunking is not supported on a scalable topic (topic://) yet")
+
+      true ->
+        {:ok, opts}
+    end
+  end
+
+  defp refuse(key, value, message) do
+    {:error, %NimbleOptions.ValidationError{key: key, value: value, message: message}}
   end
 
   @doc false

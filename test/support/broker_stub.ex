@@ -38,7 +38,13 @@ defmodule Pulsar.Test.Support.BrokerStub do
     {:noreply, state}
   end
 
+  # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.
   @impl true
+  def handle_call({:send_request, command}, _from, state) do
+    send(state.notify_pid, {:broker_request, command})
+    {:reply, {:ok, :sent}, state}
+  end
+
   def handle_call({:publish_message, frame}, _from, %{attempts: attempt} = state) do
     state = %{state | attempts: attempt + 1}
 

@@ -9,12 +9,49 @@ messages, but keep the ones already published until every subscription has read 
 Pulsar 5 consumes them through three kinds of consumer, described in its
 [consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model): queue,
 stream and checkpoint consumers. This client provides `Pulsar.QueueConsumer` and
-`Pulsar.StreamConsumer`.
+`Pulsar.StreamConsumer`. `Pulsar.Producer` publishes to them: see [Producing](#producing).
 
 ## Requirements
 
 A Pulsar 5 broker with scalable topics enabled (`scalableTopicsEnabled`, on by default). On an
-older broker, or one with scalable topics turned off, a scalable consumer cannot run.
+older broker, or one with scalable topics turned off, a scalable consumer or producer cannot
+run.
+
+## Producing
+
+A producer of a scalable topic is started like any other:
+
+    {:ok, producer} = Pulsar.Producer.start("topic://public/default/orders", name: :orders)
+    {:ok, message_id} = Pulsar.Producer.send(:orders, "payload", partition_key: "customer-42")
+
+It keeps a producer on each active segment, named after its own, as in `orders-segment-3`. A
+message with a `:partition_key` goes to the segment whose range holds the key's hash, the high 16
+bits of its 32-bit Murmur3 hash, as the Java client computes it, so producers of either client
+send a key to the same segment. A message without a key goes to any active segment.
+
+A split or merge needs nothing from the caller. Every send goes through one process, which routes
+it by the layout in force when it takes it. When a segment is sealed, that process holds the
+sends for the segment's hash range. The segment's producer hands back what the broker had not
+stored, and those sends go to the segments that replaced it, in the order they were first taken,
+followed by what was held. A key's messages therefore keep their order. A caller is answered as
+for any other send, once a segment has stored the message, or `{:error, :send_timeout}` once its
+`:send_timeout` has passed since the producer took it, however it moved between segments.
+`:max_pending_messages` counts the sends not yet answered across all of the producer's segments,
+not on each one, and a send over it is refused with `:producer_queue_full`.
+
+A send whose receipt is lost with its connection, just as its segment is sealed, is sent again to
+the segment that replaces it. It may then be stored twice, as a send sent again after any
+reconnect can be without deduplication: a segment's deduplication does not reach the segments
+that replace it.
+
+Every send to a scalable topic goes through that one process, so a producer that has not yet
+been sent its first layout answers `{:error, :not_ready}` through `Pulsar.Producer.await/2`
+rather than from `send_async/3` itself. `Pulsar.Producer.await_ready/2` waits for it.
+
+A scalable topic's producer does not batch or chunk messages yet, and refuses `:batch_enabled`
+and `:chunking_enabled`. It routes keys by the segment hash, so it refuses a `:hashing_scheme`,
+and it publishes with `:shared` access only. A `segment://` topic is refused: publish to the
+scalable topic it belongs to.
 
 ## Consuming as a Queue
 
@@ -140,8 +177,7 @@ run: see [Error Propagation](architecture.md#error-propagation).
 
 A queue consumer takes the `Pulsar.Consumer` options that mean the same for it, listed in
 `Pulsar.QueueConsumer`. It decides the others itself: it always reads on a shared, durable
-subscription and acknowledges each message individually. It has no dead letter policy, since the
-dead letter topic would have to be a scalable topic, which this client cannot produce to yet, and
+subscription and acknowledges each message individually. It has no dead letter policy yet, and
 no `:start_message_id`, since a message id names a position in one segment only.
 
-`Pulsar.Reader` and `Pulsar.Producer` do not support scalable topics yet.
+`Pulsar.Reader` does not support scalable topics yet.

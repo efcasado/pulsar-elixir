@@ -45,6 +45,7 @@ defmodule Pulsar.Topology.Controller do
       watcher: Keyword.get(controller_opts, :watcher, &Resolver.watch_scalable_topic/3),
       scalable?: Topic.scalable?(topic),
       stream: stream_state(opts, controller_opts),
+      producer: producer_state(config, topic),
       create_if_missing: Keyword.get(opts, :force_create_topic, true),
       layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout),
       session: nil,
@@ -55,6 +56,14 @@ defmodule Pulsar.Topology.Controller do
 
     {:ok, state, {:continue, :discover}}
   end
+
+  # A producer on a scalable topic keeps a worker on each active segment, and tells its router
+  # the layout. The router is monitored, so that one restarting is told again.
+  defp producer_state(%{kind: :producers}, topic) do
+    if Topic.scalable?(topic), do: %{layout: nil, epoch: nil, router: nil}
+  end
+
+  defp producer_state(_config, _topic), do: nil
 
   defp stream_state(opts, controller_opts) do
     if opts[:scalable_consumer_type] == :stream do
@@ -130,6 +139,23 @@ defmodule Pulsar.Topology.Controller do
   def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
 
   def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
+
+  # The router has finished with a sealed segment: its worker handed back what it held.
+  def handle_info({:segment_retired, key}, %{producer: %{layout: layout}} = state) when is_map(layout) do
+    with %{^key => {child_id, _supervisor}} <- Root.producer_segments(state.topology),
+         false <- active?(layout, key) do
+      :ok = Root.remove_segment(state.topology, child_id)
+    end
+
+    {:noreply, producer_status(state)}
+  end
+
+  def handle_info({:DOWN, monitor, :process, _router, _reason}, %{producer: %{router: {_pid, monitor}}} = state) do
+    Process.send_after(self(), :push_layout, @restart_recheck)
+    {:noreply, put_in(state.producer.router, nil)}
+  end
+
+  def handle_info(:push_layout, state), do: {:noreply, push_layout(state)}
 
   def handle_info({:layout_timeout, id}, %{session: %{id: id, epoch: nil}} = state) do
     state |> drop_session() |> retry_discovery(:watch, :layout_timeout)
@@ -243,6 +269,39 @@ defmodule Pulsar.Topology.Controller do
     case subscribe(state, dag, lookup_broker, command) do
       {:ok, broker, id} -> {:noreply, %{state | session: session(state, broker, id, :assignment)}}
       {:error, reason} -> retry_or_fail(state, :watch, reason)
+    end
+  end
+
+  # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does.
+  # A producer routes by the layout it applied last, so an older one from the same session would
+  # send keys back to a segment already sealed. A topic created again starts its epochs over, but
+  # each of its segments was created after every segment the producer knows. A new session starts
+  # from whatever it is sent.
+  defp apply_update(
+         %{producer: %{layout: layout}, session: %{epoch: previous}} = state,
+         %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update
+       )
+       when is_map(layout) and is_integer(previous) and is_integer(epoch) and epoch < previous do
+    if recreated?(dag, layout) do
+      apply_update(put_in(state.session.epoch, nil), update)
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp apply_update(
+         %{producer: producer} = state,
+         %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{} = dag} = update
+       )
+       when not is_nil(producer) do
+    case producer_layout(dag, update.resolved_topic_name || state.topic) do
+      {:ok, layout} ->
+        Process.cancel_timer(state.session.timer)
+        state = %{state | session: %{state.session | epoch: dag.epoch}, discovery_backoff: 0}
+        reconcile_producer_segments(%{state | producer: %{state.producer | layout: layout, epoch: dag.epoch}})
+
+      {:error, reason} ->
+        fail_discovery(state, :layout, reason)
     end
   end
 
@@ -377,6 +436,94 @@ defmodule Pulsar.Topology.Controller do
     segments = state.topology |> Root.stream_segments() |> Map.keys() |> MapSet.new()
     ready? = segments == MapSet.new(Map.keys(state.stream.assignment))
     %{state | status: if(ready?, do: {:ready, :stream}, else: :initializing)}
+  end
+
+  defp producer_layout(dag, parent) do
+    Enum.reduce_while(dag.segments, {:ok, %{}}, fn
+      %Binary.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, created_at_ms: created_at} = segment,
+      {:ok, layout}
+      when is_integer(id) and is_integer(first) and is_integer(last) ->
+        entry = %{
+          id: id,
+          created_at: created_at,
+          topic: segment.legacy_topic_name || Topic.segment(parent, first, last, id),
+          hash_range: {first, last},
+          active?: segment.state == :ACTIVE
+        }
+
+        {:cont, {:ok, Map.put(layout, {id, created_at}, entry)}}
+
+      _segment, _layout ->
+        {:halt, {:error, :malformed_scalable_topic_update}}
+    end)
+  end
+
+  # Starts a worker for each active segment that has none, then tells the router the layout. In
+  # that order, so that the router can route to every active segment once it hears of it. A
+  # segment is known by its id and creation time, since a topic deleted and created again numbers
+  # its segments from zero.
+  defp reconcile_producer_segments(%{producer: %{layout: nil}} = state), do: {:noreply, state}
+
+  defp reconcile_producer_segments(state) do
+    existing = Root.producer_segments(state.topology)
+
+    additions =
+      for {key, %{active?: true} = segment} <- state.producer.layout, not Map.has_key?(existing, key), do: segment
+
+    case Root.add_producer_segments(state.topology, additions, state.config) do
+      {:ok, _added} -> {:noreply, state |> push_layout() |> producer_status()}
+      {:error, reason} -> fail_discovery(state, :layout, reason)
+    end
+  end
+
+  # The router learns the active segments, and every other segment still in the tree: sealed, or
+  # gone from the layout, as when the watch was away while the broker sealed and then dropped it.
+  # The router tells each of those to hand back, and the controller removes it once it has.
+  defp push_layout(%{producer: %{layout: nil}} = state), do: state
+
+  defp push_layout(state) do
+    layout = state.producer.layout
+    {active, retiring} = state.topology |> Root.producer_segments() |> Map.split_with(&active?(layout, elem(&1, 0)))
+    active = Map.new(active, fn {key, {_child_id, supervisor}} -> {key, {layout[key].hash_range, supervisor}} end)
+    retiring = Map.new(retiring, fn {key, {_child_id, supervisor}} -> {key, supervisor} end)
+
+    case watch_router(state) do
+      {:ok, router, state} ->
+        send(router, {:layout, self(), active, retiring})
+        state
+
+      :restarting ->
+        Process.send_after(self(), :push_layout, @restart_recheck)
+        state
+    end
+  end
+
+  defp watch_router(%{producer: %{router: {router, _monitor}}} = state), do: {:ok, router, state}
+
+  defp watch_router(state) do
+    case Root.router(state.topology) do
+      router when is_pid(router) -> {:ok, router, put_in(state.producer.router, {router, Process.monitor(router)})}
+      _restarting -> :restarting
+    end
+  end
+
+  defp active?(layout, key), do: match?(%{active?: true}, Map.get(layout, key))
+
+  defp recreated?(dag, layout) do
+    known = for {_key, %{created_at: created_at}} <- layout, is_integer(created_at), do: created_at
+
+    case {known, Enum.map(dag.segments, & &1.created_at_ms)} do
+      {[_ | _], [_ | _] = created} -> Enum.all?(created, &(is_integer(&1) and &1 > Enum.max(known)))
+      _unknown -> false
+    end
+  end
+
+  defp producer_status(state) do
+    present = state.topology |> Root.producer_segments() |> Map.keys() |> MapSet.new()
+    active = for {id, %{active?: true}} <- state.producer.layout, into: MapSet.new(), do: id
+    ready? = MapSet.subset?(active, present) and MapSet.size(active) > 0
+
+    %{state | status: if(ready?, do: {:ready, {:scalable, state.producer.epoch}}, else: :initializing)}
   end
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages

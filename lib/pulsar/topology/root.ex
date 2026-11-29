@@ -7,6 +7,7 @@ defmodule Pulsar.Topology.Root do
   @behaviour Supervisor
 
   alias Pulsar.Client
+  alias Pulsar.Producer.Router
   alias Pulsar.Topic
   alias Pulsar.Topology.Controller
 
@@ -55,7 +56,7 @@ defmodule Pulsar.Topology.Root do
 
     # Before the controller, so a worker never observes the tree without them. They resolve
     # their own brokers, so none delays this root coming up.
-    children = companions ++ [controller]
+    children = companions ++ router_child(config) ++ [controller]
 
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
@@ -71,6 +72,13 @@ defmodule Pulsar.Topology.Root do
         {%{config | opts: opts}, specs}
     end
   end
+
+  # A producer on a scalable topic routes its sends through one process: see Pulsar.Producer.Router.
+  defp router_child(%{kind: :producers, opts: opts}) do
+    if Topic.scalable?(Keyword.fetch!(opts, :topic)), do: [{Router, opts}], else: []
+  end
+
+  defp router_child(_config), do: []
 
   # On the child id rather than in the registry, so routing reads it from the same
   # which_children the partitions come from. Producer.send/3 takes a pid without consulting the
@@ -195,6 +203,26 @@ defmodule Pulsar.Topology.Root do
   def add_stream_segments(root, segments, config), do: add_segments(root, segments, config)
 
   @doc false
+  def producer_segments(root) do
+    for {{:segment, id, {:producer, created_at}} = child_id, supervisor, :supervisor, _} <-
+          Supervisor.which_children(root),
+        into: %{} do
+      {{id, created_at}, {child_id, supervisor}}
+    end
+  end
+
+  @doc false
+  def router(root) do
+    Enum.find_value(Supervisor.which_children(root), :undefined, fn
+      {Router, router, :worker, _modules} -> router
+      _child -> nil
+    end)
+  end
+
+  @doc false
+  def add_producer_segments(root, segments, config), do: add_segments(root, segments, config)
+
+  @doc false
   def remove_segment(root, child_id) do
     :ok = Supervisor.terminate_child(root, child_id)
     :ok = Supervisor.delete_child(root, child_id)
@@ -287,6 +315,11 @@ defmodule Pulsar.Topology.Root do
       )
 
     partition_supervisor_spec(child_id, worker, opts)
+  end
+
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{kind: :producers} = config) do
+    opts = segment_options(config.opts, id, topic)
+    partition_supervisor_spec({:segment, id, {:producer, created_at}}, config.worker, opts)
   end
 
   defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do
