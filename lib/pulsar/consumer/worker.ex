@@ -239,7 +239,6 @@ defmodule Pulsar.Consumer.Worker do
     case Pulsar.Broker.send_request(state.broker_pid, close) do
       {:ok, _response} ->
         Pulsar.Broker.forget_consumer(state.broker_pid, state.consumer_id)
-        # Tells the controller this was a release, not a deliberate callback completion.
         {:stop, {:shutdown, :segment_released}, state}
 
       {:error, reason} ->

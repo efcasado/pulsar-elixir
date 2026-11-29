@@ -303,9 +303,10 @@ controller asks the worker to drain. The worker stops delivering, finishes ackno
 delivered, waits for broker acknowledgement receipts, closes the subscription and exits with
 `{:shutdown, :segment_released}`. The controller then removes its supervisor and can attach a
 replacement in the new mode. A worker that fails while draining is removed too; its supervisor
-may restart it before then, so deliveries it had not acknowledged can be seen twice. Any other
-successful exit is a deliberate callback completion, which stays stopped while its segment
-stays assigned, even in another mode. The controller can process further assignments and start
+may restart it before then, so deliveries it had not acknowledged can be seen twice. A worker
+its callback completed stays stopped while its segment stays assigned in the same mode. An
+assignment in another mode starts a new worker, as a split segment's successors do, so the
+controller never needs to know why a stopped worker stopped. The controller can process further assignments and start
 other assigned segments while this handoff is in progress. Readiness waits for all these drains
 to finish.
 When a broker reports a conflict that can occur during handoff, the segment worker retries with

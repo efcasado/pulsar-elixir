@@ -174,7 +174,7 @@ defmodule Pulsar.Topology.ScalableTest do
     assert Topology.workers(root) == [worker]
   end
 
-  test "keeps a deliberately completed stream worker stopped when its segment changes mode" do
+  test "keeps a completed stream worker stopped until its segment is assigned in a new mode" do
     broker = fake_broker()
     subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
 
@@ -186,12 +186,7 @@ defmodule Pulsar.Topology.ScalableTest do
       )
 
     push(controller, broker, update(1, 0, []))
-
-    segment = %Proto.ScalableAssignedSegment{
-      segment_id: 0,
-      segment_topic: "segment://public/default/orders/0000-ffff-0"
-    }
-
+    segment = %Proto.ScalableAssignedSegment{segment_id: 0, segment_topic: "segment://public/default/orders/0000-ffff-0"}
     push_assignment(controller, broker, 2, 0, [segment])
 
     [{_key, {child, supervisor}}] = Enum.to_list(Root.stream_segments(root))
@@ -199,14 +194,17 @@ defmodule Pulsar.Topology.ScalableTest do
     GenServer.stop(worker)
     assert Topology.partition_worker(supervisor) == :undefined
 
-    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
-    push_assignment(controller, broker, 2, 0, [shared])
-
+    push_assignment(controller, broker, 2, 1, [segment])
     assert [{_key, {^child, ^supervisor}}] = Enum.to_list(Root.stream_segments(root))
     assert Topology.workers(root) == []
+
+    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+    push_assignment(controller, broker, 2, 2, [shared])
+    assert %{0 => worker_opts} = segment_opts(root)
+    assert worker_opts[:bucket_ranges] == shared.bucket_ranges
   end
 
-  test "reads a stream worker's exit from its supervisor when it exits before the drain monitor" do
+  test "replaces a worker released while its controller restarted" do
     broker = fake_broker()
     subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
 
@@ -218,50 +216,24 @@ defmodule Pulsar.Topology.ScalableTest do
       )
 
     push(controller, broker, update(1, 0, []))
-
-    segment = %Proto.ScalableAssignedSegment{
-      segment_id: 0,
-      segment_topic: "segment://public/default/orders/0000-ffff-0"
-    }
+    segment = %Proto.ScalableAssignedSegment{segment_id: 0, segment_topic: "segment://public/default/orders/0000-ffff-0"}
+    push_assignment(controller, broker, 2, 0, [segment])
+    [worker] = Topology.workers(root)
 
     shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+    push_assignment(controller, broker, 2, 1, [shared])
 
-    # The controller looked up a live worker, which then exited before its monitor was set.
-    lose_worker_before_monitor = fn exit ->
-      push_assignment(controller, broker, 2, 0, [segment])
-      [{_key, {child, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
-      [worker] = Topology.workers(root)
-      ref = Process.monitor(worker)
-      exit.(worker)
-      assert_receive {:DOWN, ^ref, :process, ^worker, _reason}
+    # The drain completes after the controller that requested it is gone.
+    monitor = Process.monitor(controller)
+    Process.exit(controller, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^controller, :killed}
+    GenServer.stop(worker, {:shutdown, :segment_released})
 
-      drain = make_ref()
+    assert_receive {:watched, @topic, restarted, _opts, {:ok, ^broker, 1}} when restarted != controller
+    push(restarted, broker, update(1, 0, []))
+    push_assignment(restarted, broker, 2, 1, [shared])
 
-      :sys.replace_state(controller, fn state ->
-        assignment = %{
-          {0, segment.segment_topic, shared.bucket_ranges} => %{
-            id: 0,
-            topic: segment.segment_topic,
-            bucket_ranges: shared.bucket_ranges
-          }
-        }
-
-        %{state | stream: %{state.stream | assignment: assignment, drains: %{drain => child}}}
-      end)
-
-      send(controller, {:DOWN, drain, :process, worker, :noproc})
-      :sys.get_state(controller)
-      child
-    end
-
-    completed = lose_worker_before_monitor.(&GenServer.stop/1)
-    assert [{_key, {^completed, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
-    assert Topology.workers(root) == []
-
-    :ok = Root.remove_segment(root, completed)
-    crashed = lose_worker_before_monitor.(&Process.exit(&1, :kill))
-    assert [{_key, {child, _supervisor}}] = Enum.to_list(Root.stream_segments(root))
-    refute child == crashed
+    assert :ok = Topology.await_ready(root, 1_000)
     assert %{0 => worker_opts} = segment_opts(root)
     assert worker_opts[:bucket_ranges] == shared.bucket_ranges
   end

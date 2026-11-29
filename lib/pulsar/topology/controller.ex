@@ -110,14 +110,11 @@ defmodule Pulsar.Topology.Controller do
     state |> drop_session() |> retry_discovery(:watch, {:broker_down, reason})
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{stream: %{drains: drains}} = state)
+  # However the worker stopped, its segment is no longer assigned as it was.
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{stream: %{drains: drains}} = state)
       when is_map_key(drains, ref) do
     {child_id, drains} = Map.pop!(drains, ref)
-
-    if !(callback_completion?(state, child_id, reason) and assigned?(child_id, state.stream.assignment)) do
-      :ok = Root.remove_segment(state.topology, child_id)
-    end
-
+    :ok = Root.remove_segment(state.topology, child_id)
     reconcile_assignment(put_in(state.stream.drains, drains))
   end
 
@@ -323,41 +320,19 @@ defmodule Pulsar.Topology.Controller do
   end
 
   # A live worker stops delivering and releases its subscription once what it delivered is
-  # acknowledged. A worker its callback completed stays stopped while its segment is assigned,
-  # even when the segment changes mode.
+  # acknowledged. A stopped worker has nothing to release. A worker its callback completed stays
+  # stopped only while its segment is assigned in the same mode; a new mode is a new assignment,
+  # as a split segment's successors are.
   defp release_segment(_state, child_id, worker, drains) when is_pid(worker) do
     monitor = Process.monitor(worker)
     Worker.drain(worker)
     Map.put(drains, monitor, child_id)
   end
 
-  defp release_segment(state, child_id, worker, drains) do
-    if !(worker == :undefined and assigned?(child_id, state.stream.assignment)) do
-      :ok = Root.remove_segment(state.topology, child_id)
-    end
-
+  defp release_segment(state, child_id, _worker, drains) do
+    :ok = Root.remove_segment(state.topology, child_id)
     drains
   end
-
-  defp assigned?({:segment, id, {:stream, topic, _ranges}}, assignment) do
-    Enum.any?(Map.keys(assignment), &match?({^id, ^topic, _ranges}, &1))
-  end
-
-  # A worker that exited before its drain monitor was set never received the drain, and its
-  # supervisor only keeps a stopped child after a successful exit.
-  defp callback_completion?(state, child_id, :noproc) do
-    Enum.any?(Root.stream_segments(state.topology), fn {_key, {id, supervisor}} ->
-      id == child_id and Topology.partition_worker(supervisor) == :undefined
-    end)
-  end
-
-  defp callback_completion?(_state, _child_id, reason), do: callback_completion?(reason)
-
-  # A drained worker exits with {:shutdown, :segment_released}. Any other successful exit is a
-  # deliberate callback completion.
-  defp callback_completion?({:shutdown, :segment_released}), do: false
-  defp callback_completion?({:shutdown, _reason}), do: true
-  defp callback_completion?(reason), do: reason in [:normal, :shutdown]
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
   # the subscription has not read yet, and the broker drops a segment from the layout once its
