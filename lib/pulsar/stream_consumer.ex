@@ -36,7 +36,7 @@ defmodule Pulsar.StreamConsumer do
     opts
     |> Options.validate!()
     |> Options.to_consumer_options()
-    |> Consumer.start_root()
+    |> Consumer.start_root(Pulsar.StreamConsumer.Worker)
   end
 
   @doc """

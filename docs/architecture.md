@@ -298,17 +298,32 @@ unchanged. An assignment can prescribe an Exclusive subscription or a Key_Shared
 with entry-bucket dispatch. The controller reopens its registration after connection loss
 with the same name, leaving workers on healthy broker connections in place.
 
-The segment supervisor is still the worker's restart boundary. On assignment revocation the
-controller asks the worker to drain. The worker stops delivering, finishes acknowledging what it
-delivered, waits for broker acknowledgement receipts, closes the subscription and exits with
-`{:shutdown, :segment_released}`. The controller then removes its supervisor and can attach a
-replacement in the new mode. A worker that fails while draining is removed too; its supervisor
-may restart it before then, so deliveries it had not acknowledged can be seen twice. A worker
-its callback completed stays stopped while its segment stays assigned in the same mode. An
-assignment in another mode starts a new worker, as a split segment's successors do, so the
-controller never needs to know why a stopped worker stopped. The controller can process further assignments and start
-other assigned segments while this handoff is in progress. Readiness waits for all these drains
-to finish.
+**A stream worker holds its segment only while it is assigned.** `Pulsar.StreamConsumer` runs
+`Pulsar.StreamConsumer.Worker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
+`Pulsar.Consumer.Worker` owns its partition or segment for as long as it exists. A stream
+worker goes through four phases, and owns the transitions between them:
+
+1. **Waiting.** A started or restarted worker has no subscription. It subscribes only once its
+   controller tells it the segment is assigned. A worker that fails while draining is therefore
+   never reattached in its old mode: its replacement is told the segment was revoked.
+2. **Active.** It subscribes, Exclusive or bucket-shared Key_Shared as assigned, and delivers.
+3. **Draining.** Told its segment was revoked, it stops delivering. It waits for the
+   acknowledgements of what it delivered and their broker receipts, then closes its subscription.
+4. **Released.** It ends its callback with `terminate/2` and the reason
+   `{:shutdown, :segment_released}`, reports itself released and stays, idle, until its
+   controller removes it. Removing it then waits on no callback cleanup.
+
+The controller holds no handoff state. After every assignment it tells each live stream worker
+whether the segment is assigned in the mode that worker was started in. It sends that status
+again only when it changes. It monitors the workers it tells. When one exits, it finds the
+replacement under the segment's supervisor and tells it too. A segment in a new mode starts once
+its previous worker has been removed. A stopped child always means its callback completed it, because a
+released worker stays alive until removed. A completed worker stays stopped while its segment
+stays assigned in the same mode. An assignment in another mode starts a new worker, as a split
+segment's successors do. A restarted controller rebuilds everything from the assignment, the
+tree and the workers' replies. The controller can process further assignments and start other
+assigned segments while a handoff is in progress, and readiness waits for every handoff to
+finish.
 When a broker reports a conflict that can occur during handoff, the segment worker retries with
 backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
 any other holder of that subscription. `await_ready/2` bounds how long the caller waits.

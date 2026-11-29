@@ -4,8 +4,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
   import ExUnit.CaptureLog
 
   alias Pulsar.Consumer.Callback
-  alias Pulsar.Consumer.Worker
   alias Pulsar.StreamConsumer
+  alias Pulsar.StreamConsumer.Worker
 
   @topic "topic://public/default/scalable-stream-test"
   @drain_event [:pulsar, :consumer, :segment, :draining]
@@ -72,7 +72,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     refute_receive {:started, _worker, %{subscription_type: :key_shared}}, 500
 
     assert :ok = StreamConsumer.ack(exclusive, id)
-    assert_receive {:DOWN, ^monitor, :process, ^exclusive, {:shutdown, :segment_released}}, 15_000
+    # Released, the old owner waits for its controller to take it out of the tree.
+    assert_receive {:DOWN, ^monitor, :process, ^exclusive, :shutdown}, 15_000
 
     assert_receive {:started, worker1, %{segment: 0, subscription_type: :key_shared}}, 15_000
     assert_receive {:started, worker2, %{segment: 0, subscription_type: :key_shared}}, 15_000
@@ -162,12 +163,12 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     log =
       capture_log(fn ->
-        assert {:noreply, ^contender} = Worker.handle_info({:retry_subscribe, nil, 1_500, deadline}, contender)
+        assert {:noreply, ^contender} = Worker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
       end)
 
     assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"
     assert log =~ "Exclusive consumer is already connected"
-    assert_receive {:retry_subscribe, nil, backoff, ^deadline} when backoff > 1_500, 5_000
+    assert_receive {:retry_subscribe, backoff, ^deadline} when backoff > 1_500, 5_000
   end
 
   defp start_stream(topic, name) do

@@ -33,18 +33,6 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
   end
 
-  defmodule FailingCallback do
-    @moduledoc false
-    use Pulsar.Consumer.Callback
-
-    def handle_message(%{payload: "first"}, pid), do: {:error, :processing_failed, pid}
-
-    def handle_message(message, pid) do
-      send(pid, {:handled, message})
-      {:ok, pid}
-    end
-  end
-
   defmodule EndOfTopicCallback do
     @moduledoc false
     use Pulsar.Consumer.Callback
@@ -224,84 +212,6 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:stop, :boom, ^state} = Worker.handle_info({:EXIT, self(), :boom}, state)
     end
-  end
-
-  test "a shared stream cumulatively acknowledges local deliveries individually before draining" do
-    first = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
-    second = %{first | entryId: 2}
-    third = %{first | entryId: 3}
-
-    state = %{
-      reporting_state()
-      | bucket_ranges: [%Binary.IntRange{start: 0, end: 0xFFFF}],
-        stream_pending:
-          [second, first, third]
-          |> Enum.with_index()
-          |> Map.new(fn {id, sequence} -> {Ack.cursor_position(id), {sequence, id}} end)
-    }
-
-    assert {:noreply, state, :infinity} = Worker.handle_cast(:drain_stream_segment, state)
-    assert {:noreply, ^state} = Worker.handle_info(delivery(:NONE, "prefetched", []), state)
-
-    assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [first]}, self(), state)
-    assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, first_ref}, command}}
-    assert command.ack_type == :Individual
-    assert Enum.sort(command.message_id) == [first, second]
-    assert map_size(state.stream_pending) == 1
-
-    assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [third]}, self(), state)
-    assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, second_ref}, %{message_id: [^third]}}}
-
-    receipt = {:ok, %Binary.CommandAckResponse{}}
-    assert {:noreply, state, :infinity} = Worker.handle_info({first_ref, receipt}, state)
-    assert {:noreply, _state, {:continue, :finish_drain}} = Worker.handle_info({second_ref, receipt}, state)
-  end
-
-  test "stops a stream at an explicit callback failure before acknowledging a later batch message" do
-    for ack_type <- [:cumulative, :individual] do
-      state = %{
-        reporting_state()
-        | acks: Ack.new(ack_type: ack_type),
-          bucket_ranges: [],
-          callback_module: FailingCallback
-      }
-
-      payload = batch_payload(["first", "second"])
-
-      assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} =
-               Worker.handle_info(delivery(:NONE, payload, num_messages_in_batch: 2), state)
-
-      refute_received {:handled, _message}
-      refute_received {:"$gen_cast", {:send_ack_with_receipt, _, _}}
-    end
-  end
-
-  test "negatively acknowledging a pending stream delivery fails the worker even while draining" do
-    pending = %Binary.MessageIdData{ledgerId: 1, entryId: 2}
-    acknowledged = %{pending | entryId: 1}
-
-    state = %{
-      reporting_state()
-      | bucket_ranges: [],
-        stream_pending: %{Ack.cursor_position(pending) => {0, pending}},
-        draining?: true
-    }
-
-    assert {:reply, :ok, ^state} = Worker.handle_call({:nack, [acknowledged]}, self(), state)
-
-    assert {:stop, {:stream_delivery_failed, :nack}, :ok, ^state} =
-             Worker.handle_call({:nack, [pending]}, self(), state)
-  end
-
-  test "omits deliveries and callback state from stream failure reports" do
-    status = %{
-      message: {:broker_message, "payload"},
-      state: %{callback_state: "private state"},
-      log: ["previous delivery"],
-      reason: {:stream_delivery_failed, :rejected}
-    }
-
-    assert Worker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
   end
 
   test "reports protocol-invalid messages from the worker" do

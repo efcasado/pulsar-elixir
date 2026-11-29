@@ -76,10 +76,11 @@ defmodule Pulsar.Consumer do
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts), do: opts |> Options.validate!() |> start_root()
 
-  # Scalable consumers use the same tree with their own validated options.
+  # Scalable consumers use the same tree with their own validated options, and a stream consumer
+  # with workers of its own.
   @doc false
-  @spec start_root(keyword()) :: Supervisor.on_start()
-  def start_root(opts) do
+  @spec start_root(keyword(), module()) :: Supervisor.on_start()
+  def start_root(opts, worker \\ Worker) do
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
 
@@ -91,7 +92,7 @@ defmodule Pulsar.Consumer do
       |> Keyword.put(:companions, &DeadLetter.attach/2)
 
     registration = {:via, Registry, {Client.registry(:consumers, client), Keyword.fetch!(opts, :name)}}
-    Root.start_link(Worker, [name: registration], :consumers, opts)
+    Root.start_link(worker, [name: registration], :consumers, opts)
   end
 
   @doc """

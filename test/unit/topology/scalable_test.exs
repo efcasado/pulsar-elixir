@@ -16,9 +16,21 @@ defmodule Pulsar.Topology.ScalableTest do
     use GenServer, restart: :transient
 
     def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-    def init(opts), do: {:ok, opts}
-    def handle_call(:opts, _from, opts), do: {:reply, opts, opts}
-    def handle_cast(:drain_stream_segment, opts), do: {:noreply, opts}
+    def init(opts), do: {:ok, %{opts: opts, controller: nil, released?: false}}
+    def handle_call(:opts, _from, state), do: {:reply, state.opts, state}
+
+    # Plays a stream worker's part: it reports each status it is told, the test decides when
+    # it has drained, and once released it says so to whichever controller asks.
+    def handle_info({:segment_assignment, status, controller}, state) do
+      send(state.opts[:init_args], {:assignment, self(), status})
+      if state.released?, do: send(controller, {:segment_released, self()})
+      {:noreply, %{state | controller: controller}}
+    end
+
+    def handle_info(:release, state) do
+      send(state.controller, {:segment_released, self()})
+      {:noreply, %{state | released?: true}}
+    end
   end
 
   # Stands in for the broker connection a session lives on: the controller monitors it, and
@@ -40,7 +52,10 @@ defmodule Pulsar.Topology.ScalableTest do
 
   defp start_scalable(answers, opts \\ [], controller_opts \\ []) do
     topology_opts =
-      Keyword.merge([topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false], opts)
+      Keyword.merge(
+        [topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false, init_args: self()],
+        opts
+      )
 
     controller_opts = Keyword.put(controller_opts, :watcher, watcher(self(), answers))
 
@@ -123,15 +138,18 @@ defmodule Pulsar.Topology.ScalableTest do
     assert worker_opts[:ack_type] == :individual
     assert worker_opts[:bucket_ranges] == assigned.bucket_ranges
     [worker] = Topology.workers(root)
+    assert_receive {:assignment, ^worker, :assigned}
 
+    # An unchanged assignment is not sent again.
     push_assignment(controller, leader, 2, 4, [assigned])
     assert Topology.workers(root) == [worker]
+    refute_received {:assignment, ^worker, _status}
 
     push_assignment(controller, leader, 2, 5, [])
-    ref = Process.monitor(worker)
+    assert_receive {:assignment, ^worker, :revoked}
     assert GenServer.call(controller, :status) == :initializing
-    GenServer.stop(worker, {:shutdown, :segment_released})
-    assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, :segment_released}}
+
+    release(controller, worker)
     assert :ok = Topology.await_ready(root, 1_000)
     assert Topology.workers(root) == []
   end
@@ -223,19 +241,26 @@ defmodule Pulsar.Topology.ScalableTest do
     shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
     push_assignment(controller, broker, 2, 1, [shared])
 
-    # The drain completes after the controller that requested it is gone.
+    assert_receive {:assignment, ^worker, :revoked}
+
+    # The drain completes after the controller that requested it is gone, and in the same mode
+    # as before: the new controller must still tell the released worker from a completed one.
     monitor = Process.monitor(controller)
     Process.exit(controller, :kill)
     assert_receive {:DOWN, ^monitor, :process, ^controller, :killed}
-    GenServer.stop(worker, {:shutdown, :segment_released})
+    send(worker, :release)
+    :sys.get_state(worker)
 
     assert_receive {:watched, @topic, restarted, _opts, {:ok, ^broker, 1}} when restarted != controller
     push(restarted, broker, update(1, 0, []))
-    push_assignment(restarted, broker, 2, 1, [shared])
+    ref = Process.monitor(worker)
+    push_assignment(restarted, broker, 2, 1, [segment])
+    assert_receive {:DOWN, ^ref, :process, ^worker, :shutdown}
 
     assert :ok = Topology.await_ready(root, 1_000)
     assert %{0 => worker_opts} = segment_opts(root)
-    assert worker_opts[:bucket_ranges] == shared.bucket_ranges
+    assert worker_opts[:bucket_ranges] == []
+    refute Topology.workers(root) == [worker]
   end
 
   test "replaces a released stream worker in the segment's new mode" do
@@ -258,18 +283,56 @@ defmodule Pulsar.Topology.ScalableTest do
 
     push_assignment(controller, broker, 2, 0, [segment])
     [worker] = Topology.workers(root)
-    ref = Process.monitor(worker)
 
     shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
     push_assignment(controller, broker, 2, 1, [shared])
+    assert_receive {:assignment, ^worker, :revoked}
     assert GenServer.call(controller, :status) == :initializing
 
-    GenServer.stop(worker, {:shutdown, :segment_released})
-    assert_receive {:DOWN, ^ref, :process, ^worker, {:shutdown, :segment_released}}
+    release(controller, worker)
     assert :ok = Topology.await_ready(root, 1_000)
     assert %{0 => worker_opts} = segment_opts(root)
     assert worker_opts[:subscription_type] == :key_shared
     assert worker_opts[:bucket_ranges] == shared.bucket_ranges
+  end
+
+  test "tells a restarted stream worker its status, so a revoked segment is never reattached" do
+    broker = fake_broker()
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+
+    {root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber
+      )
+
+    push(controller, broker, update(1, 0, []))
+    segment = %Proto.ScalableAssignedSegment{segment_id: 0, segment_topic: "segment://public/default/orders/0000-ffff-0"}
+    push_assignment(controller, broker, 2, 0, [segment])
+    [worker] = Topology.workers(root)
+    assert_receive {:assignment, ^worker, :assigned}
+
+    Process.exit(worker, :kill)
+    assert_receive {:assignment, restarted, :assigned} when restarted != worker
+
+    # It fails while draining a revoked segment, and its replacement is told the segment is gone.
+    push_assignment(controller, broker, 2, 1, [])
+    assert_receive {:assignment, ^restarted, :revoked}
+    Process.exit(restarted, :kill)
+    assert_receive {:assignment, replacement, :revoked} when replacement not in [worker, restarted]
+
+    release(controller, replacement)
+    assert :ok = Topology.await_ready(root, 1_000)
+    assert Topology.workers(root) == []
+  end
+
+  # The worker reports its release to its controller, which takes it out of the tree.
+  defp release(controller, worker) do
+    ref = Process.monitor(worker)
+    send(worker, :release)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :shutdown}
+    :sys.get_state(controller)
   end
 
   defp push_assignment(controller, broker, id, epoch, segments) do

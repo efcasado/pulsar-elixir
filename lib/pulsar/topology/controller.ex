@@ -12,7 +12,6 @@ defmodule Pulsar.Topology.Controller do
   use GenServer
 
   alias Pulsar.Backoff
-  alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topic
   alias Pulsar.Topology
@@ -20,6 +19,9 @@ defmodule Pulsar.Topology.Controller do
   alias Pulsar.Topology.Root
 
   require Logger
+
+  # How long to wait before looking again for a stream worker its supervisor is restarting.
+  @restart_recheck 100
 
   # How long a new session may go without its first layout before it is given up on. The broker
   # answers a lookup on its own, with no request id, so nothing else would time it out.
@@ -72,7 +74,7 @@ defmodule Pulsar.Topology.Controller do
         wire_name: wire_name,
         subscribe: Keyword.get(controller_opts, :subscriber, &Resolver.subscribe_scalable_topic/4),
         assignment: nil,
-        drains: %{}
+        watched: %{}
       }
     end
   end
@@ -110,13 +112,24 @@ defmodule Pulsar.Topology.Controller do
     state |> drop_session() |> retry_discovery(:watch, {:broker_down, reason})
   end
 
-  # However the worker stopped, its segment is no longer assigned as it was.
-  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{stream: %{drains: drains}} = state)
-      when is_map_key(drains, ref) do
-    {child_id, drains} = Map.pop!(drains, ref)
-    :ok = Root.remove_segment(state.topology, child_id)
-    reconcile_assignment(put_in(state.stream.drains, drains))
+  # A stream worker its supervisor restarts waits to be told its status, and one that stopped
+  # was completed by its callback. Either way the tree now says what the segment needs.
+  def handle_info({:DOWN, _ref, :process, pid, _reason}, %{stream: %{watched: watched}} = state)
+      when is_map_key(watched, pid) do
+    reconcile_assignment(update_in(state.stream.watched, &Map.delete(&1, pid)))
   end
+
+  def handle_info({:segment_released, pid}, %{stream: %{watched: watched}} = state) when is_map_key(watched, pid) do
+    {{monitor, child_id, _status}, watched} = Map.pop!(watched, pid)
+    Process.demonitor(monitor, [:flush])
+    :ok = Root.remove_segment(state.topology, child_id)
+    reconcile_assignment(put_in(state.stream.watched, watched))
+  end
+
+  # From a worker this controller has already removed.
+  def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
+
+  def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
 
   def handle_info({:layout_timeout, id}, %{session: %{id: id, epoch: nil}} = state) do
     state |> drop_session() |> retry_discovery(:watch, :layout_timeout)
@@ -293,45 +306,77 @@ defmodule Pulsar.Topology.Controller do
 
   defp apply_assignment(state, _assignment), do: fail_discovery(state, :layout, :malformed_scalable_assignment)
 
+  # The controller holds no handoff state of its own: the assignment, the tree and the workers'
+  # replies decide everything, so a restarted controller carries on where its predecessor was.
+  defp reconcile_assignment(%{stream: %{assignment: nil}} = state), do: {:noreply, state}
+
   defp reconcile_assignment(state) do
-    existing = Root.stream_segments(state.topology)
-    assignment = state.stream.assignment
-    draining = MapSet.new(Map.values(state.stream.drains))
-    drains = revoke_segments(state, existing, assignment, draining)
-    state = put_in(state.stream.drains, drains)
-    current_ids = MapSet.new(Root.stream_segments(state.topology), fn {{id, _, _}, _} -> id end)
-    additions = for {{id, _, _}, segment} <- assignment, not MapSet.member?(current_ids, id), do: segment
+    # A segment waits for its previous worker to release it, whatever mode either is in. The
+    # tree is swept again once what was missing has been added, to tell the new workers.
+    state = sweep(state)
+    present = MapSet.new(Root.stream_segments(state.topology), fn {{id, _topic, _ranges}, _child} -> id end)
+
+    additions =
+      for {{id, _topic, _ranges}, segment} <- state.stream.assignment, not MapSet.member?(present, id), do: segment
 
     case Root.add_stream_segments(state.topology, additions, state.config) do
-      {:ok, _added} when map_size(drains) == 0 -> {:noreply, %{state | status: {:ready, :stream}}}
-      {:ok, _added} -> {:noreply, %{state | status: :initializing}}
+      {:ok, []} -> {:noreply, ready(state)}
+      {:ok, _added} -> {:noreply, state |> sweep() |> ready()}
       {:error, reason} -> fail_discovery(state, :layout, reason)
     end
   end
 
-  defp revoke_segments(state, existing, assignment, draining) do
-    Enum.reduce(existing, state.stream.drains, fn {key, {child_id, supervisor}}, drains ->
-      if MapSet.member?(draining, child_id) or Map.has_key?(assignment, key) do
-        drains
-      else
-        release_segment(state, child_id, Topology.partition_worker(supervisor), drains)
-      end
-    end)
+  # One snapshot of the tree decides each segment. A worker that stops after it was taken is
+  # watched by then, so its exit starts another sweep.
+  defp sweep(state) do
+    segments =
+      for {key, {child_id, supervisor}} <- Root.stream_segments(state.topology),
+          do: {key, child_id, Topology.partition_worker(supervisor)}
+
+    # A worker its supervisor is restarting is told once it runs.
+    if Enum.any?(segments, &match?({_key, _child_id, :restarting}, &1)) do
+      Process.send_after(self(), :reconcile_assignment, @restart_recheck)
+    end
+
+    Enum.reduce(segments, state, &sweep_segment/2)
   end
 
-  # A live worker stops delivering and releases its subscription once what it delivered is
-  # acknowledged. A stopped worker has nothing to release. A worker its callback completed stays
-  # stopped only while its segment is assigned in the same mode; a new mode is a new assignment,
-  # as a split segment's successors are.
-  defp release_segment(_state, child_id, worker, drains) when is_pid(worker) do
-    monitor = Process.monitor(worker)
-    Worker.drain(worker)
-    Map.put(drains, monitor, child_id)
+  # A stopped worker holds no subscription. One its callback completed stays stopped while its
+  # segment is assigned in the same mode; a new mode is a new assignment, as a split segment's
+  # successors are.
+  defp sweep_segment({key, child_id, :undefined}, state) do
+    if !Map.has_key?(state.stream.assignment, key), do: :ok = Root.remove_segment(state.topology, child_id)
+    state
   end
 
-  defp release_segment(state, child_id, _worker, drains) do
-    :ok = Root.remove_segment(state.topology, child_id)
-    drains
+  # A live worker is told whether its segment is assigned in the mode it was started in, once
+  # each time that changes.
+  defp sweep_segment({key, child_id, worker}, state) when is_pid(worker) do
+    status = if Map.has_key?(state.stream.assignment, key), do: :assigned, else: :revoked
+
+    case state.stream.watched do
+      %{^worker => {_monitor, _child_id, ^status}} ->
+        state
+
+      watched ->
+        send(worker, {:segment_assignment, status, self()})
+
+        monitor =
+          case watched do
+            %{^worker => {monitor, _child_id, _status}} -> monitor
+            _unwatched -> Process.monitor(worker)
+          end
+
+        put_in(state.stream.watched[worker], {monitor, child_id, status})
+    end
+  end
+
+  defp sweep_segment({_key, _child_id, :restarting}, state), do: state
+
+  defp ready(state) do
+    segments = state.topology |> Root.stream_segments() |> Map.keys() |> MapSet.new()
+    ready? = segments == MapSet.new(Map.keys(state.stream.assignment))
+    %{state | status: if(ready?, do: {:ready, :stream}, else: :initializing)}
   end
 
   # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
