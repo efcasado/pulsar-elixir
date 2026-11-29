@@ -327,6 +327,7 @@ p {
 
 .hero {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   min-height: calc(100svh - var(--header-h));
   padding-block: clamp(4rem, 12vh, 8rem);
@@ -348,6 +349,7 @@ p {
 
 .hero-inner {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
 }
 
@@ -402,7 +404,8 @@ h1 {
 
 .install code {
   font: inherit;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  text-align: start;
 }
 
 .copy-button {
