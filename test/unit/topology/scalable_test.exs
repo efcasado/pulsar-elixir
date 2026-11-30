@@ -183,6 +183,33 @@ defmodule Pulsar.Topology.ScalableTest do
     assert Topology.workers(root) == []
   end
 
+  test "registers again under the same identity when the first assignment never comes" do
+    broker = fake_broker()
+    leader = fake_broker()
+    test_pid = self()
+
+    subscriber = fn _url, ^broker, command, :test ->
+      send(test_pid, {:subscribed, command.consumer_name})
+      {:ok, leader, System.unique_integer([:positive])}
+    end
+
+    {_root, controller} =
+      start_scalable(
+        [{:ok, broker, 1}, {:ok, broker, 2}],
+        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        subscriber: subscriber,
+        layout_timeout: 50
+      )
+
+    push(controller, broker, update(1, 0, [segment(0, 0, 0xFFFF)]))
+    assert_receive {:subscribed, name}
+
+    # The registration's session sends nothing, so it is given up on and the topic watched again.
+    capture_log(fn -> assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^broker, 2}}, 5_000 end)
+    push(controller, broker, update(2, 0, [segment(0, 0, 0xFFFF)]))
+    assert_receive {:subscribed, ^name}
+  end
+
   test "reopens the controller session with the same identity and preserves its live worker" do
     old_broker = fake_broker()
     new_broker = fake_broker()
@@ -713,7 +740,7 @@ defmodule Pulsar.Topology.ScalableTest do
       assert {0, 2_000} in routed(root)
     end
 
-    test "tells a restarted router the layout again" do
+    test "tells a restarted router the layout it last applied, without waiting for another" do
       broker = fake_broker()
       {root, controller} = start_producer([{:ok, broker, 1}])
       push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
@@ -723,12 +750,10 @@ defmodule Pulsar.Topology.ScalableTest do
       Process.exit(old, :kill)
       assert_receive {:DOWN, ^ref, :process, ^old, :killed}
 
-      # A layout that seals the segment reaches the new router once the controller finds it, and
-      # the new router tells the sealed worker.
-      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
-      push(controller, broker, update(1, 1, split))
-      assert_receive {:sealed, 0, _worker}, 1_000
+      # Ready only once the new router knows a worker for every active segment.
+      assert :ok = Topology.await_ready(root, :producers, timeout: 2_000)
       refute router(root) == old
+      assert routed(root) == [{0, 1_000}]
     end
 
     test "replaces a segment whose id comes back in a topic created again" do

@@ -548,7 +548,14 @@ seconds, and rebuilds the client indefinitely instead. Widen the window past one
 supervisor for each partition's worker. The stateful
 <code>Pulsar.Topology.Controller</code> process owns discovery status, retry backoff, and polling,
 and builds the tree from what it discovers; <code>Pulsar.Topology.Root</code> supplies the
-operations it performs. <code>Pulsar.Topology</code> is everything asked of a resource from
+operations it performs. How the tree follows the topic is a protocol the controller chooses when
+it starts, one module each, behind <code>Pulsar.Topology.Controller.Protocol</code>:
+<code>Partitions</code> polls partition metadata, while <code>QueueLayout</code>,
+<code>StreamAssignment</code> and <code>ProducerLayout</code> follow a scalable topic's layout for a
+queue consumer, a stream consumer and a producer. The controller keeps what they share: the
+discovery loop, its backoff, and the layout watch's session. A protocol keeps its own state under
+a key of its own, and changes the tree only from its callbacks, so the controller stays the one
+process that changes it. <code>Pulsar.Topology</code> is everything asked of a resource from
 outside it: which level a pid is, what a root owns, whether it is ready, and stopping it. It is
 what the Consumer, Producer and Reader facades depend on, and Root reaches back into it for the
 supervision-tree mechanics they share. The stateless
