@@ -112,16 +112,31 @@ defmodule Pulsar.Producer.OptionsTest do
   end
 
   describe "a scalable topic" do
-    test "is refused, as are its segments, since nothing routes messages to them yet" do
-      for topic <- ["topic://public/default/t", "segment://public/default/t/0000-ffff-0"] do
-        opts = Keyword.put(@required, :topic, topic)
+    @scalable Keyword.put(@required, :topic, "topic://public/default/t")
 
-        assert_raise NimbleOptions.ValidationError,
-                     ~r/scalable topic \(topic:\/\/\) or one of its segments \(segment:\/\/\) is not supported/,
-                     fn -> Options.validate!(opts) end
+    test "is accepted with the defaults" do
+      assert {:ok, opts} = Options.validate(@scalable)
+      assert opts[:topic] == "topic://public/default/t"
+    end
 
-        assert {:error, %NimbleOptions.ValidationError{key: :topic}} = Options.validate(opts)
+    test "refuses what it decides itself or cannot support yet" do
+      for {key, value, message} <- [
+            {:hashing_scheme, :java_string_hash, ~r/routes keys by its own hash/},
+            {:access_mode, :exclusive, ~r/with :shared access only/},
+            {:batch_enabled, true, ~r/batching is not supported on a scalable topic/},
+            {:chunking_enabled, true, ~r/chunking is not supported on a scalable topic/}
+          ] do
+        opts = Keyword.put(@scalable, key, value)
+        assert_raise NimbleOptions.ValidationError, message, fn -> Options.validate!(opts) end
+        assert {:error, %NimbleOptions.ValidationError{key: ^key}} = Options.validate(opts)
       end
+    end
+
+    test "refuses one of its segments" do
+      opts = Keyword.put(@required, :topic, "segment://public/default/t/0000-ffff-0")
+
+      assert_raise NimbleOptions.ValidationError, ~r/belongs to a scalable topic/, fn -> Options.validate!(opts) end
+      assert {:error, %NimbleOptions.ValidationError{key: :topic}} = Options.validate(opts)
     end
   end
 end

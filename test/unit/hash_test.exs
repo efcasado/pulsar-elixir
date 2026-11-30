@@ -67,6 +67,36 @@ defmodule Pulsar.HashTest do
     end
   end
 
+  # Computed with ScalableTopicHashing from the pulsar-common 5.0.1 jar the integration brokers run.
+  # Several set the top bit, which the masked hash clears.
+  @scalable_vectors [
+    {"", 0, 0, 0},
+    {"a", 1_009_084_850, 15_397, 27_058},
+    {"key", 3_801_901_636, 58_012, 27_204},
+    {"hello", 613_153_351, 9_355, 64_071},
+    {"orders-1", 1_184_375_290, 18_072, 8_698},
+    {"tenant-42", 2_896_569_270, 44_198, 9_142},
+    {"été", 865_297_935, 13_203, 26_127},
+    {"😀", 3_199_479_546, 48_820, 12_026},
+    {"0123456789abcdef", 919_068_895, 14_023, 57_567}
+  ]
+
+  describe "scalable topic hashes" do
+    test "match ScalableTopicHashing's raw, segment and entry-bucket hashes" do
+      for {key, raw, segment, bucket} <- @scalable_vectors do
+        assert Hash.murmur3_32_raw(key) == raw
+        assert Hash.segment_hash(key) == segment
+        assert Hash.entry_bucket_hash(key) == bucket
+      end
+    end
+
+    test "differ from the masked hash only in the top bit" do
+      for {key, raw, _segment, _bucket} <- @scalable_vectors do
+        assert Hash.murmur3_32(key) == Bitwise.band(raw, 0x7FFFFFFF)
+      end
+    end
+  end
+
   describe "java_string_hash/1" do
     test "matches the Java client's JavaStringHash vectors" do
       for {key, expected} <- @java_string_vectors do

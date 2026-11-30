@@ -10,7 +10,9 @@ defmodule Pulsar.Producer do
       {:ok, message_id} = Pulsar.Producer.send(:audit, "payload")
 
   A partitioned topic needs nothing special at the call site: messages are routed across
-  partitions, honouring a message's `:partition_key` when one is set.
+  partitions, honouring a message's `:partition_key` when one is set. Neither does a Pulsar 5
+  scalable topic (`topic://`), whose segments a producer follows as they split and merge. See
+  the [Scalable Topics](scalable_topics.md) guide.
 
   `start/1` adds a producer to a running client and `stop/2` removes it. Operations target
   the logical producer by its stable root or registered name without exposing its partition
@@ -315,6 +317,13 @@ defmodule Pulsar.Producer do
       {:ok, worker} when worker == self() ->
         {:error, :calling_self}
 
+      # The router answers `:calling_self` itself, for a send it would route to its caller.
+      {:ok, {:router, router}} ->
+        ref = Process.monitor(router, alias: :demonitor)
+        GenServer.cast(router, {:route, message, opts, {ref, ref}, self()})
+
+        {:ok, ref}
+
       {:ok, worker} ->
         ref = Process.monitor(worker, alias: :demonitor)
         GenServer.cast(worker, {:send_message, message, opts, {ref, ref}})
@@ -340,6 +349,16 @@ defmodule Pulsar.Producer do
         with {:ok, partitions, hashing_scheme} <- Topology.routing(producer) do
           route(partitions, hashing_scheme, opts)
         end
+    end
+  end
+
+  # A scalable topic's sends all go through its router, which keeps a key's messages in order
+  # while its segments split and merge. A key is checked here, so that a bad one fails its caller
+  # rather than the router.
+  defp route({:router, router}, _hashing_scheme, opts) do
+    case Keyword.get(opts, :partition_key) do
+      key when is_binary(key) or is_nil(key) -> with {:ok, router} <- available(router), do: {:ok, {:router, router}}
+      _key -> raise ArgumentError, ":partition_key must be a binary"
     end
   end
 

@@ -33,6 +33,23 @@ defmodule Pulsar.Topology.ScalableTest do
     end
   end
 
+  # Plays a scalable producer's segment worker: told its segment was sealed, it hands back to the
+  # router at once, then tells the test.
+  defmodule SegmentWorker do
+    @moduledoc false
+    use GenServer
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+    def init(opts), do: {:ok, opts}
+    def handle_call(:ready?, _from, opts), do: {:reply, true, opts}
+
+    def handle_info({:segment_sealed, router}, opts) do
+      send(router, {:handed_back, self()})
+      send(opts[:init_args], {:sealed, Keyword.fetch!(opts, :segment), self()})
+      {:noreply, opts}
+    end
+  end
+
   # Stands in for the broker connection a session lives on: the controller monitors it, and
   # closing a session casts to it.
   defp fake_broker do
@@ -51,6 +68,14 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp start_scalable(answers, opts \\ [], controller_opts \\ []) do
+    start_root(OptsWorker, :consumers, answers, opts, controller_opts)
+  end
+
+  defp start_producer(answers) do
+    start_root(SegmentWorker, :producers, answers, [send_timeout: 30_000, max_pending_messages: 10], [])
+  end
+
+  defp start_root(worker, kind, answers, opts, controller_opts) do
     topology_opts =
       Keyword.merge(
         [topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false, init_args: self()],
@@ -62,12 +87,16 @@ defmodule Pulsar.Topology.ScalableTest do
     root =
       start_supervised!(%{
         id: {:root, System.unique_integer([:positive])},
-        start: {Root, :start_link, [OptsWorker, [], :consumers, topology_opts, controller_opts]},
+        start: {Root, :start_link, [worker, [], kind, topology_opts, controller_opts]},
         type: :supervisor
       })
 
     {root, controller(root)}
   end
+
+  defp router(root), do: Root.router(root)
+
+  defp routed(root), do: root |> router() |> :sys.get_state() |> Map.fetch!(:segments) |> Map.keys() |> Enum.sort()
 
   defp controller(root) do
     [pid] = for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
@@ -602,5 +631,142 @@ defmodule Pulsar.Topology.ScalableTest do
     assert [{0, new_worker}] = Topology.partitions(root)
     refute new_worker == old_worker
     refute Process.alive?(old_worker)
+  end
+
+  describe "a producer" do
+    test "keeps a worker on each active segment, and tells its router the layout" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0x7FFF), segment(1, 0x8000, 0xFFFF)]))
+
+      assert :ok = Topology.await_ready(root, 1_000)
+      assert routed(root) == [{0, 1_000}, {1, 1_000}]
+
+      assert Enum.sort(
+               for {{:segment, id, kind}, _pid, _type, _modules} <- Supervisor.which_children(root), do: {id, kind}
+             ) ==
+               [{0, {:producer, 1_000}}, {1, {:producer, 1_000}}]
+    end
+
+    test "removes a sealed segment once its worker has handed back" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      [{0, sealed}] = Topology.partitions(root)
+
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 1, split))
+      assert_receive {:sealed, 0, ^sealed}
+
+      # The router has heard the worker hand back, and told the controller.
+      :sys.get_state(router(root))
+      :sys.get_state(controller)
+
+      assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
+      assert routed(root) == [{1, 1_000}, {2, 1_000}]
+      assert :ok = Topology.await_ready(root, 1_000)
+    end
+
+    test "has a segment the layout dropped unseen hand back before removing it" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      [{0, worker}] = Topology.partitions(root)
+
+      # The watch missed the split, and the broker has since dropped the sealed segment.
+      push(controller, broker, update(1, 2, [segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]))
+      assert_receive {:sealed, 0, ^worker}
+
+      :sys.get_state(router(root))
+      :sys.get_state(controller)
+      assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
+    end
+
+    test "ignores an older layout from the same session, as a late first snapshot" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 1, split))
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+
+      assert routed(root) == [{1, 1_000}, {2, 1_000}]
+      assert GenServer.call(controller, :status) == {:ready, {:scalable, 1}}
+    end
+
+    test "ignores a late first snapshot that names a segment since dropped" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+
+      split = [
+        segment(0, 0x0000, 0xFFFF, :SEALED),
+        segment(1, 0x0000, 0x7FFF, :ACTIVE, 2_000),
+        segment(2, 0x8000, 0xFFFF, :ACTIVE, 2_000)
+      ]
+
+      push(controller, broker, update(1, 1, split))
+
+      push(
+        controller,
+        broker,
+        update(1, 2, [segment(1, 0x0000, 0x7FFF, :ACTIVE, 2_000), segment(2, 0x8000, 0xFFFF, :ACTIVE, 2_000)])
+      )
+
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      assert routed(root) == [{1, 2_000}, {2, 2_000}]
+      assert GenServer.call(controller, :status) == {:ready, {:scalable, 2}}
+    end
+
+    test "applies an older epoch from the same session for a topic created again" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 1, split))
+
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF, :ACTIVE, 2_000)]))
+      assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
+      assert {0, 2_000} in routed(root)
+    end
+
+    test "tells a restarted router the layout again" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      old = router(root)
+
+      ref = Process.monitor(old)
+      Process.exit(old, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^old, :killed}
+
+      # A layout that seals the segment reaches the new router once the controller finds it, and
+      # the new router tells the sealed worker.
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 1, split))
+      assert_receive {:sealed, 0, _worker}, 1_000
+      refute router(root) == old
+    end
+
+    test "replaces a segment whose id comes back in a topic created again" do
+      old_broker = fake_broker()
+      new_broker = fake_broker()
+      {root, controller} = start_producer([{:ok, old_broker, 1}, {:ok, new_broker, 2}])
+      push(controller, old_broker, update(1, 0, [segment(0, 0x0000, 0xFFFF, :ACTIVE, 1_000)]))
+      [{0, old_worker}] = Topology.partitions(root)
+
+      capture_log(fn ->
+        send(controller, {:scalable_topic_session_lost, old_broker, 1})
+        assert_receive {:watched, _topic, ^controller, _opts, {:ok, ^new_broker, 2}}, 1_000
+      end)
+
+      push(controller, new_broker, update(2, 0, [segment(0, 0x0000, 0xFFFF, :ACTIVE, 2_000)]))
+
+      # The old segment hands back first, as any other that leaves the layout.
+      assert_receive {:sealed, 0, ^old_worker}
+      :sys.get_state(router(root))
+      :sys.get_state(controller)
+
+      assert [{0, new_worker}] = Topology.partitions(root)
+      refute new_worker == old_worker
+      assert routed(root) == [{0, 2_000}]
+    end
   end
 end

@@ -87,7 +87,8 @@ defmodule Pulsar.Topology do
 
     has_assignment? = partitions != [] or (shape == :stream and children != [])
 
-    if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) do
+    if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) and
+         router_ready?(children, deadline) do
       :ok
     else
       {:error, :not_ready}
@@ -97,6 +98,17 @@ defmodule Pulsar.Topology do
   defp partition_ready?({_index, partition}, worker_module, deadline) do
     worker = partition_worker(partition, remaining(deadline))
     is_pid(worker) and worker_ready?(worker_module, worker, deadline)
+  end
+
+  # A scalable producer also waits for its router to know a worker for each active segment.
+  defp router_ready?(children, deadline) do
+    case router_from(children) do
+      router when is_pid(router) -> GenServer.call(router, :ready?, remaining(deadline))
+      :undefined -> not Enum.any?(children, &match?({{:segment, _id, {:producer, _created_at}}, _, _, _}, &1))
+      _restarting -> false
+    end
+  catch
+    :exit, {_reason, {GenServer, :call, _call}} -> false
   end
 
   defp worker_ready?(worker_module, worker, deadline) do
@@ -204,14 +216,24 @@ defmodule Pulsar.Topology do
   @doc false
   @spec routing(pid()) ::
           {:ok, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
+          | {:ok, {:router, pid() | :restarting | :undefined}, nil}
           | {:error, :not_found}
   def routing(root) do
     children = supervisor_children(root)
 
     case controller_child(children) do
+      %{kind: :producers, topic: "topic://" <> _} -> {:ok, {:router, router_from(children)}, nil}
       %{kind: :producers, scheme: scheme} -> {:ok, partitions_from(children), scheme}
       _not_a_producer -> {:error, :not_found}
     end
+  end
+
+  # A scalable producer sends through its router: see Pulsar.Producer.Router.
+  defp router_from(children) do
+    Enum.find_value(children, :undefined, fn
+      {Pulsar.Producer.Router, router, :worker, _modules} -> router
+      _child -> nil
+    end)
   end
 
   @doc false

@@ -25,6 +25,11 @@ defmodule Pulsar.Hash do
   #
   #   both schemes       pulsar/internal/hash.go
   #   default scheme     pulsar/producer.go
+  #
+  # A scalable topic hashes keys its own way, with the raw Murmur3 hash rather than the masked
+  # one. Under https://github.com/apache/pulsar/blob/v5.0.1/
+  #
+  #   segment hashes     pulsar-common/src/main/java/org/apache/pulsar/common/scalable/ScalableTopicHashing.java
 
   import Bitwise
 
@@ -80,12 +85,31 @@ defmodule Pulsar.Hash do
   is hashed as its UTF-8 bytes, per `Murmur3Hash32.makeHash/1`.
   """
   @spec murmur3_32(binary()) :: non_neg_integer()
-  def murmur3_32(key) when is_binary(key) do
-    key
-    |> body(@seed)
-    |> finalize(byte_size(key))
-    |> band(@max_int32)
-  end
+  def murmur3_32(key) when is_binary(key), do: key |> murmur3_32_raw() |> band(@max_int32)
+
+  @doc """
+  MurmurHash3 x86 32-bit, unmasked, as `ScalableTopicHashing.murmur/1` applies it.
+
+  The result is the hash's 32 bits read as an unsigned integer. Java reads the same bits as a
+  signed `int`.
+  """
+  @spec murmur3_32_raw(binary()) :: non_neg_integer()
+  def murmur3_32_raw(key) when is_binary(key), do: key |> body(@seed) |> finalize(byte_size(key))
+
+  @doc """
+  The 16-bit hash that picks a key's segment of a scalable topic: the high 16 bits of its raw
+  Murmur3 hash, per `ScalableTopicHashing.segmentHash/1`. A segment owns a range of these.
+  """
+  @spec segment_hash(binary()) :: 0..0xFFFF
+  def segment_hash(key) when is_binary(key), do: murmur3_32_raw(key) >>> 16
+
+  @doc """
+  The 16-bit hash that picks a key's entry bucket within a segment: the low 16 bits of its raw
+  Murmur3 hash, per `ScalableTopicHashing.entryBucketHash/1`. It is independent of
+  `segment_hash/1`, so a segment's keys spread across its buckets.
+  """
+  @spec entry_bucket_hash(binary()) :: 0..0xFFFF
+  def entry_bucket_hash(key) when is_binary(key), do: key |> murmur3_32_raw() |> band(0xFFFF)
 
   defp body(<<block::little-unsigned-32, rest::binary>>, h1) do
     k1 = block |> mul(@c1) |> rotl(15) |> mul(@c2)

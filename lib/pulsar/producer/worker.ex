@@ -65,7 +65,13 @@ defmodule Pulsar.Producer.Worker do
     :batch_flush_timer,
     :flush_interval,
     :schema,
-    :schema_version
+    :schema_version,
+    # The segment of a scalable topic this worker publishes to, the sends its router gave it
+    # before it first registered, newest first, and whether the segment has been sealed and the
+    # worker has handed back what it had not had acknowledged. See Pulsar.Producer.Router.
+    :segment,
+    {:waiting, []},
+    {:sealed, false}
   ]
 
   @type t :: %__MODULE__{
@@ -191,7 +197,8 @@ defmodule Pulsar.Producer.Worker do
 
   def handle_continue(:monitor_broker, state) do
     broker_monitor = Process.monitor(state.broker_pid)
-    {:noreply, resume(%{state | broker_monitor: broker_monitor}), {:continue, :start_batch_timer}}
+    state = %{state | broker_monitor: broker_monitor} |> resume() |> release_waiting()
+    {:noreply, state, {:continue, :start_batch_timer}}
   end
 
   # The flush timer of a producer that registered before goes on through a reconnection.
@@ -207,10 +214,23 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, %{state | batch_flush_timer: timer_ref}}
   end
 
+  # A timer set before its segment was sealed finds nothing left to register.
+  defp attempt_register(%__MODULE__{sealed: true} = state, _backoff, _deadline), do: {:noreply, state}
+
   defp attempt_register(state, backoff, deadline) do
     case register(state) do
       {:ok, new_state} ->
         {:noreply, new_state, {:continue, :monitor_broker}}
+
+      # A sealed segment takes no more messages. What its worker holds goes back to its router,
+      # which is told of the seal by the layout that replaces the segment.
+      # One the broker has since dropped is gone too, whether the lookup or the registration finds
+      # out: its layout reaches the router once the watch catches up, as after missing the seal.
+      {:error, {:lookup_failed, :TopicNotFound}} when is_integer(state.segment) ->
+        await_hand_back(state)
+
+      {:error, {error, _msg}} when is_integer(state.segment) and error in [:TopicTerminatedError, :TopicNotFound] ->
+        await_hand_back(state)
 
       {:error, {:ProducerFenced, _msg} = reason} ->
         EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
@@ -254,20 +274,48 @@ defmodule Pulsar.Producer.Worker do
 
   @impl true
   def handle_cast({:send_message, payload, opts, from}, state) do
-    {:noreply, do_send(payload, opts, from, state)}
+    {:noreply, do_send(payload, opts, from, now(), state)}
   end
 
-  defp do_send(_payload, _opts, from, %__MODULE__{ready: false, reconnecting: false} = state) do
+  # From a scalable topic's router, with when the router first took it: a send's `:send_timeout`
+  # runs from then, however it moved between segments.
+  # One the router has already answered for running out of time is not sent: its caller may
+  # have sent it again.
+  def handle_cast({:send_message, payload, opts, from, taken_at}, state) do
+    if overdue?(state, taken_at) do
+      {:noreply, refuse(state, from, :send_timeout)}
+    else
+      {:noreply, do_send(payload, opts, from, taken_at, state)}
+    end
+  end
+
+  defp overdue?(%__MODULE__{send_timeout: timeout}, _taken_at) when timeout in [false, nil], do: false
+  defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
+
+  # A segment's router sends to it as soon as it starts. It waits to encode those sends until it
+  # has registered: the broker's answer says which sequence id comes next, which a worker that
+  # restarted under the same producer name cannot know before.
+  defp do_send(payload, opts, from, taken_at, %__MODULE__{ready: false, reconnecting: false, segment: segment} = state)
+       when is_integer(segment) do
+    if queue_full?(state) do
+      refuse(state, from, :producer_queue_full)
+    else
+      waiting = [{payload, opts, from, taken_at} | state.waiting]
+      maybe_schedule_send_timeout(%{park_send(state) | waiting: waiting})
+    end
+  end
+
+  defp do_send(_payload, _opts, from, _taken_at, %__MODULE__{ready: false, reconnecting: false} = state) do
     Logger.warning("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end
 
-  defp do_send(payload, opts, from, state) do
+  defp do_send(payload, opts, from, taken_at, state) do
     if queue_full?(state) do
       refuse(state, from, :producer_queue_full)
     else
-      publish_or_batch(payload, opts, from, state)
+      publish_or_batch(payload, opts, from, taken_at, state)
     end
   end
 
@@ -307,17 +355,17 @@ defmodule Pulsar.Producer.Worker do
   defp drop_chunks_of(pending, %{uuid: uuid}), do: Map.reject(pending, &chunk_of?(&1, uuid))
   defp drop_chunks_of(pending, _metadata), do: pending
 
-  defp publish_or_batch(payload, opts, from, %{batch_enabled: true} = state) do
+  defp publish_or_batch(payload, opts, from, _taken_at, %{batch_enabled: true} = state) do
     if delayed?(opts) do
       # A delay names the entry and SingleMessageMetadata has no field for one, so this cannot
       # ride in a batch. What is pending goes first, or it would overtake earlier messages.
-      send_unbatched(payload, opts, from, do_flush_batch(state))
+      send_unbatched(payload, opts, from, now(), do_flush_batch(state))
     else
       add_to_batch(payload, opts, from, state)
     end
   end
 
-  defp publish_or_batch(payload, opts, from, state), do: send_unbatched(payload, opts, from, state)
+  defp publish_or_batch(payload, opts, from, taken_at, state), do: send_unbatched(payload, opts, from, taken_at, state)
 
   defp add_to_batch(payload, opts, from, state) do
     message = %{
@@ -342,22 +390,20 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp send_unbatched(payload, opts, from, state) do
+  defp send_unbatched(payload, opts, from, taken_at, state) do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
     # of compressed bytes rather than compressed on its own.
     base_metadata = build_message_metadata(payload, opts, state)
     compressed_payload = maybe_compress(base_metadata, payload, state.compression_level)
 
     case maybe_chunk(compressed_payload, base_metadata, state) do
-      {:ok, messages} -> publish_messages(messages, base_metadata, from, state)
+      {:ok, messages} -> publish_messages(messages, base_metadata, from, taken_at, state)
       {:error, reason} -> refuse(state, from, reason)
     end
   end
 
-  defp publish_messages(messages, base_metadata, from, state) do
-    # One send time for the whole message: its chunks share a deadline, as they share a caller.
-    sent_at = System.monotonic_time(:millisecond)
-
+  # One send time for the whole message: its chunks share a deadline, as they share a caller.
+  defp publish_messages(messages, base_metadata, from, sent_at, state) do
     result =
       Enum.reduce_while(messages, {:ok, state}, fn {chunk_payload, chunk_metadata}, {:ok, acc_state} ->
         sequence_id = acc_state.sequence_id + 1
@@ -480,6 +526,10 @@ defmodule Pulsar.Producer.Worker do
   end
 
   @impl true
+  # A sealed segment's worker keeps what the broker refused for that, to hand it back.
+  def handle_info({:send_error, %Binary.CommandSendError{error: :TopicTerminatedError}}, state)
+      when is_integer(state.segment), do: {:noreply, state}
+
   def handle_info({:send_error, %Binary.CommandSendError{} = error}, state) do
     reply = {:error, {error.error, error.message}}
 
@@ -489,6 +539,29 @@ defmodule Pulsar.Producer.Worker do
 
       :error ->
         Logger.warning("Received error for unknown sequence_id #{error.sequence_id}")
+        {:noreply, state}
+    end
+  end
+
+  # Its router tells it, once the segment has been replaced. It answers the receipts already on
+  # their way, each a send the broker stored, and leaves the rest unanswered: the router sends
+  # them again to the segments that replaced this one, once told this worker has finished. It
+  # stays up, idle, until the topology controller removes it. Told again, as by a router that
+  # restarted, it has nothing left, and says so again.
+  def handle_info({:segment_sealed, router}, %__MODULE__{sealed: true} = state) do
+    send(router, {:handed_back, self()})
+    {:noreply, state}
+  end
+
+  def handle_info({:segment_sealed, router}, state) do
+    case leave_segment(state) do
+      {:ok, state} ->
+        {:noreply, hand_back(state, router)}
+
+      # Its receipts may still come, so it cannot yet tell what the broker stored. It tries again
+      # after what reached it meanwhile.
+      :retry ->
+        send(self(), {:segment_sealed, router})
         {:noreply, state}
     end
   end
@@ -506,7 +579,7 @@ defmodule Pulsar.Producer.Worker do
         |> Map.put(:topic_epoch, command.topic_epoch)
         |> Map.put(:schema_version, command.schema_version)
 
-      {:noreply, resume(new_state)}
+      {:noreply, new_state |> resume() |> release_waiting()}
     else
       {:noreply, state}
     end
@@ -555,6 +628,64 @@ defmodule Pulsar.Producer.Worker do
   end
 
   ## Private Functions
+
+  defp await_hand_back(state) do
+    Logger.debug("Segment #{state.segment} of #{state.base_topic} is sealed; waiting to hand back")
+    {:noreply, state}
+  end
+
+  defp hand_back(state, router) do
+    if state.send_timeout_timer, do: Process.cancel_timer(state.send_timeout_timer)
+    send(router, {:handed_back, self()})
+
+    %{
+      state
+      | sealed: true,
+        ready: false,
+        reconnecting: false,
+        pending_frames: %{},
+        waiting: [],
+        pending_messages: 0,
+        send_timeout_timer: nil
+    }
+  end
+
+  # Closes its producer on the sealed segment, so that no receipt arrives after it hands back.
+  # The broker answers the close once its pending writes are done, and the connection forwards
+  # their receipts and errors ahead of that answer. A close that times out is tried again: the
+  # broker may still answer those writes. A connection that is lost takes their answers with it,
+  # so what it had sent is sent again.
+  defp leave_segment(%__MODULE__{broker_pid: broker_pid} = state) when is_pid(broker_pid) do
+    case close_producer(broker_pid, state.producer_id) do
+      {:error, :timeout} ->
+        :retry
+
+      _closed_or_disconnected ->
+        Pulsar.Broker.forget_producer(broker_pid, state.producer_id)
+        if state.broker_monitor, do: Process.demonitor(state.broker_monitor, [:flush])
+        {:ok, collect_answers(%{state | broker_pid: nil, broker_monitor: nil})}
+    end
+  end
+
+  defp leave_segment(state), do: {:ok, state}
+
+  defp close_producer(broker_pid, producer_id) do
+    Pulsar.Broker.send_request(broker_pid, %Binary.CommandCloseProducer{producer_id: producer_id})
+  catch
+    :exit, {:timeout, _call} -> {:error, :timeout}
+    :exit, _reason -> {:error, :disconnected}
+  end
+
+  # A send error other than the seal's answers its caller, as it would have.
+  defp collect_answers(state) do
+    receive do
+      {kind, _answer} = answer when kind in [:send_receipt, :send_error] ->
+        {:noreply, state} = handle_info(answer, state)
+        collect_answers(state)
+    after
+      0 -> state
+    end
+  end
 
   defp reconnect(state, reason) do
     Logger.info(
@@ -686,9 +817,14 @@ defmodule Pulsar.Producer.Worker do
       for {_sequence_id, {callers, _metadata, _sent_at, _frame}} <- state.pending_frames, from <- callers, do: from
 
     batched = for {_message, from} <- state.batch, do: from
-    callers = Enum.uniq(pending) ++ batched
+    waiting = for {_payload, _opts, from, _taken_at} <- Enum.reverse(state.waiting), do: from
+    callers = Enum.uniq(pending) ++ batched ++ waiting
 
-    answer(%{state | pending_frames: %{}, batch: [], batched: 0, batch_started_at: nil}, callers, {:error, reason})
+    answer(
+      %{state | pending_frames: %{}, batch: [], batched: 0, batch_started_at: nil, waiting: []},
+      callers,
+      {:error, reason}
+    )
   end
 
   defp do_flush_batch(%{batch: []} = state), do: state
@@ -807,8 +943,9 @@ defmodule Pulsar.Producer.Worker do
   # A message waiting to be batched is owed an answer too, counted from when it was taken.
   defp oldest_send(%__MODULE__{} = state) do
     sent_ats = for {_sequence_id, {_callers, _metadata, sent_at, _frame}} <- state.pending_frames, do: sent_at
+    taken_ats = for {_payload, _opts, _from, taken_at} <- state.waiting, do: taken_at
 
-    Enum.min(sent_ats ++ List.wrap(state.batch_started_at), fn -> nil end)
+    Enum.min(sent_ats ++ taken_ats ++ List.wrap(state.batch_started_at), fn -> nil end)
   end
 
   defp expire_due_sends(%__MODULE__{} = state) do
@@ -823,7 +960,38 @@ defmodule Pulsar.Producer.Worker do
     |> Enum.sort()
     |> Enum.reduce(state, &expire_send/2)
     |> expire_due_batch(cutoff)
+    |> expire_waiting(cutoff)
   end
+
+  defp expire_waiting(state, cutoff) do
+    {due, waiting} = Enum.split_with(state.waiting, fn {_payload, _opts, _from, taken_at} -> taken_at <= cutoff end)
+
+    if due != [] do
+      Logger.warning(
+        "Producer #{state.producer_name} did not register within #{state.send_timeout}ms, failing #{length(due)} caller(s)"
+      )
+    end
+
+    answer(%{state | waiting: waiting}, Enum.map(due, &elem(&1, 2)), {:error, :send_timeout})
+  end
+
+  # Registered for the first time: what its router gave it meanwhile goes out, in order, except
+  # what has run out of time by its turn, which is answered instead of sent.
+  defp release_waiting(%__MODULE__{ready: true, waiting: [_ | _] = waiting} = state) do
+    waiting
+    |> Enum.reverse()
+    |> Enum.reduce(%{state | waiting: []}, fn {payload, opts, from, taken_at}, state ->
+      state = %{state | pending_messages: state.pending_messages - 1}
+
+      if overdue?(state, taken_at),
+        do: refuse(state, from, :send_timeout),
+        else: do_send(payload, opts, from, taken_at, state)
+    end)
+  end
+
+  defp release_waiting(state), do: state
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   defp expire_due_batch(%__MODULE__{batch_started_at: nil} = state, _cutoff), do: state
 
