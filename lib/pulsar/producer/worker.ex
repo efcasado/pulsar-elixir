@@ -224,11 +224,13 @@ defmodule Pulsar.Producer.Worker do
 
       # A sealed segment takes no more messages. What its worker holds goes back to its router,
       # which is told of the seal by the layout that replaces the segment.
-      # One the broker has since dropped is gone too: its layout reaches the router once the
-      # watch catches up, as after missing the seal.
+      # One the broker has since dropped is gone too, whether the lookup or the registration finds
+      # out: its layout reaches the router once the watch catches up, as after missing the seal.
+      {:error, {:lookup_failed, :TopicNotFound}} when is_integer(state.segment) ->
+        await_hand_back(state)
+
       {:error, {error, _msg}} when is_integer(state.segment) and error in [:TopicTerminatedError, :TopicNotFound] ->
-        Logger.debug("Segment #{state.segment} of #{state.base_topic} is sealed; waiting to hand back")
-        {:noreply, state}
+        await_hand_back(state)
 
       {:error, {:ProducerFenced, _msg} = reason} ->
         EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
@@ -626,6 +628,11 @@ defmodule Pulsar.Producer.Worker do
   end
 
   ## Private Functions
+
+  defp await_hand_back(state) do
+    Logger.debug("Segment #{state.segment} of #{state.base_topic} is sealed; waiting to hand back")
+    {:noreply, state}
+  end
 
   defp hand_back(state, router) do
     if state.send_timeout_timer, do: Process.cancel_timer(state.send_timeout_timer)

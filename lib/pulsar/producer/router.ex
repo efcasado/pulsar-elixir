@@ -24,7 +24,6 @@ defmodule Pulsar.Producer.Router do
   use GenServer
 
   alias Pulsar.Hash
-  alias Pulsar.Topology
 
   require Logger
 
@@ -250,13 +249,18 @@ defmodule Pulsar.Producer.Router do
     end
   end
 
-  # A supervisor that has gone reads as restarting to Topology, which cannot tell it from one
-  # between its workers.
-  defp partition_worker(supervisor) do
-    if is_pid(supervisor) and Process.alive?(supervisor), do: Topology.partition_worker(supervisor), else: :undefined
+  # Topology reads a supervisor that has gone as one between its workers. Here the difference
+  # matters: a supervisor that has gone was replaced, and the controller knows the new one.
+  defp partition_worker(supervisor) when is_pid(supervisor) do
+    case Supervisor.which_children(supervisor) do
+      [{_id, worker, :worker, _modules}] when is_pid(worker) -> worker
+      _restarting -> :restarting
+    end
   catch
     :exit, _reason -> :undefined
   end
+
+  defp partition_worker(_restarting_or_gone), do: :undefined
 
   # A segment the layout no longer lists as active is sealed. Its range waits until its worker
   # has handed back what it had not had acknowledged.
