@@ -456,7 +456,8 @@ Recovery happens at the narrowest useful boundary:
   remains available. Their state lives in the broker, which redelivers what they had not
   acknowledged.
 - A producer worker that loses its broker registers again in place: through a connection loss, a
-  connection that reconnects, or a broker that closes it, as a topic unload does. What it sent
+  connection that reconnects, a broker that closes it, as a topic unload does, or a broker that
+  fails to store what it sent, as the Java client treats one. What it sent
   and has not had acknowledged exists only in the client, so it keeps those sends and takes new
   ones meanwhile. Once registered, it sends them all again in order, under their sequence ids.
   No restart budget is spent. A registration it cannot recover from answers every send it holds

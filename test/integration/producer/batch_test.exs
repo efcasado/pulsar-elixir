@@ -273,6 +273,48 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       assert received |> Enum.map(&{&1.message_id.ledgerId, &1.message_id.entryId}) |> Enum.uniq() |> length() == 2
     end
 
+    # The broker reports an entry's error under its last sequence id, which for a batch is not the
+    # one the producer keeps it under.
+    @tag telemetry_listen: [@batch_published]
+    test "answers every caller of a batch the broker refuses, with the broker's reason" do
+      topic = @topic <> "-refused"
+      :ok = System.create_topic(topic)
+      :ok = System.set_max_message_size(topic, 1_024)
+
+      # The policy reaches the broker's topic shortly after it is set. A message over the limit,
+      # sent on its own by a producer that does not batch, tells when it has.
+      {:ok, probe} = Pulsar.Producer.start(topic, client: @client, name: "refused-probe")
+      :ok = Pulsar.Producer.await_ready(probe)
+      oversized = String.duplicate("x", 2_000)
+
+      Utils.wait_for(fn -> match?({:error, {:NotAllowedError, _}}, Pulsar.Producer.send(probe, oversized)) end,
+        timeout: 15_000
+      )
+
+      {:ok, producer} =
+        Pulsar.Producer.start(topic,
+          client: @client,
+          name: "refused-producer",
+          batch_enabled: true,
+          batch_size: 2,
+          flush_interval: 30_000
+        )
+
+      :ok = Pulsar.Producer.await_ready(producer)
+      [worker] = Topology.workers(producer)
+      producer_name = :sys.get_state(worker).producer_name
+
+      # Each fits the topic's limit, and the entry the two make does not.
+      refs = Enum.map(["a", "b"], &elem(Pulsar.Producer.send_async(producer, String.duplicate(&1, 600)), 1))
+
+      for ref <- refs do
+        assert {:error, {:NotAllowedError, _message}} = Pulsar.Producer.await(ref, 10_000)
+      end
+
+      # One entry carried both, the one the broker refused.
+      assert_batch_telemetry(count: 2, producer_name: producer_name)
+    end
+
     test "a delayed message keeps its delay, and flushes the batch it could not join" do
       {consumer_pid, producer_pid} =
         setup_producer_consumer("delayed", batch_size: 10, flush_interval: 30_000)

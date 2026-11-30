@@ -160,6 +160,12 @@ defmodule Pulsar.Producer do
   apply while it waits. If it cannot register again, every send it holds is answered with the
   reason.
 
+  A broker that fails to store a message, as when its storage is briefly unavailable, is treated
+  the same way: the producer registers again, after a short wait that grows while the broker keeps
+  failing, and sends again what it had not had acknowledged, as the Java client does. A broker that
+  refuses a message, such as one over the topic's size limit, answers every send in its entry with
+  `{:error, {:NotAllowedError, reason}}`.
+
   Calling `send/3` from the selected producer worker returns `{:error, :calling_self}`.
 
   `{:error, :send_timeout}` is the other shape: the broker did not acknowledge the message

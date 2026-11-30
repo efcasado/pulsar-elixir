@@ -45,6 +45,19 @@ defmodule Pulsar.Producer.SegmentTest do
       refute_replied(from)
     end
 
+    test "answers a refusal that reached it while it was away, rather than hand that send back", ctx do
+      {refused, state} = send_message(ctx.state, "refused")
+      [%{metadata: %{sequence_id: sequence_id}}] = published()
+      state = %{state | broker_pid: nil, reconnecting: true}
+
+      error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}
+      send(self(), {:send_error, error})
+
+      _state = seal(state)
+      assert_replied(refused, {:error, {:NotAllowedError, "no"}})
+      assert_received {:handed_back, _worker}
+    end
+
     test "says again that it has handed back, when told again", ctx do
       state = seal(ctx.state)
       assert_received {:handed_back, _worker}
