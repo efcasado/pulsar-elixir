@@ -340,8 +340,11 @@ can be replayed when a worker reattaches to the segment. A delivery that fails o
 can exhaust the segment's restart budget and eventually restart the client's consumer branch.
 
 **A producer routes through one process.** A `Pulsar.Producer` of a scalable topic watches the
-layout as a queue consumer does, except that it ignores a layout older than the last one its
-session applied: Pulsar 5.0.1 can deliver a session's first snapshot after a newer update. Its root has a `Pulsar.Producer.Router` beside the controller,
+layout as a queue consumer does, except for a layout older than the last one its session
+applied. Pulsar 5.0.1 can deliver a session's first snapshot after a newer update, and a topic
+created again starts its epochs over, so the controller cannot tell which it is. It watches the
+topic again instead, and the new session's first layout is the topic as it is now. Its root has
+a `Pulsar.Producer.Router` beside the controller,
 and a supervisor and worker for each active segment, with the child id
 `{:segment, id, {:producer, created_at}}`. Every send goes to the router, which forwards it to a
 segment's worker: a key to the active segment whose range holds its hash, a message without one
@@ -350,9 +353,10 @@ same way. A send and a change of layout are never concurrent, so each send is ro
 layout in force when the router takes it.
 
 The router keeps every send it forwards until the worker answers it, and relays the answer to the
-caller, who waits on the router. It answers `{:error, :send_timeout}` itself once a send's
-`:send_timeout` has passed since it first took it, so a send that moves between segments keeps
-one deadline. A worker that goes down fails what it had not had answered, as a partition's worker
+caller, who waits on the router. A segment's worker owns a send's deadline and its pending limit,
+as a partition's does. The router hands it the time it first took the send, so a send that moves
+between segments keeps one deadline. The router answers, and bounds, only the sends it holds
+itself. A worker that goes down fails what it had not had answered, as a partition's worker
 does. The router holds sends for its segment until its replacement is found under the segment's
 supervisor. A segment's supervisor that restarts has a new pid, which the router asks the
 controller for. `await_ready/2` waits for the router to know a worker for every active segment.
