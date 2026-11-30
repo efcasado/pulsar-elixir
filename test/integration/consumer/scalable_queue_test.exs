@@ -23,7 +23,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert started[0].base_topic == topic
     assert consumer |> Topology.workers() |> length() == 2
 
-    :ok = System.produce_payloads(topic, @payloads)
+    publish_keyed(topic, @payloads)
     deliveries = receive_messages(length(@payloads))
 
     assert deliveries |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
@@ -40,7 +40,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     workers = MapSet.new(Topology.workers(first) ++ Topology.workers(second))
     assert MapSet.size(workers) == 4
 
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
 
     deliveries = receive_messages(length(@payloads))
     assert deliveries |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
@@ -60,8 +60,10 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = QueueConsumer.await_ready(consumer, client: @client)
     assert consumer |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [0, 1, 2]
 
-    :ok = System.produce_payloads(topic, @payloads)
-    assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    publish_keyed(topic, @payloads)
+    deliveries = receive_messages(length(@payloads))
+    assert deliveries |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    assert deliveries |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [1, 2]
   end
 
   # Both need the broker to create the subscription on the segments a split adds, which the test
@@ -81,7 +83,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     controller = controller(consumer)
     :ok = :sys.suspend(controller)
     :ok = System.split_scalable_segment(topic, 0)
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
     :ok = :sys.resume(controller)
 
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [1, 2]
@@ -97,7 +99,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = QueueConsumer.stop(consumer, client: @client)
 
     :ok = System.split_scalable_segment(topic, 0)
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
 
     start_consumer(topic, "split-stopped-sub", initial_position: :latest)
     assert 3 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1, 2]
@@ -113,7 +115,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = System.merge_scalable_segments(topic, 0, 1)
     assert %{2 => _merged} = started_segments(1)
 
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
     deliveries = receive_messages(length(@payloads))
     assert deliveries |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
     assert deliveries |> Enum.map(& &1.segment) |> Enum.uniq() == [2]
@@ -122,7 +124,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   test "reads what was published before a split from the segment it sealed" do
     topic = @topic <> "-backlog"
     :ok = System.create_scalable_topic(topic)
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
     :ok = System.split_scalable_segment(topic, 0)
 
     start_consumer(topic, "backlog-sub")
@@ -156,13 +158,13 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     consumer = start_consumer(topic, "ack-sub")
     started_segments(2)
 
-    :ok = System.produce_payloads(topic, @payloads)
-    receive_messages(length(@payloads))
+    publish_keyed(topic, @payloads)
+    assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [0, 1]
     :ok = QueueConsumer.stop(consumer, client: @client)
 
     start_consumer(topic, "ack-sub")
     started_segments(2)
-    :ok = System.produce_payloads(topic, ["after-restart"])
+    publish(topic, ["after-restart"])
 
     assert [%{payload: "after-restart"}] = receive_messages(1)
     refute_receive {:consumer, _worker, _message}, 1_000
@@ -216,7 +218,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = QueueConsumer.await_ready(:declared_queue, client: client, timeout: 30_000)
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1]
 
-    :ok = System.produce_payloads(topic, @payloads)
+    publish(topic, @payloads)
     assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
 
     # The registry going takes the consumer branch with it, and Bootstrap declares the queue
@@ -255,6 +257,13 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
     assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 10_000
   end
+
+  # Without keys, so each goes to whichever active segment the producer picks.
+  defp publish(topic, payloads), do: Utils.seed_topic(topic, payloads, client: @client)
+
+  # Each payload its own key, for a test that needs both halves of the hash range to get messages
+  # on every run: msg-2 and msg-3 hash into the upper half, the others into the lower.
+  defp publish_keyed(topic, payloads), do: Utils.seed_topic(topic, Enum.map(payloads, &{&1, &1}), client: @client)
 
   defp start_consumer(topic, subscription, opts \\ []) do
     opts = Keyword.merge([client: @client, initial_position: :earliest, init_args: [forward_to: self()]], opts)

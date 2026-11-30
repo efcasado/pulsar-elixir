@@ -45,18 +45,6 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
     assert %{"autoScale" => %{"policy" => %{"enabled" => false}}} = System.scalable_topic_stats(topic)
   end
 
-  # produce_messages/3 fails unless the broker acknowledges every message.
-  test "produces keyed messages to a scalable topic" do
-    topic = @topic <> "-produce"
-    :ok = System.create_scalable_topic(topic, 2)
-    assert %{"storageSize" => 0} = System.scalable_topic_stats(topic)
-
-    :ok = System.produce_messages(topic, [{"key-1", "msg-1"}, {"key-2", "msg-2"}])
-
-    assert %{"storageSize" => size} = System.scalable_topic_stats(topic)
-    assert size > 0
-  end
-
   defp active_segments(segments) do
     segments
     |> Map.values()
