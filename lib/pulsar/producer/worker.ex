@@ -753,9 +753,20 @@ defmodule Pulsar.Producer.Worker do
     state = collect_receipts(state)
 
     case closed do
-      {:error, :timeout} -> %{state | producer_id: System.unique_integer([:positive, :monotonic])}
+      {:error, :timeout} -> readdress(state, System.unique_integer([:positive, :monotonic]))
       _closed_or_disconnected -> state
     end
+  end
+
+  # What it has not had acknowledged is sent again under the new producer id, or the broker would
+  # take it for the producer it is closing.
+  defp readdress(state, producer_id) do
+    pending =
+      Map.new(state.pending_frames, fn {sequence_id, {callers, metadata, sent_at, frame}} ->
+        {sequence_id, {callers, metadata, sent_at, Protocol.readdress(frame, producer_id)}}
+      end)
+
+    %{state | producer_id: producer_id, pending_frames: pending}
   end
 
   defp collect_receipts(state) do

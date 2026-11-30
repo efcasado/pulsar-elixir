@@ -144,27 +144,6 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
-  # A topic-level limit below the broker's, which the broker enforces on each entry it stores.
-  def set_max_message_size(topic, bytes) do
-    broker = broker()
-
-    command = [
-      "bin/pulsar-admin",
-      "--admin-url",
-      broker.admin_url,
-      "topicPolicies",
-      "set-max-message-size",
-      "--max-message-size",
-      "#{bytes}",
-      topic
-    ]
-
-    case docker_exec(command) do
-      {_output, 0} -> :ok
-      {output, code} -> raise "setting the max message size of #{topic} failed (exit #{code}): #{output}"
-    end
-  end
-
   def unload_topic(topic) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "topics", "unload", topic]

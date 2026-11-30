@@ -120,6 +120,15 @@ defmodule Pulsar.Protocol do
   def encode_batch(command_send, message_metadata, payload),
     do: encode_message(command_send, message_metadata, payload, true)
 
+  @doc false
+  # The same frame, sent by another producer: only its command changes. The checksum covers the
+  # metadata and payload, which stay as they were.
+  @spec readdress(binary(), non_neg_integer()) :: binary()
+  def readdress(<<_size::32, command_size::32, command::binary-size(command_size), rest::binary>>, producer_id) do
+    base = Binary.BaseCommand.decode(command)
+    frame(Binary.BaseCommand.encode(%{base | send: %{base.send | producer_id: producer_id}}), rest)
+  end
+
   defp encode_message(command_send, message_metadata, payload, batch?) do
     frame(encode_base_command(command_send), message_part(message_metadata, payload, batch?))
   end

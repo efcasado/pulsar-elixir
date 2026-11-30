@@ -106,14 +106,21 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     # The broker may still be closing it, and would answer the same producer id with that producer.
     @tag timeout: 15_000
-    test "from such a broker registers under a new producer id when the close times out", ctx do
-      silent = spawn_link(fn -> receive do: (:never -> :ok) end)
-      state = %{ctx.state | broker_pid: silent}
-      error = %Binary.CommandSendError{sequence_id: 1, error: :PersistenceError, message: "storage down"}
+    test "from such a broker registers under a new producer id when the close times out, and sends under it",
+         ctx do
+      {_from, state} = send_message(ctx.state, "pending")
+      [%{metadata: %{sequence_id: sequence_id}}] = published()
 
-      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      silent = spawn_link(fn -> receive do: (:never -> :ok) end)
+      error = %Binary.CommandSendError{sequence_id: sequence_id, error: :PersistenceError, message: "storage down"}
+      {:noreply, state} = Worker.handle_info({:send_error, error}, %{state | broker_pid: silent})
+
       refute state.producer_id == ctx.state.producer_id
       assert state.reconnecting
+
+      _state = registered(state, ctx.broker)
+      assert [%{command: command, metadata: %{sequence_id: ^sequence_id}}] = published()
+      assert command.producer_id == state.producer_id
     end
 
     test "a chunk the broker stores starts the wait over", ctx do
