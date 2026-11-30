@@ -55,7 +55,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:started, exclusive, %{segment: 0, subscription_type: :exclusive}}, 15_000
     on_exit(fn -> StreamConsumer.stop(first, client: @client) end)
 
-    :ok = System.produce_messages(topic, [{"key", "before-rebalance"}])
+    publish(topic, [{"key", "before-rebalance"}])
     assert_receive {:delivered, ^exclusive, %{payload: "before-rebalance", message_id: id}}, 15_000
 
     handler = {__MODULE__, self()}
@@ -79,9 +79,11 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:started, worker2, %{segment: 0, subscription_type: :key_shared}}, 15_000
     refute worker1 == worker2
 
-    :ok = System.produce_messages(topic, [{"key", "first"}, {"key", "second"}])
-    assert_receive {:delivered, worker, %{payload: "first"}}, 15_000
-    assert_receive {:delivered, ^worker, %{payload: "second", message_id: id}}, 15_000
+    publish(topic, [{"key", "first"}, {"key", "second"}])
+    # The next two deliveries, in the order they arrived: one worker, the key's order.
+    assert_receive {:delivered, worker, first}, 15_000
+    assert_receive {:delivered, ^worker, %{message_id: id} = second}, 15_000
+    assert {first.payload, second.payload} == {"first", "second"}
     assert worker in [worker1, worker2]
     assert :ok = StreamConsumer.ack(worker, id)
     refute_receive {:delivered, _worker, %{payload: "before-rebalance"}}, 300
@@ -94,11 +96,11 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
 
     assert_receive {:started, predecessor, %{segment: 0, subscription_type: :exclusive}}, 15_000
-    :ok = System.produce_messages(topic, [{"key", "before-split"}])
+    publish(topic, [{"key", "before-split"}])
     assert_receive {:delivered, ^predecessor, %{payload: "before-split", message_id: id}}, 15_000
 
     :ok = System.split_scalable_segment(topic, 0)
-    :ok = System.produce_messages(topic, [{"key", "after-split"}])
+    publish(topic, [{"key", "after-split"}])
     refute_receive {:delivered, _worker, %{payload: "after-split"}}, 500
 
     assert :ok = StreamConsumer.ack(predecessor, id)
@@ -125,7 +127,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     log =
       capture_log([level: :error], fn ->
-        :ok = System.produce_messages(topic, [{"key", payload}, {"key", "second"}])
+        publish(topic, [{"key", payload}, {"key", "second"}])
 
         assert_receive {:delivered, ^original, %{payload: ^payload, message_id: id}}, 15_000
 
@@ -170,6 +172,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert log =~ "Exclusive consumer is already connected"
     assert_receive {:retry_subscribe, backoff, ^deadline} when backoff > 1_500, 5_000
   end
+
+  defp publish(topic, messages), do: Utils.seed_topic(topic, messages, client: @client)
 
   defp start_stream(topic, name) do
     {:ok, consumer} =

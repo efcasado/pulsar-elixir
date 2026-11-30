@@ -23,7 +23,9 @@ defmodule Pulsar.Test.Support.Utils do
   every one.
 
   A message is a payload, or a `{partition_key, payload}` pair for a topic whose tests care
-  which partition or which key a message lands under. Ids come back in the order the messages
+  which partition, segment or key a message lands under. A scalable topic (`topic://`) is seeded
+  the same way, as long as `:producer_opts` leaves batching off, as it is by default: its
+  producer does not batch yet. Ids come back in the order the messages
   were handed over, which is the order the producer publishes them in.
 
   The sends are in flight together rather than one at a time, so seeding a topic costs about a
@@ -34,8 +36,9 @@ defmodule Pulsar.Test.Support.Utils do
   that seeks by timestamp needs them stamped apart, and publishes its own rather than using
   this.
 
-  The producer is stopped once the messages are in: it has no work left, and a test that goes on
-  to terminate the topic would otherwise leave it being restarted into a topic that is gone.
+  The producer is stopped once the messages are in, or once seeding fails: it has no work left,
+  and a test that goes on to terminate the topic would otherwise leave it being restarted into a
+  topic that is gone.
 
   ## Options
     - `:client` - the client to publish through (required)
@@ -48,9 +51,10 @@ defmodule Pulsar.Test.Support.Utils do
     producer_opts = Keyword.get(opts, :producer_opts, [])
 
     {:ok, producer} = Pulsar.Producer.start(topic, [client: client, name: name] ++ producer_opts)
-    :ok = Pulsar.Producer.await_ready(producer)
 
-    message_ids =
+    try do
+      :ok = Pulsar.Producer.await_ready(producer)
+
       messages
       |> Enum.map(fn message ->
         {payload, send_opts} = publish(message)
@@ -61,10 +65,11 @@ defmodule Pulsar.Test.Support.Utils do
         {:ok, message_id} = Pulsar.Producer.await(ref)
         message_id
       end)
-
-    :ok = Pulsar.Producer.stop(producer)
-
-    message_ids
+    after
+      # Also when seeding fails, so that the producer does not go on in the shared client. By name,
+      # which a root that restarted meanwhile is registered under too.
+      Pulsar.Producer.stop(name, client: client)
+    end
   end
 
   defp publish({key, payload}), do: {payload, [partition_key: key]}
