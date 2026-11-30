@@ -110,7 +110,7 @@ it is carried across:
 | | Value |
 | --- | --- |
 | Payload | Unchanged |
-| Key and ordering key | The origin's, so a `:key_shared` dead letter consumer partitions as the origin did |
+| Key and ordering key | The origin's, so a `:key_shared` dead letter consumer partitions as the origin did. A message published without a key, in a batch whose first message had one, was dispatched on the origin by that key, and is republished without one, as the Java client republishes it |
 | Properties | The origin's, plus the two below |
 | Event time | The origin's |
 | `REAL_TOPIC` | The topic the message was consumed from, spelled as the consumer was configured; the partition for a partitioned consumer |

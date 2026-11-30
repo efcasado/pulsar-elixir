@@ -68,6 +68,41 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       end
     end
 
+    # The entry carries the first message's key, for Key_Shared to dispatch on. A message that set
+    # none of its own reads as having none, as through the Java client.
+    test "a message without a key or properties reads as having none, though the first has them" do
+      {consumer_pid, producer_pid} =
+        setup_producer_consumer("keyless-member", batch_size: 2, flush_interval: 30_000)
+
+      {:ok, keyed} =
+        Pulsar.Producer.send_async(producer_pid, "keyed",
+          partition_key: "key-1",
+          ordering_key: "ordered-1",
+          properties: %{"a" => "1"}
+        )
+
+      {:ok, keyless} = Pulsar.Producer.send_async(producer_pid, "keyless")
+      assert {:ok, _message_id} = Pulsar.Producer.await(keyed, 10_000)
+      assert {:ok, _message_id} = Pulsar.Producer.await(keyless, 10_000)
+
+      by_payload = consumer_pid |> assert_messages_received(["keyed", "keyless"]) |> Map.new(&{&1.payload, &1})
+      %{"keyed" => keyed_message, "keyless" => keyless_message} = by_payload
+
+      # One entry, carrying the first message's key.
+      assert {keyed_message.message_id.ledgerId, keyed_message.message_id.entryId} ==
+               {keyless_message.message_id.ledgerId, keyless_message.message_id.entryId}
+
+      assert keyless_message.raw.metadata.partition_key == "key-1"
+      assert keyless_message.raw.metadata.ordering_key == "ordered-1"
+
+      assert Pulsar.Message.key(keyed_message) == "key-1"
+      assert Pulsar.Message.ordering_key(keyed_message) == "ordered-1"
+      assert Pulsar.Message.properties(keyed_message) == %{"a" => "1"}
+      assert Pulsar.Message.key(keyless_message) == nil
+      assert Pulsar.Message.ordering_key(keyless_message) == nil
+      assert Pulsar.Message.properties(keyless_message) == %{}
+    end
+
     @tag telemetry_listen: [@batch_published]
     test "key-based batching gives every key an entry of its own, not just the first" do
       {consumer_pid, producer_pid} =

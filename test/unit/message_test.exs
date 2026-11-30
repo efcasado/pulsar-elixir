@@ -107,9 +107,11 @@ defmodule Pulsar.MessageTest do
       assert Message.producer_name(message) == "orders-api"
     end
 
-    # proto2 renders "unset" as nil, 0 or [] depending on the field, and all three have to
-    # fall through to the message that carried the batch.
-    test "falls back to the carrying message for what a batch entry does not set" do
+    # proto2 renders an unset event time as 0, which has to fall through to the message that
+    # carried the batch. The keys and properties do not: the carrying message has the batch's
+    # first message's, as the Java client and this producer write it, and the Java client reads
+    # a batch entry that sets none as having none.
+    test "falls back to the carrying message for the event time only" do
       message = %Message{
         raw: %{
           metadata:
@@ -123,10 +125,10 @@ defmodule Pulsar.MessageTest do
         }
       }
 
-      assert Message.key(message) == "batch"
-      assert Message.ordering_key(message) == "ordered"
+      assert Message.key(message) == nil
+      assert Message.ordering_key(message) == nil
       assert Message.event_time(message) == 1_699_999_999_000
-      assert Message.properties(message) == %{"trace-id" => "abc"}
+      assert Message.properties(message) == %{}
     end
 
     test "reads a chunked message as one message rather than a list" do
