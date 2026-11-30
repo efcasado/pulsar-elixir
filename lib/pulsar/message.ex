@@ -141,8 +141,8 @@ defmodule Pulsar.Message do
   @doc """
   Returns the message's partition key, or `nil` when it has none.
 
-  A batched message carries its own key, so this reads that one and falls back to the key on
-  the entry it arrived in.
+  A batched message carries its own key, and has none if it does not. The entry it arrived in
+  can carry the key of its batch's first message, which is not this one's.
 
   ## Examples
 
@@ -151,13 +151,13 @@ defmodule Pulsar.Message do
       "message"
   """
   @spec key(t()) :: String.t() | nil
-  def key(%__MODULE__{} = message), do: per_message(message, :partition_key)
+  def key(%__MODULE__{} = message), do: own(message, :partition_key)
 
   @doc """
   Returns the message's ordering key, or `nil` when it has none.
   """
   @spec ordering_key(t()) :: binary() | nil
-  def ordering_key(%__MODULE__{} = message), do: per_message(message, :ordering_key)
+  def ordering_key(%__MODULE__{} = message), do: own(message, :ordering_key)
 
   @doc """
   Returns the user properties published with the message, as a map.
@@ -174,7 +174,7 @@ defmodule Pulsar.Message do
   @spec properties(t()) :: %{String.t() => String.t()}
   def properties(%__MODULE__{} = message) do
     message
-    |> per_message(:properties)
+    |> own(:properties)
     |> List.wrap()
     |> Map.new(&{&1.key, &1.value})
   end
@@ -242,15 +242,26 @@ defmodule Pulsar.Message do
     end
   end
 
-  # A batched message carries its own key, properties and times; one delivered on its own carries
-  # them in the entry's metadata. Chunks of one message all repeat the same values.
+  # A batched message's keys and properties are its own, read from it alone, as the Java client
+  # reads them. The entry of a batch can carry the keys of its first message, as the Java client
+  # and Pulsar.Producer's default batching write it, so that Key_Shared has a key to dispatch it
+  # by; a scalable topic's batches carry none. A message delivered on its own carries them in the
+  # entry's metadata, which is its own. Chunks of one message all repeat the same values.
+  defp own(message, key) do
+    case single_metadata(message) do
+      nil -> message |> metadata() |> field(key)
+      single -> field(single, key)
+    end
+  end
+
+  # A batched message's times fall back to the entry's when it sets none, as in the Java client.
   #
   # A message that set nothing decodes to whatever proto2 renders for that field kind: nil for
-  # an optional with no default, 0 for one with a numeric default, [] for a repeated field. All
-  # three mean "not set here, ask the entry", as they do in the Java client.
+  # an optional with no default, 0 for one with a numeric default. Both mean "not set here, ask
+  # the entry".
   defp per_message(message, key) do
     case message |> single_metadata() |> field(key) do
-      unset when unset in [nil, 0, []] -> message |> metadata() |> field(key)
+      unset when unset in [nil, 0] -> message |> metadata() |> field(key)
       value -> value
     end
   end
