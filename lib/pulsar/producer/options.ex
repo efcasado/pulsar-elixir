@@ -85,6 +85,9 @@ defmodule Pulsar.Producer.Options do
       its own key. It regroups the batch — order holds within a key, not across them — and
       suits a small key space: `:batch_size` caps the whole batch, so mostly unique keys leave
       an entry per message and batching only adds overhead.
+
+      A scalable topic (`topic://`) batches by entry bucket instead, and takes only `:default`:
+      see the [Scalable Topics](scalable_topics.md) guide.
       """
     ],
     flush_interval: [
@@ -211,9 +214,9 @@ defmodule Pulsar.Producer.Options do
 
   # A scalable topic routes each key to a segment by its own hash, and has its own producer on each
   # segment, which an exclusive access mode would make one producer per segment rather than per
-  # topic. A batch must not mix the entry buckets a stream consumer can be assigned, which this
-  # producer does not batch by yet. The chunks of a message without a key would fall in different
-  # entry buckets, so a stream consumer could not put them back together.
+  # topic. It batches by entry bucket, so that a batch never mixes the buckets a stream consumer
+  # can be assigned, rather than by the batch builder. The chunks of a message without a key would
+  # fall in different entry buckets, so a stream consumer could not put them back together.
   defp validate_scalable(opts) do
     cond do
       opts[:hashing_scheme] != Hash.default_scheme() ->
@@ -222,8 +225,8 @@ defmodule Pulsar.Producer.Options do
       opts[:access_mode] != :shared ->
         refuse(:access_mode, opts[:access_mode], "a scalable topic (topic://) is published to with :shared access only")
 
-      opts[:batch_enabled] ->
-        refuse(:batch_enabled, true, "batching is not supported on a scalable topic (topic://) yet")
+      opts[:batch_enabled] and opts[:batch_builder] != :default ->
+        refuse(:batch_builder, opts[:batch_builder], "a scalable topic (topic://) batches by entry bucket")
 
       opts[:chunking_enabled] ->
         refuse(:chunking_enabled, true, "chunking is not supported on a scalable topic (topic://) yet")

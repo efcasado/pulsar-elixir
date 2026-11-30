@@ -56,6 +56,83 @@ defmodule Pulsar.Producer.BatchTest do
     end
   end
 
+  # Entry hashes from the Pulsar 5.0.1 test vectors in hash_test.exs, in the four buckets a new
+  # segment is given.
+  @splits [16_384, 32_768, 49_152]
+
+  describe "a scalable topic's segment" do
+    setup ctx do
+      %{state: %{ctx.state | segment: 0, entry_bucket_splits: @splits}}
+    end
+
+    test "publishes one entry per entry bucket, stamped with the hashes its messages span", ctx do
+      flush(ctx.state, [
+        [partition_key: "orders-1"],
+        [partition_key: "a"],
+        [partition_key: "tenant-42"],
+        [partition_key: "key"]
+      ])
+
+      assert [first, second] = published()
+      assert payloads_in_batch(first.payload) == ["msg-0", "msg-2"]
+      assert {first.metadata.entry_hash_min, first.metadata.entry_hash_max} == {8_698, 9_142}
+      assert payloads_in_batch(second.payload) == ["msg-1", "msg-3"]
+      assert {second.metadata.entry_hash_min, second.metadata.entry_hash_max} == {27_058, 27_204}
+    end
+
+    test "puts messages without a key in the first bucket", ctx do
+      flush(ctx.state, [[], [partition_key: "hello"], []])
+
+      assert [keyless, keyed] = published()
+      assert payloads_in_batch(keyless.payload) == ["msg-0", "msg-2"]
+      assert {keyless.metadata.entry_hash_min, keyless.metadata.entry_hash_max} == {0, 0}
+      assert {keyed.metadata.entry_hash_min, keyed.metadata.entry_hash_max} == {64_071, 64_071}
+    end
+
+    test "gives its entry no key, so that a message without one reads as having none", ctx do
+      flush(ctx.state, [[partition_key: "orders-1"], []])
+
+      assert [entry] = published()
+      assert {entry.metadata.partition_key, entry.metadata.ordering_key} == {nil, nil}
+      assert keys_in_batch(entry.payload) == ["orders-1", nil]
+    end
+
+    test "buckets a message by its ordering key when it carries one", ctx do
+      flush(ctx.state, [[ordering_key: "a", partition_key: "hello"], [partition_key: "key"]])
+
+      assert [entry] = published()
+      assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {27_058, 27_204}
+    end
+
+    test "publishes one stamped entry when its segment has a single bucket", ctx do
+      flush(%{ctx.state | entry_bucket_splits: []}, [[partition_key: "orders-1"], [partition_key: "hello"]])
+
+      assert [entry] = published()
+      assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {8_698, 64_071}
+    end
+
+    test "batches by bucket whatever its batch builder", ctx do
+      flush(key_based(ctx.state), [[partition_key: "a"], [partition_key: "key"]])
+
+      assert [entry] = published()
+      assert entry.metadata.num_messages_in_batch == 2
+    end
+
+    test "counts a batch's deadline from the oldest send its router took", ctx do
+      taken_at = System.monotonic_time(:millisecond) - 5_000
+      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at}, ctx.state)
+
+      assert state.batch_started_at == taken_at
+    end
+  end
+
+  test "a partition's batch carries no entry hashes", ctx do
+    flush(ctx.state, [[partition_key: "a"]])
+
+    assert [entry] = published()
+    assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {nil, nil}
+  end
+
   describe "key-based batching" do
     test "publishes one entry per key, each carrying its own", ctx do
       flush(key_based(ctx.state), [

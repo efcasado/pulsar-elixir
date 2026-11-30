@@ -7,6 +7,7 @@ defmodule Pulsar.Producer.Worker do
   use GenServer
 
   alias Pulsar.Backoff
+  alias Pulsar.Hash
   alias Pulsar.Producer.EpochStore
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -66,10 +67,12 @@ defmodule Pulsar.Producer.Worker do
     :flush_interval,
     :schema,
     :schema_version,
-    # The segment of a scalable topic this worker publishes to, the sends its router gave it
-    # before it first registered, newest first, and whether the segment has been sealed and the
-    # worker has handed back what it had not had acknowledged. See Pulsar.Producer.Router.
+    # The segment of a scalable topic this worker publishes to, its entry-bucket splits, the sends
+    # its router gave it before it first registered, newest first, and whether the segment has
+    # been sealed and the worker has handed back what it had not had acknowledged. See
+    # Pulsar.Producer.Router.
     :segment,
+    {:entry_bucket_splits, []},
     {:waiting, []},
     {:sealed, false}
   ]
@@ -355,31 +358,34 @@ defmodule Pulsar.Producer.Worker do
   defp drop_chunks_of(pending, %{uuid: uuid}), do: Map.reject(pending, &chunk_of?(&1, uuid))
   defp drop_chunks_of(pending, _metadata), do: pending
 
-  defp publish_or_batch(payload, opts, from, _taken_at, %{batch_enabled: true} = state) do
+  defp publish_or_batch(payload, opts, from, taken_at, %{batch_enabled: true} = state) do
     if delayed?(opts) do
       # A delay names the entry and SingleMessageMetadata has no field for one, so this cannot
       # ride in a batch. What is pending goes first, or it would overtake earlier messages.
-      send_unbatched(payload, opts, from, now(), do_flush_batch(state))
+      send_unbatched(payload, opts, from, taken_at, do_flush_batch(state))
     else
-      add_to_batch(payload, opts, from, state)
+      add_to_batch(payload, opts, from, taken_at, state)
     end
   end
 
   defp publish_or_batch(payload, opts, from, taken_at, state), do: send_unbatched(payload, opts, from, taken_at, state)
 
-  defp add_to_batch(payload, opts, from, state) do
+  defp add_to_batch(payload, opts, from, taken_at, state) do
     message = %{
       payload: payload,
       partition_key: Keyword.get(opts, :partition_key),
       ordering_key: Keyword.get(opts, :ordering_key),
       properties: Keyword.get(opts, :properties),
-      event_time: Keyword.get(opts, :event_time)
+      event_time: Keyword.get(opts, :event_time),
+      taken_at: taken_at
     }
 
     state = park_send(state)
     new_batch = [{message, from} | state.batch]
     new_batched = state.batched + 1
-    started_at = state.batch_started_at || System.monotonic_time(:millisecond)
+    # Each message keeps the time it was taken, which for one a router took a while ago is older
+    # than the rest. The batch's clock is its oldest, to schedule the timer by.
+    started_at = min(state.batch_started_at || taken_at, taken_at)
 
     state = %{state | batch: new_batch, batched: new_batched, batch_started_at: started_at}
 
@@ -645,6 +651,9 @@ defmodule Pulsar.Producer.Worker do
         reconnecting: false,
         pending_frames: %{},
         waiting: [],
+        batch: [],
+        batched: 0,
+        batch_started_at: nil,
         pending_messages: 0,
         send_timeout_timer: nil
     }
@@ -833,7 +842,7 @@ defmodule Pulsar.Producer.Worker do
     new_state =
       state.batch
       |> Enum.reverse()
-      |> batch_entries(state.batch_builder)
+      |> batch_entries(builder(state))
       |> Enum.reduce(state, &publish_batch/2)
 
     %{new_state | batch: [], batched: 0, batch_started_at: nil}
@@ -850,12 +859,45 @@ defmodule Pulsar.Producer.Worker do
     |> Enum.map(&Map.fetch!(grouped, &1))
   end
 
+  # A segment of a scalable topic keeps each entry within one entry bucket, as PIP-486 has
+  # producers do, so that the broker can dispatch a whole entry to the consumer owning its bucket.
+  # Each message's key is in one bucket, so a key's messages stay in one entry, in order.
+  defp batch_entries(batch, {:entry_buckets, splits}) do
+    grouped = Enum.group_by(batch, &bucket_of(splits, entry_hash(&1)))
+
+    batch
+    |> Enum.map(&bucket_of(splits, entry_hash(&1)))
+    |> Enum.uniq()
+    |> Enum.map(&Map.fetch!(grouped, &1))
+  end
+
   defp batch_entries(batch, :default), do: [batch]
+
+  defp builder(%__MODULE__{segment: segment} = state) when is_integer(segment),
+    do: {:entry_buckets, state.entry_bucket_splits}
+
+  defp builder(state), do: state.batch_builder
 
   defp batch_key({message, _from}), do: message.ordering_key || message.partition_key
 
+  # The low 16 bits of the key's Murmur3 hash, as the Java client computes it. A message without a
+  # key is in the first bucket.
+  defp entry_hash(message) do
+    case batch_key(message) do
+      nil -> 0
+      key -> Hash.entry_bucket_hash(key)
+    end
+  end
+
+  # The number of splits at or below the hash: the splits are the ascending start hashes of every
+  # bucket after the first.
+  defp bucket_of(splits, hash), do: Enum.count(splits, &(&1 <= hash))
+
   defp publish_batch(batch, state) do
     messages = Enum.map(batch, fn {message, _from} -> message end)
+    # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
+    # held: a batch split by bucket gives each entry its own.
+    sent_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
     callers = Enum.map(batch, fn {_message, from} -> from end)
     messages_count = length(messages)
     [first_message | _] = messages
@@ -898,6 +940,8 @@ defmodule Pulsar.Producer.Worker do
       schema_version: state.schema_version
     }
 
+    message_metadata = stamp_entry_hashes(message_metadata, batch, state)
+
     compressed_payload = maybe_compress(message_metadata, single_messages_payload, state.compression_level)
 
     encoded_frame = Protocol.encode_batch(command_send, message_metadata, compressed_payload)
@@ -910,9 +954,9 @@ defmodule Pulsar.Producer.Worker do
           Map.put(producer_metadata(state), :sequence_id, sequence_id)
         )
 
-        # Keyed on the first id, which is the one the receipt comes back on. It keeps the clock
-        # it started in the batch, or flushing would hand every message it carries a fresh one.
-        new_pending = Map.put(state.pending_frames, sequence_id, {callers, nil, state.batch_started_at, encoded_frame})
+        # Keyed on the first id, which is the one the receipt comes back on. It keeps the time its
+        # oldest message was taken, or flushing would hand every message it carries a fresh one.
+        new_pending = Map.put(state.pending_frames, sequence_id, {callers, nil, sent_at, encoded_frame})
 
         maybe_schedule_send_timeout(%{state | sequence_id: highest_sequence_id, pending_frames: new_pending})
 
@@ -923,6 +967,17 @@ defmodule Pulsar.Producer.Worker do
         answer(state, callers, {:error, reason})
     end
   end
+
+  # The range of entry hashes an entry of a scalable topic's segment carries, for the broker to
+  # dispatch it by. An entry holds one bucket, so the range lies within it. It carries no key of
+  # its own: the broker dispatches it by the range, and a bucket can hold messages with different
+  # keys or none, which would otherwise read as having the first message's.
+  defp stamp_entry_hashes(metadata, batch, %__MODULE__{segment: segment}) when is_integer(segment) do
+    {first, last} = batch |> Enum.map(&entry_hash/1) |> Enum.min_max()
+    %{metadata | entry_hash_min: first, entry_hash_max: last, partition_key: nil, ordering_key: nil}
+  end
+
+  defp stamp_entry_hashes(metadata, _batch, _state), do: metadata
 
   # One timer, aimed at the oldest send: every send shares the timeout, so that one expires first.
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
@@ -1014,11 +1069,18 @@ defmodule Pulsar.Producer.Worker do
 
   defp expire_due_batch(%__MODULE__{batch_started_at: started_at} = state, cutoff) when started_at > cutoff, do: state
 
-  defp expire_due_batch(%__MODULE__{} = state, _cutoff) do
-    callers = Enum.map(state.batch, fn {_message, from} -> from end)
+  # Only the messages whose own time has run out: the rest wait for the flush.
+  defp expire_due_batch(%__MODULE__{} = state, cutoff) do
+    {due, waiting} = Enum.split_with(state.batch, fn {message, _from} -> message.taken_at <= cutoff end)
+    callers = Enum.map(due, fn {_message, from} -> from end)
     report_batch_timeout(length(callers), state)
+    started_at = waiting |> Enum.map(fn {message, _from} -> message.taken_at end) |> Enum.min(fn -> nil end)
 
-    answer(%{state | batch: [], batched: 0, batch_started_at: nil}, callers, {:error, :send_timeout})
+    answer(
+      %{state | batch: waiting, batched: length(waiting), batch_started_at: started_at},
+      callers,
+      {:error, :send_timeout}
+    )
   end
 
   defp expire_send(sequence_id, state) do

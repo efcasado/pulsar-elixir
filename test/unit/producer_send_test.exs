@@ -125,18 +125,39 @@ defmodule Pulsar.Producer.SendTest do
       assert state.batch_started_at
     end
 
-    test "hands a flushed batch the clock it started on, not a fresh one", ctx do
+    test "hands a flushed batch the time its oldest message was taken, not a fresh one", ctx do
       state = %{ctx.state | batch_enabled: true, batch_size: 2}
 
       {_first, state} = send_message(state, "a")
 
       # As if the first message had been sitting in the batch for a second.
-      started_at = state.batch_started_at - 1_000
-      {_second, state} = send_message(%{state | batch_started_at: started_at}, "b")
+      [{message, from}] = state.batch
+      taken_at = message.taken_at - 1_000
+      state = %{state | batch: [{%{message | taken_at: taken_at}, from}], batch_started_at: taken_at}
+      {_second, state} = send_message(state, "b")
 
       assert [{_sequence_id, {_callers, _metadata, sent_at, _frame}}] = Map.to_list(state.pending_frames)
-      assert sent_at == started_at
+      assert sent_at == taken_at
       assert is_nil(state.batch_started_at)
+    end
+
+    test "answers only the batched messages whose own time has run out", ctx do
+      state = %{ctx.state | batch_enabled: true, batch_size: 100, send_timeout: 1_000}
+      {old, state} = send_message(state, "old")
+      {_fresh, state} = send_message(state, "fresh")
+
+      # As if the first had been waiting for longer than the timeout.
+      [{fresh_message, fresh_from}, {old_message, old_from}] = state.batch
+      taken_at = old_message.taken_at - 2_000
+      batch = [{fresh_message, fresh_from}, {%{old_message | taken_at: taken_at}, old_from}]
+
+      {:noreply, state} = Worker.handle_info(:expire_sends, %{state | batch: batch, batch_started_at: taken_at})
+
+      assert_replied(old, {:error, :send_timeout})
+      refute_received {_ref, {:error, :send_timeout}}
+      assert [{%{payload: "fresh"}, _from}] = state.batch
+      assert state.batch_started_at == fresh_message.taken_at
+      assert state.pending_messages == 1
     end
 
     test "schedules nothing when the timeout is off", ctx do
