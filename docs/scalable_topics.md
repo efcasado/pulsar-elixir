@@ -49,10 +49,21 @@ Every send to a scalable topic goes through that one process, so a producer that
 been sent its first layout answers `{:error, :not_ready}` through `Pulsar.Producer.await/2`
 rather than from `send_async/3` itself. `Pulsar.Producer.await_ready/2` waits for it.
 
-A scalable topic's producer does not batch or chunk messages yet, and refuses `:batch_enabled`
-and `:chunking_enabled`. It routes keys by the segment hash, so it refuses a `:hashing_scheme`,
-and it publishes with `:shared` access only. A `segment://` topic is refused: publish to the
-scalable topic it belongs to.
+With `:batch_enabled`, each segment's producer batches by entry bucket, as PIP-486 has producers
+do. A segment is divided into entry buckets, ranges of the low 16 bits of a key's Murmur3 hash,
+and a stream consumer sharing a segment is assigned buckets rather than keys. Each batch holds
+messages of one bucket only, and is stamped with the range of hashes its messages span, so the
+broker can dispatch the whole batch to the consumer that owns that bucket. A batched message
+without a key is in the first bucket. A delayed message is never batched: it is published on its
+own, and the broker places one without a key by its producer and sequence id. A key's messages are in one bucket, so they stay in order within a
+batch, but a flushed batch is published one bucket at a time, so messages with keys in different
+buckets can be published in another order than they were sent. With batching on,
+`:batch_builder` is therefore refused: a scalable topic always batches by bucket.
+
+A scalable topic's producer does not chunk messages yet, and refuses `:chunking_enabled`: the
+chunks of a message without a key would fall in different buckets. It routes keys by the segment
+hash, so it refuses a `:hashing_scheme`, and it publishes with `:shared` access only. A
+`segment://` topic is refused: publish to the scalable topic it belongs to.
 
 ## Consuming as a Queue
 

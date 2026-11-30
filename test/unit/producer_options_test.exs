@@ -119,11 +119,25 @@ defmodule Pulsar.Producer.OptionsTest do
       assert opts[:topic] == "topic://public/default/t"
     end
 
+    test "is accepted with batching" do
+      assert {:ok, opts} = Options.validate(Keyword.put(@scalable, :batch_enabled, true))
+      assert opts[:batch_enabled]
+    end
+
+    test "refuses a batch builder only when batching" do
+      opts = Keyword.put(@scalable, :batch_builder, :key_based)
+      assert {:ok, _opts} = Options.validate(opts)
+
+      assert {:error, %NimbleOptions.ValidationError{key: :batch_builder, message: message}} =
+               Options.validate(Keyword.put(opts, :batch_enabled, true))
+
+      assert message =~ "batches by entry bucket"
+    end
+
     test "refuses what it decides itself or cannot support yet" do
       for {key, value, message} <- [
             {:hashing_scheme, :java_string_hash, ~r/routes keys by its own hash/},
             {:access_mode, :exclusive, ~r/with :shared access only/},
-            {:batch_enabled, true, ~r/batching is not supported on a scalable topic/},
             {:chunking_enabled, true, ~r/chunking is not supported on a scalable topic/}
           ] do
         opts = Keyword.put(@scalable, key, value)

@@ -675,6 +675,16 @@ defmodule Pulsar.Topology.ScalableTest do
                [{0, {:producer, 1_000}}, {1, {:producer, 1_000}}]
     end
 
+    test "gives each segment's worker the entry buckets its layout splits it into" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      bucketed = %{segment(0, 0x0000, 0xFFFF) | entry_bucket_splits: [16_384, 32_768, 49_152]}
+      push(controller, broker, update(1, 0, [bucketed]))
+
+      [{0, worker}] = Topology.partitions(root)
+      assert worker |> :sys.get_state() |> Keyword.fetch!(:entry_bucket_splits) == [16_384, 32_768, 49_152]
+    end
+
     test "removes a sealed segment once its worker has handed back" do
       broker = fake_broker()
       {root, controller} = start_producer([{:ok, broker, 1}])

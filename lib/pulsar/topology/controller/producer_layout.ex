@@ -72,6 +72,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
           created_at: created_at,
           topic: segment.legacy_topic_name || Topic.segment(parent, first, last, id),
           hash_range: {first, last},
+          entry_bucket_splits: segment.entry_bucket_splits,
           active?: segment.state == :ACTIVE
         }
 

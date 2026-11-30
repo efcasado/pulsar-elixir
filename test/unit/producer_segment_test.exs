@@ -35,6 +35,16 @@ defmodule Pulsar.Producer.SegmentTest do
       assert frames == %{}
     end
 
+    test "leaves what it was batching unanswered", ctx do
+      state = %{ctx.state | batch_enabled: true, batch_size: 10, entry_bucket_splits: []}
+      {from, state} = send_message(state, "batched")
+      assert published() == []
+
+      state = seal(state)
+      assert %{batch: [], batched: 0, batch_started_at: nil, pending_messages: 0} = state
+      refute_replied(from)
+    end
+
     test "says again that it has handed back, when told again", ctx do
       state = seal(ctx.state)
       assert_received {:handed_back, _worker}

@@ -317,8 +317,10 @@ defmodule Pulsar.Topology.Root do
     partition_supervisor_spec(child_id, worker, opts)
   end
 
-  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{kind: :producers} = config) do
-    opts = segment_options(config.opts, id, topic)
+  # A producer's segment batches by the entry buckets its layout gives it, which never change: a
+  # segment that rebuckets is replaced by a new one.
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{kind: :producers} = config) do
+    opts = config.opts |> segment_options(id, topic) |> Keyword.put(:entry_bucket_splits, segment.entry_bucket_splits)
     partition_supervisor_spec({:segment, id, {:producer, created_at}}, config.worker, opts)
   end
 
