@@ -74,6 +74,21 @@ defmodule Pulsar.Producer.Options do
       default: 100,
       doc: "Messages to collect before flushing a batch. Only used when batching."
     ],
+    batch_max_bytes: [
+      type: {:or, [:pos_integer, {:in, [false, nil]}]},
+      default: 131_072,
+      doc: """
+      Payload bytes to collect before flushing a batch, counted uncompressed, as the Java client
+      counts them. Only used when batching.
+
+      A message that would take the batch past this flushes the batch first, and starts the
+      next one; one larger than this on its own is published as a batch of one. `false` bounds a
+      batch by the broker's limit instead; `nil` is an alias. Either way, an entry the broker
+      would refuse once compressed and framed, though its messages could each be published, is
+      split rather than refused, so that they are not refused together. The default is the Java
+      client's.
+      """
+    ],
     batch_builder: [
       type: {:in, [:default, :key_based]},
       default: :default,
