@@ -56,6 +56,98 @@ defmodule Pulsar.Producer.BatchTest do
     end
   end
 
+  describe "the bytes a batch holds" do
+    @payload String.duplicate("x", 60)
+
+    test "are flushed before a message that would take them past :batch_max_bytes", ctx do
+      state = %{ctx.state | batch_max_bytes: 100}
+      {:noreply, state} = send_message(state, @payload, [])
+      {:noreply, state} = send_message(state, @payload, [])
+
+      assert [entry] = published()
+      assert entry.metadata.num_messages_in_batch == 1
+      assert state.batched == 1
+      assert state.batch_bytes == 60
+    end
+
+    test "are flushed once they reach :batch_max_bytes", ctx do
+      state = %{ctx.state | batch_max_bytes: 120}
+      {:noreply, state} = send_message(state, @payload, [])
+      {:noreply, state} = send_message(state, @payload, [])
+
+      assert [entry] = published()
+      assert entry.metadata.num_messages_in_batch == 2
+      assert state.batch == [] and state.batch_bytes == 0
+    end
+
+    test "take a message larger than :batch_max_bytes on its own, as a batch of one", ctx do
+      {:noreply, state} = send_message(%{ctx.state | batch_max_bytes: 10}, @payload, [])
+
+      assert [entry] = published()
+      assert entry.metadata.num_messages_in_batch == 1
+      assert state.batch == []
+    end
+
+    test "are counted as payload, whatever the keys and properties", ctx do
+      opts = [partition_key: String.duplicate("k", 500), properties: %{"p" => String.duplicate("v", 500)}]
+      {:noreply, state} = send_message(%{ctx.state | batch_max_bytes: 100}, @payload, opts)
+
+      assert published() == []
+      assert state.batch_bytes == 60
+    end
+
+    test "count only what is left after a message times out", ctx do
+      state = %{ctx.state | send_timeout: 1_000}
+      {:noreply, state} = send_message(state, @payload, [])
+      {:noreply, state} = send_message(state, "short", [])
+
+      [{short, short_from}, {old, old_from}] = state.batch
+      taken_at = old.taken_at - 2_000
+      batch = [{short, short_from}, {%{old | taken_at: taken_at}, old_from}]
+      {:noreply, state} = Worker.handle_info(:expire_sends, %{state | batch: batch, batch_started_at: taken_at})
+
+      assert state.batch_bytes == 5
+    end
+  end
+
+  describe "an entry the broker would refuse" do
+    test "is split in two, in order, when its messages could each be published", ctx do
+      # 10 bytes of payload is within 60, but not once each message and the entry are framed.
+      state = %{ctx.state | batch_max_bytes: false, broker_max_message_size: 60}
+      flush(state, [[], []])
+
+      assert [first, second] = published()
+      assert payloads_in_batch(first.payload) == ["msg-0"]
+      assert payloads_in_batch(second.payload) == ["msg-1"]
+      assert {first.command.sequence_id, second.command.sequence_id} == {1, 2}
+    end
+
+    test "splits again a half that still does not fit", ctx do
+      state = %{ctx.state | batch_max_bytes: false, broker_max_message_size: 60}
+      flush(state, [[], [], [], []])
+
+      assert Enum.map(published(), &payloads_in_batch(&1.payload)) == [["msg-0"], ["msg-1"], ["msg-2"], ["msg-3"]]
+    end
+
+    test "stamps each half of a scalable topic's entry with the hashes it holds", ctx do
+      state = %{ctx.state | segment: 0, entry_bucket_splits: [], batch_max_bytes: false, broker_max_message_size: 60}
+      flush(state, [[partition_key: "orders-1"], [partition_key: "a"]])
+
+      assert [first, second] = published()
+      assert {first.metadata.entry_hash_min, first.metadata.entry_hash_max} == {8_698, 8_698}
+      assert {second.metadata.entry_hash_min, second.metadata.entry_hash_max} == {27_058, 27_058}
+    end
+
+    test "is published as is when it holds one message", ctx do
+      state = %{ctx.state | broker_max_message_size: 50}
+      {:noreply, _state} = send_message(%{state | batch_size: 1}, @payload, [])
+
+      # The connection refuses it, which the broker stub here does not.
+      assert [entry] = published()
+      assert entry.metadata.num_messages_in_batch == 1
+    end
+  end
+
   # Entry hashes from the Pulsar 5.0.1 test vectors in hash_test.exs, in the four buckets a new
   # segment is given.
   @splits [16_384, 32_768, 49_152]

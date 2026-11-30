@@ -36,6 +36,7 @@ defmodule Pulsar.Test.Support.ProducerState do
       broker_max_message_size: 5_242_880,
       batch_enabled: false,
       batch_size: 100,
+      batch_max_bytes: 131_072,
       batch_builder: :default,
       # Long enough that nothing flushes on a timer: these tests flush by filling the batch.
       flush_interval: 30_000,

@@ -218,17 +218,59 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       refute_batch_published(state.producer_name)
     end
 
+    # A batch is kept within the broker's limit, so only a message over it on its own makes one the
+    # broker would reject: a batch of one.
     test "refuses a batch the broker would reject, and keeps the connection" do
       {_consumer_pid, producer_pid} =
         setup_producer_consumer("oversized-batch", batch_size: 2, flush_interval: 30_000)
 
-      half_of_an_oversized_batch = String.duplicate("x", 3 * 1024 * 1024)
+      over_the_limit = String.duplicate("x", 6 * 1024 * 1024)
 
-      assert [{:error, :message_too_large}, {:error, :message_too_large}] =
-               send_concurrently(producer_pid, [half_of_an_oversized_batch, half_of_an_oversized_batch])
+      assert [{:error, :message_too_large}] = send_concurrently(producer_pid, [over_the_limit])
 
       # Reaching the broker with this would have closed the connection.
       assert [{:ok, _}, {:ok, _}] = send_concurrently(producer_pid, ["a", "b"])
+    end
+
+    # Each fits the broker's 5 MB limit on its own, and the two together do not. A short interval
+    # flushes whatever is left buffered, well within the deadline.
+    for {label, suffix, opts} <- [
+          {"by default", "default", []},
+          {"with no bound of its own", "unbound", [batch_max_bytes: false]}
+        ] do
+      @tag opts: opts, suffix: suffix
+      test "publishes messages too large to share an entry in entries of their own, #{label}", %{
+        opts: opts,
+        suffix: suffix
+      } do
+        {consumer_pid, producer_pid} =
+          setup_producer_consumer("large-#{suffix}", [batch_size: 10, flush_interval: 100] ++ opts)
+
+        payloads = Enum.map(["a", "b"], &String.duplicate(&1, 3 * 1024 * 1024))
+        refs = Enum.map(payloads, &elem(Pulsar.Producer.send_async(producer_pid, &1), 1))
+        for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 10_000))
+
+        received = assert_messages_received(consumer_pid, payloads)
+        assert received |> Enum.map(&{&1.message_id.ledgerId, &1.message_id.entryId}) |> Enum.uniq() |> length() == 2
+      end
+    end
+
+    # Together their payloads fit the broker's 5 MB limit, but not once each message and the entry
+    # are framed, which the producer only knows once it has encoded the entry.
+    test "splits an entry the broker would refuse once framed, and publishes both halves" do
+      {consumer_pid, producer_pid} =
+        setup_producer_consumer("split", batch_size: 2, batch_max_bytes: false, flush_interval: 30_000)
+
+      [producer] = Topology.workers(producer_pid)
+      limit = :sys.get_state(producer).broker_max_message_size
+      size = div(limit - 20, 2)
+      payloads = Enum.map(["a", "b"], &String.duplicate(&1, size))
+
+      refs = Enum.map(payloads, &elem(Pulsar.Producer.send_async(producer_pid, &1), 1))
+      for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
+
+      received = assert_messages_received(consumer_pid, payloads)
+      assert received |> Enum.map(&{&1.message_id.ledgerId, &1.message_id.entryId}) |> Enum.uniq() |> length() == 2
     end
 
     test "a delayed message keeps its delay, and flushes the batch it could not join" do

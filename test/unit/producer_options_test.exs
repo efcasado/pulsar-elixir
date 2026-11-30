@@ -15,6 +15,7 @@ defmodule Pulsar.Producer.OptionsTest do
       assert opts[:access_mode] == :shared
       assert opts[:compression] == :none
       assert opts[:batch_enabled] == false
+      assert opts[:batch_max_bytes] == 131_072
       assert opts[:hashing_scheme] == :murmur3_32
     end
 

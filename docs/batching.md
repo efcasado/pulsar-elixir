@@ -47,9 +47,18 @@ With batching enabled, a send no longer publishes immediately:
 when the message is buffered — it returns when the broker acknowledges the entry the message
 ended up in. The batch is flushed when:
 
-1. **It is full** — `batch_size` messages are waiting
-2. **The interval fires** — `flush_interval` milliseconds have passed
-3. **A delayed message arrives** — it cannot join a batch, so it publishes what is pending first
+1. **It is full** — `batch_size` messages are waiting, or they take `batch_max_bytes` (128 KB by
+   default)
+2. **A message would overfill it** — one that would take it past `batch_max_bytes` publishes what
+   is pending first, and starts the next batch
+3. **The interval fires** — `flush_interval` milliseconds have passed
+4. **A delayed message arrives** — it cannot join a batch, so it publishes what is pending first
+
+`batch_max_bytes` counts payload bytes, uncompressed, as the Java client does. An entry's framing
+comes on top, so an entry can still turn out larger than the broker accepts, even with
+`batch_max_bytes: false`. Such an entry is split in two before it is sent, each half again if it
+still does not fit, so messages small enough to publish on their own are never refused together.
+A message larger than `batch_max_bytes` on its own is published as a batch of one.
 
 On flush, the messages are framed into one payload and compressed as a whole when `:compression`
 is set. The default builder publishes one entry; `:key_based` publishes one entry per key. Every
@@ -264,6 +273,7 @@ accepted before it, then publishes it as its own entry. This is what the Java an
     name: :orders_producer,
     batch_enabled: true,        # Enable batching (default: false)
     batch_size: 100,            # Messages before a flush (default: 100)
+    batch_max_bytes: 131_072,   # Bytes before a flush (default: 128 KB)
     flush_interval: 10,         # Milliseconds between flushes (default: 10)
     batch_builder: :default,    # or :key_based (default: :default)
     send_timeout: 30_000,       # Buffer-to-receipt deadline (default: 30 seconds)

@@ -60,8 +60,11 @@ defmodule Pulsar.Producer.Worker do
     :batch_enabled,
     {:batch, []},
     {:batched, 0},
+    # The bytes the batch's messages take, encoded, against :batch_max_bytes.
+    {:batch_bytes, 0},
     :batch_started_at,
     :batch_size,
+    :batch_max_bytes,
     :batch_builder,
     :batch_flush_timer,
     :flush_interval,
@@ -107,8 +110,10 @@ defmodule Pulsar.Producer.Worker do
           batch_enabled: boolean(),
           batch: list({map(), GenServer.from()}),
           batched: non_neg_integer(),
+          batch_bytes: non_neg_integer(),
           batch_started_at: integer() | nil,
           batch_size: non_neg_integer(),
+          batch_max_bytes: pos_integer() | false | nil,
           batch_builder: :default | :key_based,
           batch_flush_timer: reference() | nil,
           flush_interval: non_neg_integer(),
@@ -380,6 +385,12 @@ defmodule Pulsar.Producer.Worker do
       taken_at: taken_at
     }
 
+    message = Map.put(message, :size, byte_size(payload))
+
+    # A message that would take the batch past its bound goes in the next one, so that messages
+    # small enough to publish on their own are not refused together.
+    state = if room_for?(state, message.size), do: state, else: do_flush_batch(state)
+
     state = park_send(state)
     new_batch = [{message, from} | state.batch]
     new_batched = state.batched + 1
@@ -387,14 +398,33 @@ defmodule Pulsar.Producer.Worker do
     # than the rest. The batch's clock is its oldest, to schedule the timer by.
     started_at = min(state.batch_started_at || taken_at, taken_at)
 
-    state = %{state | batch: new_batch, batched: new_batched, batch_started_at: started_at}
+    state = %{
+      state
+      | batch: new_batch,
+        batched: new_batched,
+        batch_bytes: state.batch_bytes + message.size,
+        batch_started_at: started_at
+    }
 
-    if new_batched >= state.batch_size do
+    if new_batched >= state.batch_size or state.batch_bytes >= batch_byte_limit(state) do
       do_flush_batch(state)
     else
       maybe_schedule_send_timeout(state)
     end
   end
+
+  # An empty batch takes any message, as the Java client's does: one too large for the bound on
+  # its own is published as a batch of one.
+  defp room_for?(%__MODULE__{batch: []}, _size), do: true
+  defp room_for?(state, size), do: state.batch_bytes + size <= batch_byte_limit(state)
+
+  # :batch_max_bytes, in payload bytes counted uncompressed, as the Java client counts them, or the
+  # broker's limit without it. Compression and an entry's own framing are only known once it is
+  # encoded: publish_batch/2 splits one that the broker would refuse, so that messages each small
+  # enough to publish are not refused together.
+  defp batch_byte_limit(%__MODULE__{batch_max_bytes: bound}) when is_integer(bound), do: bound
+  defp batch_byte_limit(%__MODULE__{broker_max_message_size: limit}) when is_integer(limit), do: limit
+  defp batch_byte_limit(_state), do: :infinity
 
   defp send_unbatched(payload, opts, from, taken_at, state) do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
@@ -653,6 +683,7 @@ defmodule Pulsar.Producer.Worker do
         waiting: [],
         batch: [],
         batched: 0,
+        batch_bytes: 0,
         batch_started_at: nil,
         pending_messages: 0,
         send_timeout_timer: nil
@@ -830,7 +861,7 @@ defmodule Pulsar.Producer.Worker do
     callers = Enum.uniq(pending) ++ batched ++ waiting
 
     answer(
-      %{state | pending_frames: %{}, batch: [], batched: 0, batch_started_at: nil, waiting: []},
+      %{state | pending_frames: %{}, batch: [], batched: 0, batch_bytes: 0, batch_started_at: nil, waiting: []},
       callers,
       {:error, reason}
     )
@@ -845,7 +876,7 @@ defmodule Pulsar.Producer.Worker do
       |> batch_entries(builder(state))
       |> Enum.reduce(state, &publish_batch/2)
 
-    %{new_state | batch: [], batched: 0, batch_started_at: nil}
+    %{new_state | batch: [], batched: 0, batch_bytes: 0, batch_started_at: nil}
   end
 
   # Grouping on the ordering key ahead of the partition key is the order the broker resolves a
@@ -946,6 +977,27 @@ defmodule Pulsar.Producer.Worker do
 
     encoded_frame = Protocol.encode_batch(command_send, message_metadata, compressed_payload)
 
+    if too_large?(state, encoded_frame) and messages_count > 1 do
+      split_batch(batch, state)
+    else
+      transmit_batch(encoded_frame, callers, sent_at, sequence_id, highest_sequence_id, messages_count, state)
+    end
+  end
+
+  # An entry the broker would refuse, though its messages could each be published, goes as two,
+  # in order, each split again if it still does not fit. Its framing, and compression, are only
+  # known once it is encoded.
+  defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit), do: byte_size(frame) > limit
+
+  defp too_large?(_state, _frame), do: false
+
+  defp split_batch(batch, state) do
+    {first, second} = Enum.split(batch, div(length(batch), 2))
+    state = publish_batch(first, state)
+    publish_batch(second, state)
+  end
+
+  defp transmit_batch(encoded_frame, callers, sent_at, sequence_id, highest_sequence_id, messages_count, state) do
     case transmit(state, encoded_frame) do
       :ok ->
         :telemetry.execute(
@@ -1077,7 +1129,13 @@ defmodule Pulsar.Producer.Worker do
     started_at = waiting |> Enum.map(fn {message, _from} -> message.taken_at end) |> Enum.min(fn -> nil end)
 
     answer(
-      %{state | batch: waiting, batched: length(waiting), batch_started_at: started_at},
+      %{
+        state
+        | batch: waiting,
+          batched: length(waiting),
+          batch_bytes: Enum.sum_by(waiting, fn {message, _from} -> message.size end),
+          batch_started_at: started_at
+      },
       callers,
       {:error, :send_timeout}
     )
