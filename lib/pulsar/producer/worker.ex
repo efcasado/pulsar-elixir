@@ -285,7 +285,7 @@ defmodule Pulsar.Producer.Worker do
     if overdue?(state, taken_at) do
       {:noreply, refuse(state, from, :send_timeout)}
     else
-      {:noreply, do_send(payload, opts, from, taken_at, state)}
+      {:noreply, payload |> do_send(opts, from, taken_at, state) |> rearm_send_timeout(taken_at)}
     end
   end
 
@@ -939,6 +939,23 @@ defmodule Pulsar.Producer.Worker do
         %{state | send_timeout_timer: Process.send_after(self(), :expire_sends, due_in)}
     end
   end
+
+  # A send its router took before the others it holds, as one a sealed segment handed back, is
+  # due before the timer it finds armed.
+  defp rearm_send_timeout(%__MODULE__{send_timeout_timer: timer} = state, taken_at) when is_reference(timer) do
+    due_in = taken_at + state.send_timeout - now()
+
+    case Process.read_timer(timer) do
+      left when is_integer(left) and left <= due_in ->
+        state
+
+      _later_or_fired ->
+        Process.cancel_timer(timer)
+        maybe_schedule_send_timeout(%{state | send_timeout_timer: nil})
+    end
+  end
+
+  defp rearm_send_timeout(state, _taken_at), do: state
 
   # A message waiting to be batched is owed an answer too, counted from when it was taken.
   defp oldest_send(%__MODULE__{} = state) do

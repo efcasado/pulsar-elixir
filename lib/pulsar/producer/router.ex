@@ -18,8 +18,9 @@ defmodule Pulsar.Producer.Router do
   # and every other segment still in the tree. The router tells the controller when it has
   # finished with one of those, which the controller then removes.
   #
-  # A caller waits on the router, which answers each send `{:error, :send_timeout}` once its
-  # `:send_timeout` has passed since the router first took it, wherever it is by then.
+  # A segment's worker owns a send's deadline and its pending limit, as a partition's does. The
+  # router hands it the time it first took the send, so a send that moves between segments keeps
+  # one deadline. The router itself only answers, and only bounds, the sends it holds.
 
   use GenServer
 
@@ -81,21 +82,11 @@ defmodule Pulsar.Producer.Router do
     {:noreply, state}
   end
 
-  # It counts every send it has taken and not yet answered against `:max_pending_messages`,
-  # across all of its segments: the payload of each is kept here until a worker answers it.
   def handle_cast({:route, payload, opts, from, caller}, state) do
-    if queue_full?(state) do
-      GenServer.reply(from, {:error, :producer_queue_full})
-      {:noreply, state}
-    else
-      opts = fix_delivery(opts)
-      send = %{from: from, caller: caller, payload: payload, opts: opts, hash: hash(opts), taken_at: now()}
-      {:noreply, state |> dispatch(send) |> schedule_expiry()}
-    end
+    opts = fix_delivery(opts)
+    send = %{from: from, caller: caller, payload: payload, opts: opts, hash: hash(opts), taken_at: now()}
+    {:noreply, state |> dispatch(send) |> schedule_expiry()}
   end
-
-  defp queue_full?(%__MODULE__{max_pending_messages: limit}) when limit in [false, nil], do: false
-  defp queue_full?(state), do: map_size(state.relays) + length(state.held) >= state.max_pending_messages
 
   @impl true
   def handle_info({:layout, controller, active, retiring}, state) do
@@ -205,7 +196,19 @@ defmodule Pulsar.Producer.Router do
     %{state | relays: Map.put(state.relays, n, relay), next: max(state.next, n + 1)}
   end
 
-  defp hold(state, send), do: %{state | held: [send | state.held]}
+  # Only a new send is refused for want of room: one handed back, or one held before and waiting
+  # again, was accepted already.
+  defp hold(state, send) do
+    if Map.has_key?(send, :n) or Map.get(send, :held?, false) or not queue_full?(state) do
+      %{state | held: [Map.put(send, :held?, true) | state.held]}
+    else
+      GenServer.reply(send.from, {:error, :producer_queue_full})
+      state
+    end
+  end
+
+  defp queue_full?(%__MODULE__{max_pending_messages: limit}) when limit in [false, nil], do: false
+  defp queue_full?(state), do: length(state.held) >= state.max_pending_messages
 
   # What waited goes again, oldest first; a send handed back keeps its place ahead of what was
   # taken after it.
@@ -306,38 +309,37 @@ defmodule Pulsar.Producer.Router do
 
   ## Timeouts
 
-  # A send is answered once its `:send_timeout` has passed since this process first took it,
-  # whether it waits here or a worker has it: one handed back and sent again keeps its deadline.
-  # A worker's answer that comes later finds no relay, and is dropped.
+  # A send held here is answered once its `:send_timeout` has passed since this process first took
+  # it, as a worker answers one it holds.
   defp expire(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp expire(state) do
-    due? = &(now() - &1.taken_at >= state.send_timeout)
-    {expired, held} = Enum.split_with(state.held, due?)
-    {forwarded, relays} = Map.split_with(state.relays, fn {_n, relay} -> due?.(relay) end)
-    expired = expired ++ Map.values(forwarded)
+    {expired, held} = Enum.split_with(state.held, &(now() - &1.taken_at >= state.send_timeout))
 
     if expired != [] do
-      Logger.warning("#{length(expired)} send(s) to a scalable topic not answered within #{state.send_timeout}ms")
+      Logger.warning("#{length(expired)} send(s) to a scalable topic waited for a segment for #{state.send_timeout}ms")
     end
 
     Enum.each(expired, &GenServer.reply(&1.from, {:error, :send_timeout}))
-    %{state | held: held, relays: relays}
+    %{state | held: held}
   end
 
-  # One timer, aimed at the oldest send.
-  defp schedule_expiry(%__MODULE__{timer: timer} = state) when is_reference(timer), do: state
+  # One timer, aimed at the oldest send held. A send handed back can be older than those already
+  # held, so the timer moves earlier when it is.
+  defp schedule_expiry(%__MODULE__{held: []} = state), do: state
   defp schedule_expiry(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp schedule_expiry(state) do
-    taken_ats = Enum.map(state.held, & &1.taken_at) ++ Enum.map(state.relays, fn {_n, relay} -> relay.taken_at end)
+    oldest = state.held |> Enum.map(& &1.taken_at) |> Enum.min()
+    due_in = max(oldest + state.send_timeout - now(), 0)
 
-    case taken_ats do
-      [] ->
+    case state.timer && Process.read_timer(state.timer) do
+      left when is_integer(left) and left <= due_in ->
         state
 
-      _sends ->
-        %{state | timer: Process.send_after(self(), :expire, max(Enum.min(taken_ats) + state.send_timeout - now(), 0))}
+      _none_later_or_fired ->
+        if state.timer, do: Process.cancel_timer(state.timer)
+        %{state | timer: Process.send_after(self(), :expire, due_in)}
     end
   end
 

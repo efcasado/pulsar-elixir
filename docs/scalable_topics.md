@@ -35,9 +35,10 @@ sends for the segment's hash range. The segment's producer hands back what the b
 stored, and those sends go to the segments that replaced it, in the order they were first taken,
 followed by what was held. A key's messages therefore keep their order. A caller is answered as
 for any other send, once a segment has stored the message, or `{:error, :send_timeout}` once its
-`:send_timeout` has passed since the producer took it, however it moved between segments.
-`:max_pending_messages` counts the sends not yet answered across all of the producer's segments,
-not on each one, and a send over it is refused with `:producer_queue_full`.
+`:send_timeout` has passed since the producer took it, however it moved between segments. Each
+segment's producer counts its own sends against `:max_pending_messages`, as a partition's does.
+So do the sends waiting for a segment, and a new one that would wait over the limit is refused
+with `:producer_queue_full`.
 
 A send whose receipt is lost with its connection, just as its segment is sealed, is sent again to
 the segment that replaces it. It may then be stored twice, as a send sent again after any

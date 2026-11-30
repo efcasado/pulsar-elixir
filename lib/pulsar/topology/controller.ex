@@ -272,21 +272,17 @@ defmodule Pulsar.Topology.Controller do
     end
   end
 
-  # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does.
-  # A producer routes by the layout it applied last, so an older one from the same session would
-  # send keys back to a segment already sealed. A topic created again starts its epochs over, but
-  # each of its segments was created after every segment the producer knows. A new session starts
-  # from whatever it is sent.
-  defp apply_update(
-         %{producer: %{layout: layout}, session: %{epoch: previous}} = state,
-         %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update
-       )
-       when is_map(layout) and is_integer(previous) and is_integer(epoch) and epoch < previous do
-    if recreated?(dag, layout) do
-      apply_update(put_in(state.session.epoch, nil), update)
-    else
-      {:noreply, state}
-    end
+  # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does,
+  # and a topic created again starts its epochs over. A producer routes by the layout it applied
+  # last, so it cannot tell a stale layout from a new topic's, and opens a new session instead:
+  # its first layout is the topic as it is now.
+  defp apply_update(%{producer: producer, session: %{epoch: previous}} = state, %Binary.CommandScalableTopicUpdate{
+         error: nil,
+         dag: %Binary.ScalableTopicDAG{epoch: epoch}
+       })
+       when not is_nil(producer) and is_integer(previous) and is_integer(epoch) and epoch < previous do
+    Logger.debug("Layout epoch #{epoch} of #{state.topic} is older than #{previous}; watching it again")
+    state |> drop_session() |> discover()
   end
 
   defp apply_update(
@@ -508,15 +504,6 @@ defmodule Pulsar.Topology.Controller do
   end
 
   defp active?(layout, key), do: match?(%{active?: true}, Map.get(layout, key))
-
-  defp recreated?(dag, layout) do
-    known = for {_key, %{created_at: created_at}} <- layout, is_integer(created_at), do: created_at
-
-    case {known, Enum.map(dag.segments, & &1.created_at_ms)} do
-      {[_ | _], [_ | _] = created} -> Enum.all?(created, &(is_integer(&1) and &1 > Enum.max(known)))
-      _unknown -> false
-    end
-  end
 
   defp producer_status(state) do
     present = state.topology |> Root.producer_segments() |> Map.keys() |> MapSet.new()

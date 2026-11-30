@@ -16,9 +16,9 @@ defmodule Pulsar.Producer.RouterTest do
     def init(test), do: {:ok, test}
 
     @impl true
-    def handle_cast({:send_message, payload, opts, from, _taken_at}, test) do
+    def handle_cast({:send_message, payload, opts, from, taken_at}, test) do
       send(test, {:sent, self(), payload, from})
-      send(test, {:sent_with, payload, opts})
+      send(test, {:sent_with, payload, opts, taken_at})
       {:noreply, test}
     end
 
@@ -173,19 +173,19 @@ defmodule Pulsar.Producer.RouterTest do
     assert_receive {^ref, {:error, :producer_queue_full}}
   end
 
-  test "answers a send its worker holds once its send timeout has passed since the router took it" do
-    router = start_supervised!({Router, topic: "topic://public/default/t", send_timeout: 50}, id: :deadline)
-    {supervisor, worker} = segment()
-    layout(router, %{{0, 1} => {@whole, supervisor}})
+  test "gives a send handed back to another segment the time it first took it, for one deadline", ctx do
+    {parent, parent_worker} = segment()
+    layout(ctx.router, %{{0, 1} => {@whole, parent}})
+    send_message(ctx.router, "moved", @low)
+    assert_receive {:sent_with, "moved", _opts, taken_at}
 
-    ref = send_message(router, "unanswered", @low)
-    assert_receive {:sent, ^worker, "unanswered", from}
-    assert_receive {^ref, {:error, :send_timeout}}, 1_000
+    {child, child_worker} = segment()
+    layout(ctx.router, %{{1, 2} => {@whole, child}}, %{{0, 1} => parent})
+    assert_receive {:sealed, ^parent_worker, router}
+    send(router, {:handed_back, parent_worker})
 
-    # The worker's answer, once it comes, has no one left to go to.
-    GenServer.reply(from, {:ok, :stored})
-    assert router |> :sys.get_state() |> Map.fetch!(:relays) == %{}
-    refute_received {^ref, _reply}
+    assert_receive {:sent, ^child_worker, "moved", _from}
+    assert_receive {:sent_with, "moved", _opts, ^taken_at}
   end
 
   test "follows a segment whose supervisor restarted, once the layout brings the new one", ctx do
@@ -216,19 +216,36 @@ defmodule Pulsar.Producer.RouterTest do
     refute_received {:sent, ^worker, "to itself", _from}
   end
 
-  test "counts what its workers hold against the pending limit" do
+  test "keeps a send it holds when a send handed back joins it, even at the pending limit" do
+    router = start_supervised!({Router, topic: "topic://public/default/t", max_pending_messages: 1}, id: :keep)
+    {parent, parent_worker} = segment()
+    layout(router, %{{0, 1} => {@whole, parent}})
+    send_message(router, "handed back", @low)
+    assert_receive {:sent, ^parent_worker, "handed back", _from}
+
+    # The successor's supervisor has gone, so everything waits for the layout that replaces it.
+    gone = spawn(fn -> :ok end)
+    ref = Process.monitor(gone)
+    assert_receive {:DOWN, ^ref, :process, ^gone, _reason}
+    layout(router, %{{1, 2} => {@whole, gone}}, %{{0, 1} => parent})
+    assert_receive {:sealed, ^parent_worker, ^router}
+
+    held = send_message(router, "held", @low)
+    send(router, {:handed_back, parent_worker})
+
+    assert router |> held() |> Enum.sort() == ["handed back", "held"]
+    refute_received {^held, {:error, :producer_queue_full}}
+  end
+
+  test "leaves the pending limit of what it forwards to the worker, as for a partition" do
     router = start_supervised!({Router, topic: "topic://public/default/t", max_pending_messages: 1}, id: :limit)
     {supervisor, worker} = segment()
     layout(router, %{{0, 1} => {@whole, supervisor}})
 
-    send_message(router, "forwarded", @low)
-    assert_receive {:sent, ^worker, "forwarded", from}
-    ref = send_message(router, "refused", @low)
-    assert_receive {^ref, {:error, :producer_queue_full}}
-
-    GenServer.reply(from, {:ok, :stored})
-    send_message(router, "taken", @low)
-    assert_receive {:sent, ^worker, "taken", _from}
+    send_message(router, "first", @low)
+    send_message(router, "second", @low)
+    assert_receive {:sent, ^worker, "first", _from}
+    assert_receive {:sent, ^worker, "second", _from}
   end
 
   test "fixes a delivery delay when it takes the send, so that a second segment keeps it", ctx do
@@ -237,7 +254,7 @@ defmodule Pulsar.Producer.RouterTest do
     before = System.system_time(:millisecond)
 
     GenServer.cast(ctx.router, {:route, "delayed", [deliver_after: 60_000], {self(), make_ref()}, self()})
-    assert_receive {:sent_with, "delayed", opts}
+    assert_receive {:sent_with, "delayed", opts, _taken_at}
     refute Keyword.has_key?(opts, :deliver_after)
     assert Keyword.fetch!(opts, :deliver_at_time) >= before + 60_000
   end

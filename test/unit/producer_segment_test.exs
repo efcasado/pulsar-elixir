@@ -81,6 +81,17 @@ defmodule Pulsar.Producer.SegmentTest do
       assert_replied(from, {:error, :send_timeout})
     end
 
+    test "moves its timer earlier for a send its router took before the others" do
+      broker = start_supervised!({BrokerStub, self()}, id: :rearm)
+      state = ProducerState.new(broker, segment: 0, client: :no_such_client, send_timeout: 30_000)
+      {_fresh, state} = send_message(state, "fresh")
+      assert Process.read_timer(state.send_timeout_timer) > 29_000
+
+      taken_at = System.monotonic_time(:millisecond) - 29_950
+      {:noreply, state} = Worker.handle_cast({:send_message, "older", [], {self(), make_ref()}, taken_at}, state)
+      assert Process.read_timer(state.send_timeout_timer) <= 50
+    end
+
     test "keeps a send its segment refused for being sealed", ctx do
       {from, state} = send_message(ctx.state, "refused")
       [%{metadata: %{sequence_id: sequence_id}}] = published()

@@ -682,47 +682,33 @@ defmodule Pulsar.Topology.ScalableTest do
       assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
     end
 
-    test "ignores an older layout from the same session, as a late first snapshot" do
+    test "watches again on an older layout from the same session, and keeps the newer one meanwhile" do
       broker = fake_broker()
-      {root, controller} = start_producer([{:ok, broker, 1}])
+      {root, controller} = start_producer([{:ok, broker, 1}, {:ok, broker, 2}])
       split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
       push(controller, broker, update(1, 1, split))
-      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
 
+      # A late first snapshot, from before the split.
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^broker, 2}}
+      assert routed(root) == [{1, 1_000}, {2, 1_000}]
+
+      push(controller, broker, update(2, 1, split))
       assert routed(root) == [{1, 1_000}, {2, 1_000}]
       assert GenServer.call(controller, :status) == {:ready, {:scalable, 1}}
     end
 
-    test "ignores a late first snapshot that names a segment since dropped" do
+    test "follows a topic created again, once it has watched it again" do
       broker = fake_broker()
-      {root, controller} = start_producer([{:ok, broker, 1}])
-
-      split = [
-        segment(0, 0x0000, 0xFFFF, :SEALED),
-        segment(1, 0x0000, 0x7FFF, :ACTIVE, 2_000),
-        segment(2, 0x8000, 0xFFFF, :ACTIVE, 2_000)
-      ]
-
-      push(controller, broker, update(1, 1, split))
-
-      push(
-        controller,
-        broker,
-        update(1, 2, [segment(1, 0x0000, 0x7FFF, :ACTIVE, 2_000), segment(2, 0x8000, 0xFFFF, :ACTIVE, 2_000)])
-      )
-
-      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
-      assert routed(root) == [{1, 2_000}, {2, 2_000}]
-      assert GenServer.call(controller, :status) == {:ready, {:scalable, 2}}
-    end
-
-    test "applies an older epoch from the same session for a topic created again" do
-      broker = fake_broker()
-      {root, controller} = start_producer([{:ok, broker, 1}])
+      {root, controller} = start_producer([{:ok, broker, 1}, {:ok, broker, 2}])
       split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
       push(controller, broker, update(1, 1, split))
 
-      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF, :ACTIVE, 2_000)]))
+      recreated = [segment(0, 0x0000, 0xFFFF, :ACTIVE, 2_000)]
+      push(controller, broker, update(1, 0, recreated))
+      assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^broker, 2}}
+
+      push(controller, broker, update(2, 0, recreated))
       assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
       assert {0, 2_000} in routed(root)
     end
