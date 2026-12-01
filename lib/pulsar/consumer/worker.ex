@@ -47,6 +47,9 @@ defmodule Pulsar.Consumer.Worker do
     :read_compacted,
     :start_message_id,
     :start_timestamp,
+    # Set once a worker of this partition has sought to the start position. Its child
+    # specification holds it, so a worker that restarts finds it set and does not seek again.
+    :seek_latch,
     :acks,
     :redelivery_interval,
     :max_redelivery,
@@ -86,6 +89,7 @@ defmodule Pulsar.Consumer.Worker do
           force_create_topic: boolean(),
           start_message_id: {non_neg_integer(), non_neg_integer()},
           start_timestamp: non_neg_integer(),
+          seek_latch: :atomics.atomics_ref() | nil,
           acks: Ack.t(),
           redelivery_interval: non_neg_integer() | nil,
           max_redelivery: non_neg_integer() | nil,
@@ -219,13 +223,13 @@ defmodule Pulsar.Consumer.Worker do
     attempt_subscribe(state, init_args, 0, Backoff.deadline())
   end
 
+  # A durable subscription is sought to the start position once: a worker that restarts resumes
+  # from the subscription's cursor, which already moved on from it.
   def handle_continue({:seek_subscription, init_args}, state) do
-    case maybe_seek_subscription(
-           state.broker_pid,
-           state.consumer_id,
-           state.start_message_id,
-           state.start_timestamp
-         ) do
+    {message_id, timestamp} =
+      if sought?(state), do: {nil, nil}, else: {state.start_message_id, state.start_timestamp}
+
+    case maybe_seek_subscription(state.broker_pid, state.consumer_id, message_id, timestamp) do
       {:ok, :skipped} ->
         {:noreply, state, {:continue, {:send_initial_flow, init_args}}}
 
@@ -240,10 +244,14 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  # The broker closes the subscription's consumers once its cursor has moved, whether by this
+  # worker's seek or by another consumer's that this one's could not fence.
   def handle_continue({:resubscribe, init_args}, state) do
     receive do
       # When sending a Seek, we expect the broker to send a CloseConsumer
       {:broker_message, %Binary.CommandCloseConsumer{}} ->
+        if state.seek_latch, do: :atomics.put(state.seek_latch, 1, 1)
+
         case subscribe_to_topic(
                state.broker_pid,
                state.topic,
@@ -742,6 +750,9 @@ defmodule Pulsar.Consumer.Worker do
 
     Pulsar.Broker.send_request(broker_pid, subscribe_command)
   end
+
+  defp sought?(%__MODULE__{seek_latch: nil}), do: false
+  defp sought?(%__MODULE__{seek_latch: latch}), do: :atomics.get(latch, 1) == 1
 
   defp maybe_seek_subscription(_broker_pid, _consumer_id, nil, nil) do
     {:ok, :skipped}

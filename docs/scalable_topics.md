@@ -173,8 +173,8 @@ a successor without a cursor starts at the tail with `:latest` and at the beginn
 `:earliest`.
 
 `:start_timestamp` is a seek, as on any other topic: each segment's consumer moves the
-subscription's cursor on that segment to the given publish time whenever it subscribes, including
-after a restart.
+subscription's cursor on that segment to the given publish time the first time it subscribes. A
+consumer that restarts resumes from the segment's cursor, without seeking again.
 
 ## Topic Creation
 

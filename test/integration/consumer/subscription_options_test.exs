@@ -165,6 +165,40 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^timestamp_consumer3, _message}
   end
 
+  # A worker that restarts resumes from the subscription's cursor, as one without a start position
+  # does, rather than seeking back to it and receiving again what it had acknowledged.
+  test ":start_timestamp is sought once, not again by a worker that restarts" do
+    topic = @topic <> "-seek-once"
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-once-producer")
+    :ok = Pulsar.Producer.await_ready(producer)
+    for payload <- ["m1", "m2"], do: {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
+
+    {:ok, root} =
+      Pulsar.Consumer.start(topic, "seek-once", @consumer_callback, subscription_options(:latest, start_timestamp: 0))
+
+    :ok = Pulsar.Consumer.await_ready(root)
+    [worker] = Topology.workers(root)
+
+    assert [%{payload: "m1"}, %{payload: "m2"}] = receive_messages(worker, 2)
+    # Each acknowledgement goes to the connection once the callback returns, ahead of the close
+    # the connection sends for this worker when it goes down.
+    _state = :sys.get_state(worker)
+
+    ref = Process.monitor(worker)
+    Process.exit(worker, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^worker, :killed}
+
+    :ok = Pulsar.Consumer.await_ready(root)
+    [restarted] = Topology.workers(root)
+    {:ok, _message_id} = Pulsar.Producer.send(producer, "m3")
+
+    assert_receive {:consumer, ^restarted, %{payload: payload}}
+    assert payload == "m3"
+
+    Pulsar.Consumer.stop(root)
+    Pulsar.Producer.stop(producer)
+  end
+
   test "a durable subscription outlives the consumer that took it" do
     {:ok, durable_root} =
       Pulsar.Consumer.start(

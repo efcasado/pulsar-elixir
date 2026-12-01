@@ -349,7 +349,11 @@ defmodule Pulsar.Topology.Root do
 
     # The broker deduplicates by producer name and orders failover consumers by consumer name, so
     # the worker keeps the name it had when a partition could hold several.
-    worker_opts = Keyword.merge(opts, connection_slot: connection_slot, name: "#{Keyword.fetch!(opts, :name)}-1")
+    worker_opts =
+      opts
+      |> Keyword.merge(connection_slot: connection_slot, name: "#{Keyword.fetch!(opts, :name)}-1")
+      |> put_seek_latch()
+
     supervisor_opts = [strategy: :one_for_one] ++ Client.restart_intensity(client, :worker)
 
     %{
@@ -358,5 +362,16 @@ defmodule Pulsar.Topology.Root do
       restart: :permanent,
       type: :supervisor
     }
+  end
+
+  # A durable consumer seeks to its start position only the first time a worker subscribes. The
+  # latch lives as long as the child specification, so restarts at either level find it set. A
+  # non-durable subscription goes with its worker, and the one it subscribes again is sought anew.
+  defp put_seek_latch(opts) do
+    seeks? = Keyword.get(opts, :start_message_id) || Keyword.get(opts, :start_timestamp)
+
+    if seeks? && Keyword.get(opts, :durable, true),
+      do: Keyword.put(opts, :seek_latch, :atomics.new(1, [])),
+      else: opts
   end
 end

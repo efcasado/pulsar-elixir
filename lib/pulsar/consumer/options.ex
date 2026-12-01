@@ -77,11 +77,21 @@ defmodule Pulsar.Consumer.Options do
     ],
     start_message_id: [
       type: {:tuple, [:non_neg_integer, :non_neg_integer]},
-      doc: "Seek to a `{ledger_id, entry_id}` before reading."
+      doc: """
+      Seek to a `{ledger_id, entry_id}` before reading. See `:start_timestamp` for when a
+      durable subscription is sought.
+      """
     ],
     start_timestamp: [
       type: :non_neg_integer,
-      doc: "Seek to a publish time, in milliseconds since the epoch, before reading."
+      doc: """
+      Seek to a publish time, in milliseconds since the epoch, before reading. A durable
+      subscription is sought once for each partition, when its worker first subscribes: a
+      worker that restarts resumes from the subscription's cursor, and one whose subscription
+      was deleted meanwhile starts again at `:initial_position`. A consumer restarted as a
+      whole, as after its partitions keep failing, seeks again. A non-durable subscription
+      goes with its worker, so each one a worker takes is sought.
+      """
     ],
     durable: [
       type: :boolean,
