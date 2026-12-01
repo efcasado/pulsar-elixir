@@ -540,6 +540,14 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   test "stops on a layout it cannot read" do
+    assert_malformed(update(1, 0, [%Proto.SegmentInfoProto{segment_id: 0}]))
+  end
+
+  test "stops on a layout without an epoch" do
+    assert_malformed(update(1, nil, [segment(0, 0x0000, 0xFFFF)]))
+  end
+
+  defp assert_malformed(layout) do
     broker = fake_broker()
     opts = [topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false]
     config = %{worker: OptsWorker, kind: :consumers, opts: opts}
@@ -549,7 +557,7 @@ defmodule Pulsar.Topology.ScalableTest do
     ref = Process.monitor(controller)
 
     capture_log(fn ->
-      send(controller, {:scalable_topic_update, broker, update(1, 0, [%Proto.SegmentInfoProto{segment_id: 0}])})
+      send(controller, {:scalable_topic_update, broker, layout})
       assert_receive {:DOWN, ^ref, :process, ^controller, :malformed_scalable_topic_update}
     end)
   end
@@ -585,6 +593,23 @@ defmodule Pulsar.Topology.ScalableTest do
     push(controller, broker, update(1, 1, [segment(0, 0x0000, 0x7FFF, 7), segment(1, 0x8000, 0xFFFF, 7)]))
 
     assert Topology.partitions(root) == workers
+  end
+
+  test "watches again on an older layout from the same session, and keeps consuming the newer one" do
+    broker = fake_broker()
+    {root, controller} = start_scalable([{:ok, broker, 1}, {:ok, broker, 2}])
+    split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+    push(controller, broker, update(1, 1, split))
+    workers = Topology.partitions(root)
+
+    # A late first snapshot, from before the split.
+    push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+    assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^broker, 2}}
+    assert Topology.partitions(root) == workers
+
+    push(controller, broker, update(2, 2, [segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]))
+    assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
+    assert GenServer.call(controller, :status) == {:ready, {:scalable, 2}}
   end
 
   test "applies a lower epoch from a new session, as for a topic created again" do

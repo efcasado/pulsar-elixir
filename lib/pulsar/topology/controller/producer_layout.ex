@@ -13,25 +13,13 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
-  require Logger
-
   @impl true
   def init(state, _opts, _controller_opts), do: Map.put(state, :producer, %{layout: nil, epoch: nil, router: nil})
 
   @impl true
   def discover(state), do: Controller.watch_layout(state)
 
-  # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does,
-  # and a topic created again starts its epochs over. A producer routes by the layout it applied
-  # last, so it cannot tell a stale layout from a new topic's, and opens a new session instead:
-  # its first layout is the topic as it is now.
   @impl true
-  def handle_layout(%{session: %{epoch: previous}} = state, %Binary.ScalableTopicDAG{epoch: epoch}, _update)
-      when is_integer(previous) and is_integer(epoch) and epoch < previous do
-    Logger.debug("Layout epoch #{epoch} of #{state.topic} is older than #{previous}; watching it again")
-    state |> Controller.drop_session() |> discover()
-  end
-
   def handle_layout(state, dag, update) do
     case producer_layout(dag, update.resolved_topic_name || state.topic) do
       {:ok, layout} ->
