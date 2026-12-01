@@ -165,8 +165,6 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^timestamp_consumer3, _message}
   end
 
-  # A worker that restarts resumes from the subscription's cursor, as one without a start position
-  # does, rather than seeking back to it and receiving again what it had acknowledged.
   test ":start_timestamp is sought once, not again by a worker that restarts" do
     topic = @topic <> "-seek-once"
     {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-once-producer")
@@ -180,8 +178,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     [worker] = Topology.workers(root)
 
     assert [%{payload: "m1"}, %{payload: "m2"}] = receive_messages(worker, 2)
-    # Each acknowledgement goes to the connection once the callback returns, ahead of the close
-    # the connection sends for this worker when it goes down.
+    # Its acknowledgements reach the connection before the close its exit causes.
     _state = :sys.get_state(worker)
 
     ref = Process.monitor(worker)

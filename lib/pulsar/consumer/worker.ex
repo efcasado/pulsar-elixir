@@ -47,8 +47,7 @@ defmodule Pulsar.Consumer.Worker do
     :read_compacted,
     :start_message_id,
     :start_timestamp,
-    # Set once a worker of this partition has sought to the start position. Its child
-    # specification holds it, so a worker that restarts finds it set and does not seek again.
+    # Set once the start position has been sought; see Pulsar.Topology.Root.
     :seek_latch,
     :acks,
     :redelivery_interval,
@@ -223,8 +222,6 @@ defmodule Pulsar.Consumer.Worker do
     attempt_subscribe(state, init_args, 0, Backoff.deadline())
   end
 
-  # A durable subscription is sought to the start position once: a worker that restarts resumes
-  # from the subscription's cursor, which already moved on from it.
   def handle_continue({:seek_subscription, init_args}, state) do
     {message_id, timestamp} =
       if sought?(state), do: {nil, nil}, else: {state.start_message_id, state.start_timestamp}
@@ -244,12 +241,11 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  # The broker closes the subscription's consumers once its cursor has moved, whether by this
-  # worker's seek or by another consumer's that this one's could not fence.
   def handle_continue({:resubscribe, init_args}, state) do
     receive do
       # When sending a Seek, we expect the broker to send a CloseConsumer
       {:broker_message, %Binary.CommandCloseConsumer{}} ->
+        # The cursor has moved, by this seek or by another consumer's that it could not fence.
         if state.seek_latch, do: :atomics.put(state.seek_latch, 1, 1)
 
         case subscribe_to_topic(

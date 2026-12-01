@@ -364,9 +364,8 @@ defmodule Pulsar.Topology.Root do
     }
   end
 
-  # A durable consumer seeks to its start position only the first time a worker subscribes. The
-  # latch lives as long as the child specification, so restarts at either level find it set. A
-  # non-durable subscription goes with its worker, and the one it subscribes again is sought anew.
+  # A durable subscription is sought once: the latch lives as long as the child specification, so
+  # a restarted worker skips the seek. A non-durable one goes with its worker, so is sought anew.
   defp put_seek_latch(opts) do
     seeks? = Keyword.get(opts, :start_message_id) || Keyword.get(opts, :start_timestamp)
 
