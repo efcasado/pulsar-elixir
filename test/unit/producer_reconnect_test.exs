@@ -80,47 +80,29 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_frames == %{}
     end
 
-    test "from a broker that could not store the send registers again, keeping what it had not had acknowledged",
+    test "from a broker that could not store the send registers again under the same producer id, keeping what it had not had acknowledged",
          ctx do
       {stored, state} = send_message(ctx.state, "stored")
       {_failed, state} = send_message(state, "failed")
       [%{metadata: %{sequence_id: stored_id}}, %{metadata: %{sequence_id: failed_id}}] = published()
 
-      # Already on its way when the error comes: a send the broker did store.
-      send(self(), {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
-
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error}, state)
 
-      producer_id = ctx.state.producer_id
-      assert_receive {:broker_request, %Binary.CommandCloseProducer{producer_id: ^producer_id}}
-      assert_receive {:broker_cast, {:forget_producer, ^producer_id}}
       assert_received {:disconnected, {:send_error, :PersistenceError}}
-      assert_replied(stored, {:ok, message_id()})
-      refute_received {_ref, {:error, _reason}}
-
+      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
+      refute_received {:broker_cast, {:forget_producer, _producer_id}}
       assert %{broker_pid: nil, reconnecting: true} = state
-      assert Map.keys(state.pending_frames) == [failed_id]
+
       assert_receive :register_now, 1_000
-    end
 
-    # The broker may still be closing it, and would answer the same producer id with that producer.
-    @tag timeout: 15_000
-    test "from such a broker registers under a new producer id when the close times out, and sends under it",
-         ctx do
-      {_from, state} = send_message(ctx.state, "pending")
-      [%{metadata: %{sequence_id: sequence_id}}] = published()
-
-      silent = spawn_link(fn -> receive do: (:never -> :ok) end)
-      error = %Binary.CommandSendError{sequence_id: sequence_id, error: :PersistenceError, message: "storage down"}
-      {:noreply, state} = Worker.handle_info({:send_error, error}, %{state | broker_pid: silent})
-
-      refute state.producer_id == ctx.state.producer_id
-      assert state.reconnecting
-
+      # Still on its way when the error came, and reaching it while it registers: a send the broker
+      # did store, which it answers rather than send again.
+      send(self(), {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
       _state = registered(state, ctx.broker)
-      assert [%{command: command, metadata: %{sequence_id: ^sequence_id}}] = published()
-      assert command.producer_id == state.producer_id
+      assert_replied(stored, {:ok, message_id()})
+      assert [%{command: command, metadata: %{sequence_id: ^failed_id}}] = published()
+      assert command.producer_id == ctx.state.producer_id
     end
 
     test "a chunk the broker stores starts the wait over", ctx do

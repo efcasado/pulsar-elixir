@@ -57,6 +57,9 @@ defmodule Pulsar.Producer.Worker do
     # How long it waited before registering again after the last send error that made it, which
     # grows while they keep coming and starts over once the broker stores something.
     {:send_error_backoff, 0},
+    # The connection it stays registered with while it waits to register again after a send error,
+    # whose receipts may still come.
+    :registered_on,
     # The highest sequence id the broker had stored for this producer when it last registered.
     {:persisted_sequence_id, -1},
     :registration_request_id,
@@ -109,6 +112,7 @@ defmodule Pulsar.Producer.Worker do
           ready: boolean(),
           reconnecting: boolean(),
           persisted_sequence_id: integer(),
+          registered_on: pid() | nil,
           registration_request_id: integer() | nil,
           topic_epoch: integer() | nil,
           chunking_enabled: boolean(),
@@ -597,9 +601,12 @@ defmodule Pulsar.Producer.Worker do
   # One that arrives while it is already away from the broker is about a send it will send again.
   def handle_info({:send_error, %Binary.CommandSendError{}}, %__MODULE__{broker_pid: nil} = state), do: {:noreply, state}
 
+  # It stays registered with the connection, under the same producer id, so that the receipts
+  # already on their way still reach it. The broker answers that id's registration with the
+  # producer it still has, if it has one, as it answers the Java client.
   def handle_info({:send_error, %Binary.CommandSendError{} = error}, state) do
     Logger.warning("Broker could not store sequence_id #{error.sequence_id}: #{inspect(error.error)} #{error.message}")
-    state |> leave_broker() |> reconnect_later({:send_error, error.error})
+    reconnect_later(state, {:send_error, error.error})
   end
 
   # Its router tells it, once the segment has been replaced. It answers the receipts already on
@@ -717,8 +724,13 @@ defmodule Pulsar.Producer.Worker do
   # The broker answers the close once its pending writes are done, and the connection forwards
   # their receipts and errors ahead of that answer. A close that times out is tried again: the
   # broker may still answer those writes. A connection that is lost takes their answers with it,
-  # so what it had sent is sent again.
-  defp leave_segment(%__MODULE__{broker_pid: broker_pid} = state) when is_pid(broker_pid) do
+  # so what it had sent is sent again. A worker waiting to register again after a send error is
+  # still registered with its connection, and closes its producer there.
+  defp leave_segment(%__MODULE__{broker_pid: nil, registered_on: nil} = state), do: {:ok, collect_answers(state)}
+
+  defp leave_segment(state) do
+    broker_pid = state.broker_pid || state.registered_on
+
     case close_producer(broker_pid, state.producer_id) do
       {:error, :timeout} ->
         :retry
@@ -726,47 +738,15 @@ defmodule Pulsar.Producer.Worker do
       _closed_or_disconnected ->
         Pulsar.Broker.forget_producer(broker_pid, state.producer_id)
         if state.broker_monitor, do: Process.demonitor(state.broker_monitor, [:flush])
-        {:ok, collect_answers(%{state | broker_pid: nil, broker_monitor: nil})}
+        {:ok, collect_answers(%{state | broker_pid: nil, broker_monitor: nil, registered_on: nil})}
     end
   end
-
-  # Away from its broker already, as while it registers again, it still answers what reached it
-  # meanwhile: a send the broker refused is not one to hand back.
-  defp leave_segment(state), do: {:ok, collect_answers(state)}
 
   defp close_producer(broker_pid, producer_id) do
     Pulsar.Broker.send_request(broker_pid, %Binary.CommandCloseProducer{producer_id: producer_id})
   catch
     :exit, {:timeout, _call} -> {:error, :timeout}
     :exit, _reason -> {:error, :disconnected}
-  end
-
-  # Closes its producer on the broker before registering again, and answers the receipts already
-  # on their way, each a send the broker stored, so that what it sends again is only what it has
-  # not had acknowledged. A close that times out may still be under way on the broker, which would
-  # answer a registration under the same producer id with the producer it is closing. The producer
-  # registers under a new id then: the broker refuses its name until the old one has gone, and
-  # registering tries again meanwhile.
-  defp leave_broker(%__MODULE__{broker_pid: broker_pid} = state) do
-    closed = close_producer(broker_pid, state.producer_id)
-    Pulsar.Broker.forget_producer(broker_pid, state.producer_id)
-    state = collect_receipts(state)
-
-    case closed do
-      {:error, :timeout} -> readdress(state, System.unique_integer([:positive, :monotonic]))
-      _closed_or_disconnected -> state
-    end
-  end
-
-  # What it has not had acknowledged is sent again under the new producer id, or the broker would
-  # take it for the producer it is closing.
-  defp readdress(state, producer_id) do
-    pending =
-      Map.new(state.pending_frames, fn {sequence_id, {callers, metadata, sent_at, frame}} ->
-        {sequence_id, {callers, metadata, sent_at, Protocol.readdress(frame, producer_id)}}
-      end)
-
-    %{state | producer_id: producer_id, pending_frames: pending}
   end
 
   defp collect_receipts(state) do
@@ -804,7 +784,7 @@ defmodule Pulsar.Producer.Worker do
   # failing, so that a broker that cannot store anything is not sent the same entries again at once.
   defp reconnect_later(state, reason) do
     wait = Backoff.next(state.send_error_backoff)
-    {:noreply, state, {:continue, :register_producer}} = reconnect(state, reason)
+    {:noreply, state, {:continue, :register_producer}} = reconnect(%{state | registered_on: state.broker_pid}, reason)
     Process.send_after(self(), :register_now, wait)
     {:noreply, %{state | send_error_backoff: wait}}
   end
@@ -852,8 +832,10 @@ defmodule Pulsar.Producer.Worker do
   # A send that ran out of time while the producer registered is answered as it would have been,
   # not sent. A chunk the broker stored before the connection went down is not sent again either:
   # deduplication only recognises a chunked message by its last chunk.
+  # Receipts that reached it while it registered are answered first: a broker that still had its
+  # producer does not say what it stored, and those sends are not ones to send again.
   defp resume(%__MODULE__{reconnecting: true, ready: true} = state) do
-    state = state |> expire_overdue() |> settle_stored_chunks()
+    state = state |> collect_receipts() |> expire_overdue() |> settle_stored_chunks()
 
     {state, resent} =
       state.pending_frames
@@ -1377,7 +1359,9 @@ defmodule Pulsar.Producer.Worker do
               |> Map.put(:producer_name, response.producer_name)
               |> Map.put(:registration_request_id, response.request_id)
               |> Map.put(:ready, Map.get(response, :producer_ready, true))
-              |> Map.put(:topic_epoch, response.topic_epoch)
+              # A producer the broker still had is answered without its epoch.
+              |> Map.put(:topic_epoch, response.topic_epoch || state.topic_epoch)
+              |> Map.put(:registered_on, nil)
               |> Map.put(:schema_version, response.schema_version)
               |> Map.put(:broker_max_message_size, broker_max_message_size(broker_pid))
               |> Map.put(:sequence_id, max(state.sequence_id, response.last_sequence_id))
