@@ -56,6 +56,24 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert second_epoch == first_epoch
   end
 
+  # As after a send error, which leaves it registered with its connection. The broker answers the
+  # same producer id with the producer it still has, and without that producer's epoch.
+  test "a fencing producer that registers again under the same producer id keeps its topic epoch" do
+    topic = @exclusive_with_fencing_topic <> "-registers-again"
+    {:ok, producer} = Pulsar.Producer.start(topic, access_mode: :exclusive_with_fencing, client: @client)
+    assert :ok = Pulsar.Producer.await_ready(producer)
+
+    [worker] = Topology.workers(producer)
+    %{producer_id: producer_id, topic_epoch: epoch} = :sys.get_state(worker)
+    assert is_integer(epoch)
+
+    send(worker, :register_now)
+    assert %{producer_id: ^producer_id, topic_epoch: ^epoch} = :sys.get_state(worker)
+    assert {:ok, _message_id} = Pulsar.Producer.send(producer, "after registering again")
+
+    Pulsar.Producer.stop(producer)
+  end
+
   @tag telemetry_listen: [@opened]
   test ":exclusive fences a second producer until the first releases the topic", %{broker: broker} do
     contender = Utils.start_isolated_client(:access_modes_contender, broker)

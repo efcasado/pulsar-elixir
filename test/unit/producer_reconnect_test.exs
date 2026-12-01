@@ -65,6 +65,80 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
   end
 
+  describe "a send error" do
+    test "about a batch answers every caller in it, though the broker names the batch's last", ctx do
+      state = %{ctx.state | batch_enabled: true, batch_size: 2}
+      {first, state} = send_message(state, "a")
+      {second, state} = send_message(state, "b")
+      [%{command: %{sequence_id: 1, highest_sequence_id: 2}}] = published()
+
+      error = %Binary.CommandSendError{sequence_id: 2, error: :NotAllowedError, message: "not allowed"}
+      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+
+      assert_replied(first, {:error, {:NotAllowedError, "not allowed"}})
+      assert_replied(second, {:error, {:NotAllowedError, "not allowed"}})
+      assert state.pending_frames == %{}
+    end
+
+    test "from a broker that could not store the send registers again under the same producer id, keeping what it had not had acknowledged",
+         ctx do
+      {stored, state} = send_message(ctx.state, "stored")
+      {_failed, state} = send_message(state, "failed")
+      [%{metadata: %{sequence_id: stored_id}}, %{metadata: %{sequence_id: failed_id}}] = published()
+
+      error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
+      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+
+      assert_received {:disconnected, {:send_error, :PersistenceError}}
+      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
+      refute_received {:broker_cast, {:forget_producer, _producer_id}}
+      assert %{broker_pid: nil, reconnecting: true} = state
+
+      assert_receive :register_now, 1_000
+
+      # Still on its way when the error came, and reaching it while it registers: a send the broker
+      # did store, which it answers rather than send again.
+      send(self(), {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      _state = registered(state, ctx.broker)
+      assert_replied(stored, {:ok, message_id()})
+      assert [%{command: command, metadata: %{sequence_id: ^failed_id}}] = published()
+      assert command.producer_id == ctx.state.producer_id
+    end
+
+    test "a chunk the broker stores starts the wait over", ctx do
+      state = %{ctx.state | chunking_enabled: true, max_message_size: 8, send_error_backoff: 500}
+      {_from, state} = send_message(state, String.duplicate("x", 24))
+      [first_chunk | _rest] = published()
+
+      state = receipt(state, first_chunk.metadata.sequence_id)
+      assert state.send_error_backoff == 0
+    end
+
+    test "from such a broker, while it is already away, changes nothing", ctx do
+      state = %{ctx.state | broker_pid: nil, reconnecting: true}
+      error = %Binary.CommandSendError{sequence_id: 1, error: :PersistenceError, message: "storage down"}
+
+      assert {:noreply, ^state} = Worker.handle_info({:send_error, error}, state)
+    end
+
+    test "from such a broker waits longer each time, and starts over once it stores something", ctx do
+      error = %Binary.CommandSendError{sequence_id: 1, error: :PersistenceError, message: "storage down"}
+      {_from, state} = send_message(ctx.state, "a")
+      published()
+
+      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      first_wait = state.send_error_backoff
+
+      state = registered(state, ctx.broker)
+      [%{metadata: %{sequence_id: sequence_id}}] = published()
+      {:noreply, state} = Worker.handle_info({:send_error, %{error | sequence_id: sequence_id}}, state)
+      assert state.send_error_backoff > first_wait
+
+      state = state |> registered(ctx.broker) |> receipt(sequence_id)
+      assert state.send_error_backoff == 0
+    end
+  end
+
   describe "while registering again" do
     test "takes sends and holds them, then sends everything again in order", ctx do
       {first, state} = send_message(ctx.state, "before")

@@ -379,7 +379,7 @@ batch use the regular message event instead:
 | --- | --- | --- |
 | `[:pulsar, :producer, :batch, :published]` | `count` | A batched entry is published |
 | `[:pulsar, :producer, :message, :published]` | `count` | A message is published outside a batch |
-| `[:pulsar, :producer, :disconnected]` | `pending` | The producer lost its broker and registers again |
+| `[:pulsar, :producer, :disconnected]` | `pending` | The producer lost its broker, or the broker failed to store what it sent, and it registers again |
 | `[:pulsar, :producer, :resent]` | `count` | Registered again, the producer sent its pending entries again |
 
 For the batch event, `count` is the messages in that entry; for the message event it is always one.

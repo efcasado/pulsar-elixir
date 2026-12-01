@@ -177,7 +177,7 @@ defmodule Pulsar.Producer.SendTest do
 
       state = reject_oldest(state)
 
-      assert_replied(from, {:error, {:PersistenceError, "storage down"}})
+      assert_replied(from, {:error, {:NotAllowedError, "not allowed"}})
       assert state.pending_frames == %{}
 
       # Same again: three frames, one caller.
@@ -191,7 +191,7 @@ defmodule Pulsar.Producer.SendTest do
       {from, state} = send_message(state, String.duplicate("x", 24))
       state = state |> reject_oldest() |> expire()
 
-      assert_replied(from, {:error, {:PersistenceError, "storage down"}})
+      assert_replied(from, {:error, {:NotAllowedError, "not allowed"}})
       refute_received {_ref, {:error, :send_timeout}}
       assert state.pending_messages == 0
     end
@@ -294,7 +294,7 @@ defmodule Pulsar.Producer.SendTest do
 
   defp reject_oldest(state) do
     [sequence_id | _] = Enum.sort(Map.keys(state.pending_frames))
-    error = %Binary.CommandSendError{sequence_id: sequence_id, error: :PersistenceError, message: "storage down"}
+    error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "not allowed"}
     {:noreply, new_state} = Worker.handle_info({:send_error, error}, state)
 
     new_state
