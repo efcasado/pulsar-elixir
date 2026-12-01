@@ -106,7 +106,18 @@ defmodule Pulsar.Topology.Controller do
 
   def handle_info(message, state), do: state.protocol.handle_info(message, state)
 
-  defp apply_update(state, %Binary.CommandScalableTopicUpdate{error: nil, dag: %Binary.ScalableTopicDAG{} = dag} = update) do
+  # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does,
+  # and a topic created again starts its epochs over. An older layout could be either, so the
+  # controller watches again rather than apply it.
+  defp apply_update(%{session: %{epoch: previous}} = state, %{error: nil, dag: %{epoch: epoch}})
+       when is_integer(previous) and is_integer(epoch) and epoch < previous do
+    Logger.debug("Layout epoch #{epoch} of #{state.topic} is older than #{previous}; watching it again")
+    state = drop_session(state)
+    state.protocol.discover(state)
+  end
+
+  defp apply_update(state, %{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update)
+       when is_integer(epoch) do
     state.protocol.handle_layout(state, dag, update)
   end
 

@@ -18,8 +18,7 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
   @impl true
   def discover(state), do: Controller.watch_layout(state)
 
-  # Every layout the broker pushes is applied, as the Java client does: applying one is
-  # idempotent, and a layout repeated by the broker changes nothing.
+  # Applying a layout is idempotent: one the broker repeats changes nothing.
   @impl true
   def handle_layout(state, dag, update) do
     with {:ok, segments} <- segments(dag, update.resolved_topic_name || state.topic),

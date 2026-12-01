@@ -269,8 +269,11 @@ again whenever a split or merge changes it. A session lives on its connection: w
 connection is lost, the broker process tells the controller rather than exiting it, and the
 controller opens a new session with backoff. Its workers are unaffected unless they were on the
 same connection, in which case they recover like any other worker. Reconnecting therefore spends
-no restart budget. The controller applies every layout it is sent, as the Java client does:
-applying one is idempotent, so a layout the broker repeats changes nothing.
+no restart budget. Applying a layout is idempotent, so one the broker repeats changes nothing.
+A layout older than the last one the session applied is not applied. Pulsar 5.0.1 can deliver
+a session's first snapshot after a newer update, and a topic created again starts its epochs
+over, so the controller cannot tell which it is. It watches the topic again instead.
+The Java client applies every layout.
 
 **Segments are removed.** Every segment in the layout is consumed, sealed ones included, since a
 sealed segment can still hold messages the subscription has not read. The broker drops a sealed
@@ -340,11 +343,7 @@ can be replayed when a worker reattaches to the segment. A delivery that fails o
 can exhaust the segment's restart budget and eventually restart the client's consumer branch.
 
 **A producer routes through one process.** A `Pulsar.Producer` of a scalable topic watches the
-layout as a queue consumer does, except for a layout older than the last one its session
-applied. Pulsar 5.0.1 can deliver a session's first snapshot after a newer update, and a topic
-created again starts its epochs over, so the controller cannot tell which it is. It watches the
-topic again instead, and the new session's first layout is the topic as it is now. Its root has
-a `Pulsar.Producer.Router` beside the controller,
+layout as a queue consumer does. Its root has a `Pulsar.Producer.Router` beside the controller,
 and a supervisor and worker for each active segment, with the child id
 `{:segment, id, {:producer, created_at}}`. Every send goes to the router, which forwards it to a
 segment's worker: a key to the active segment whose range holds its hash, a message without one
@@ -361,7 +360,7 @@ does. The router holds sends for its segment until its replacement is found unde
 supervisor. A segment's supervisor that restarts has a new pid, which the router asks the
 controller for. `await_ready/2` waits for the router to know a worker for every active segment.
 
-After every layout it is sent, the controller starts a worker for each active segment that has
+After every layout it applies, the controller starts a worker for each active segment that has
 none, then tells the router the active segments and every other segment still in the tree. That
 includes one the broker dropped from the layout while the watch was away, without the controller
 seeing it sealed. The controller removes a producer's segment only once the router has finished

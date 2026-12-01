@@ -20,7 +20,10 @@ defmodule Pulsar.Topology.Controller.Protocol do
   @doc "Starts finding the topic's shape, or tries again after a failure."
   @callback discover(state()) :: result()
 
-  @doc "Applies a segment layout the watch's session sent, without a broker error."
+  @doc """
+  Applies a segment layout the watch's session sent, without a broker error, and records its
+  epoch in the session, against which the controller refuses an older one.
+  """
   @callback handle_layout(state(), Binary.ScalableTopicDAG.t(), Binary.CommandScalableTopicUpdate.t()) :: result()
 
   @doc "Handles a message that is the protocol's own, rather than the session's."
