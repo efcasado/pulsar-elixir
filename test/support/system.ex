@@ -37,19 +37,9 @@ defmodule Pulsar.Test.Support.System do
 
     :ok = namespace_request(:put, {to_charlist(url), [], ~c"application/json", "{}"})
 
-    # Mix may abort while another module's tests are already running.
-    finished = :atomics.new(1, [])
-    delete_request = {to_charlist(url <> "?force=true"), []}
-
-    cleanup = fn ->
-      if :atomics.get(finished, 1) == 0 do
-        :ok = namespace_request(:delete, delete_request)
-        :atomics.put(finished, 1, 1)
-      end
-    end
-
-    ExUnit.Callbacks.on_exit(cleanup)
-    System.at_exit(fn _status -> cleanup.() end)
+    ExUnit.Callbacks.on_exit(fn ->
+      :ok = namespace_request(:delete, {to_charlist(url <> "?force=true"), []})
+    end)
 
     %{namespace: namespace}
   end

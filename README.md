@@ -191,7 +191,8 @@ docker compose up -d --wait --wait-timeout 120
 PULSAR_TEST_CLUSTER=external mix test test/integration/consumer --max-cases 2
 ```
 
-Run `docker compose down` after all shared runs have finished. To keep separate `mix test --failed`
+A run can leave namespaces behind if it is interrupted or teardown fails. After all shared runs have
+finished, run `docker compose down` to clear the fixture. To keep separate `mix test --failed`
 histories from the same checkout, give each suite its own `MIX_BUILD_PATH` and `MIX_DEPS_PATH`.
 Fetch dependencies for those paths before the first run, and reuse the paths for reruns.
 
