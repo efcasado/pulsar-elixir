@@ -13,10 +13,9 @@ defmodule Pulsar.Consumer.Worker do
   alias Pulsar.Consumer.Decoder
   alias Pulsar.Consumer.Dispatch
   alias Pulsar.Consumer.Flow
-  alias Pulsar.Protocol
+  alias Pulsar.Consumer.Subscription
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
-  alias Pulsar.Topology.Resolver
 
   require Logger
 
@@ -179,16 +178,11 @@ defmodule Pulsar.Consumer.Worker do
     # child is killed outright by that - skipping terminate/2, and with it the callback's.
     Process.flag(:trap_exit, true)
 
-    # Option names and struct field names are the same, so struct/2 carries them across
-    # and ignores the topology options that are not part of a consumer's state. That
-    # includes :dead_letter_root, resolved once for the whole consumer by Pulsar.Topology.
+    # The options carried across include :dead_letter_root, resolved once for the whole consumer
+    # by Pulsar.Topology.
     state = %{
-      struct(__MODULE__, opts)
-      | consumer_id: System.unique_integer([:positive, :monotonic]),
-        consumer_name: Keyword.get(opts, :name),
-        acks: Ack.new(Keyword.take(opts, [:batch_index_ack_enabled, :ack_type])),
-        schema: build_schema(Keyword.get(opts, :schema)),
-        max_redelivery: max_redelivery(Keyword.get(opts, :dead_letter_policy))
+      Subscription.init(__MODULE__, opts)
+      | max_redelivery: max_redelivery(Keyword.get(opts, :dead_letter_policy))
     }
 
     Logger.debug("Starting consumer for topic #{state.topic}")
@@ -248,19 +242,7 @@ defmodule Pulsar.Consumer.Worker do
         # The cursor has moved, by this seek or by another consumer's that it could not fence.
         if state.seek_latch, do: :atomics.put(state.seek_latch, 1, 1)
 
-        case subscribe_to_topic(
-               state.broker_pid,
-               state.topic,
-               state.subscription_name,
-               state.subscription_type,
-               state.consumer_id,
-               state.consumer_name,
-               initial_position: state.initial_position,
-               durable: state.durable,
-               force_create_topic: state.force_create_topic,
-               read_compacted: state.read_compacted,
-               schema: state.schema
-             ) do
+        case Pulsar.Broker.send_request(state.broker_pid, Subscription.command(state)) do
           {:ok, _response} ->
             {:noreply, state, {:continue, {:send_initial_flow, init_args}}}
 
@@ -307,31 +289,6 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  defp subscribe(state) do
-    with {:ok, broker_pid} <-
-           Resolver.lookup_topic(state.topic,
-             client: state.client,
-             connection_slot: state.connection_slot
-           ),
-         :ok <- Pulsar.Broker.register_consumer(broker_pid, state.consumer_id, self()),
-         {:ok, _response} <-
-           subscribe_to_topic(
-             broker_pid,
-             state.topic,
-             state.subscription_name,
-             state.subscription_type,
-             state.consumer_id,
-             state.consumer_name,
-             initial_position: state.initial_position,
-             durable: state.durable,
-             force_create_topic: state.force_create_topic,
-             read_compacted: state.read_compacted,
-             schema: state.schema
-           ) do
-      {:ok, broker_pid}
-    end
-  end
-
   @impl true
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
     {:stop, :broker_close_requested, state}
@@ -371,7 +328,7 @@ defmodule Pulsar.Consumer.Worker do
         message_data,
         state.chunked_message_contexts,
         state.max_pending_chunked_messages,
-        fn -> consumer_metadata(state) end
+        fn -> Subscription.metadata(state) end
       )
 
     # Individual acknowledgement counts skipped messages off so the local batch tally can
@@ -418,7 +375,7 @@ defmodule Pulsar.Consumer.Worker do
       Decoder.expire(
         state.chunked_message_contexts,
         state.expire_incomplete_chunked_message_after,
-        fn -> consumer_metadata(state) end
+        fn -> Subscription.metadata(state) end
       )
 
     new_state = %{state | chunked_message_contexts: chunks}
@@ -503,20 +460,8 @@ defmodule Pulsar.Consumer.Worker do
 
   defp dead_letter_metadata(state, redelivery_count) do
     state
-    |> consumer_metadata()
+    |> Subscription.metadata()
     |> Map.merge(%{dead_letter_topic: state.dead_letter_topic, redelivery_count: redelivery_count})
-  end
-
-  # Shared by every event this consumer emits, so they all group the same way.
-  defp consumer_metadata(state) do
-    %{
-      topic: state.topic,
-      base_topic: state.base_topic,
-      partition: state.partition,
-      segment: state.segment,
-      subscription_name: state.subscription_name,
-      consumer_id: state.consumer_id
-    }
   end
 
   defp process_messages_normally(state, messages) when is_list(messages) do
@@ -538,7 +483,7 @@ defmodule Pulsar.Consumer.Worker do
       :telemetry.execute(
         [:pulsar, :consumer, :message, :nacked],
         %{count: length(nacked_ids)},
-        consumer_metadata(state)
+        Subscription.metadata(state)
       )
     end
 
@@ -562,7 +507,7 @@ defmodule Pulsar.Consumer.Worker do
     :telemetry.execute(
       [:pulsar, :consumer, :redelivery, :requested],
       %{count: length(entry_ids)},
-      consumer_metadata(state)
+      Subscription.metadata(state)
     )
   end
 
@@ -592,14 +537,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp send_ack(state, message_ids, validation_error) do
-    ack_command = %Binary.CommandAck{
-      consumer_id: state.consumer_id,
-      ack_type: Protocol.to_ack_type(state.acks.ack_type),
-      message_id: message_ids,
-      validation_error: validation_error
-    }
-
-    :ok = Pulsar.Broker.send_command(state.broker_pid, ack_command)
+    :ok = Pulsar.Broker.send_command(state.broker_pid, Subscription.ack_command(state, message_ids, validation_error))
     state
   end
 
@@ -672,7 +610,7 @@ defmodule Pulsar.Consumer.Worker do
       :telemetry.execute(
         [:pulsar, :consumer, :message, :nacked],
         %{count: length(message_ids)},
-        consumer_metadata(state)
+        Subscription.metadata(state)
       )
     end
 
@@ -686,65 +624,18 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
-  defp segment_gone(state) do
-    Logger.info("Segment #{state.segment} of #{state.base_topic} no longer exists; its consumer stops")
-    {:stop, :normal, state}
-  end
-
   defp attempt_subscribe(state, init_args, backoff, deadline) do
-    case subscribe(state) do
+    case Subscription.attempt(state, [], backoff, deadline) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
 
-      # The broker deletes a sealed segment's topic once it is garbage collected, which can reach
-      # the worker before the layout that drops the segment reaches its controller. The segment is
-      # finished rather than failed, so the worker stops normally and stays stopped until then.
-      {:error, {:lookup_failed, :TopicNotFound}} when is_integer(state.segment) ->
-        segment_gone(state)
+      {:retry, wait, next} ->
+        Process.send_after(self(), {:retry_subscribe, init_args, next, deadline}, wait)
+        {:noreply, state}
 
-      {:error, {:TopicNotFound, _message}} when is_integer(state.segment) ->
-        segment_gone(state)
-
-      {:error, reason} ->
-        case Backoff.retry_in(reason, backoff, deadline) do
-          {:retry, wait, next} ->
-            Process.send_after(self(), {:retry_subscribe, init_args, next, deadline}, wait)
-            {:noreply, state}
-
-          :give_up ->
-            Logger.error("Consumer for #{state.topic} cannot subscribe: #{inspect(reason)}")
-            {:stop, reason, state}
-        end
+      {:stop, reason} ->
+        {:stop, reason, state}
     end
-  end
-
-  defp initial_position(:latest), do: :Latest
-  defp initial_position(:earliest), do: :Earliest
-
-  defp subscribe_to_topic(broker_pid, topic, subscription_name, subscription_type, consumer_id, consumer_name, opts) do
-    request_id = System.unique_integer([:positive, :monotonic])
-    initial_position = opts |> Keyword.get(:initial_position) |> initial_position()
-    durable = Keyword.get(opts, :durable, true)
-    force_create_topic = Keyword.get(opts, :force_create_topic, true)
-    read_compacted = Keyword.get(opts, :read_compacted, false)
-    schema = Keyword.get(opts, :schema)
-
-    subscribe_command =
-      %Binary.CommandSubscribe{
-        topic: topic,
-        subscription: subscription_name,
-        subType: Protocol.to_subscription_type(subscription_type),
-        consumer_id: consumer_id,
-        consumer_name: consumer_name,
-        request_id: request_id,
-        initialPosition: initial_position,
-        durable: durable,
-        force_topic_creation: force_create_topic,
-        read_compacted: read_compacted,
-        schema: Schema.to_binary(schema)
-      }
-
-    Pulsar.Broker.send_request(broker_pid, subscribe_command)
   end
 
   defp sought?(%__MODULE__{seek_latch: nil}), do: false
@@ -796,16 +687,5 @@ defmodule Pulsar.Consumer.Worker do
   defp schedule_chunk_cleanup(interval) when is_integer(interval) and interval > 0 do
     Process.send_after(self(), :cleanup_expired_chunks, interval)
     :ok
-  end
-
-  # Schema helpers
-
-  defp build_schema(nil), do: nil
-
-  defp build_schema(opts) when is_list(opts) do
-    case Schema.new(opts) do
-      {:ok, schema} -> schema
-      {:error, reason} -> raise ArgumentError, "invalid schema: #{inspect(reason)}"
-    end
   end
 end
