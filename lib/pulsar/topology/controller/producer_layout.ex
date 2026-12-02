@@ -8,24 +8,22 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
 
   @behaviour Pulsar.Topology.Controller.Protocol
 
-  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Topic
+  alias Pulsar.Topology
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
   @impl true
-  def init(state, _opts, _controller_opts), do: Map.put(state, :producer, %{layout: nil, epoch: nil, router: nil})
+  def init(state, _opts, _controller_opts), do: Map.put(state, :producer, %{layout: nil, router: nil})
 
   @impl true
   def discover(state), do: Controller.watch_layout(state)
 
   @impl true
   def handle_layout(state, dag, update) do
-    case producer_layout(dag, update.resolved_topic_name || state.topic) do
-      {:ok, layout} ->
-        Process.cancel_timer(state.session.timer)
-        state = %{state | session: %{state.session | epoch: dag.epoch}, discovery_backoff: 0}
-        reconcile_producer_segments(%{state | producer: %{state.producer | layout: layout, epoch: dag.epoch}})
+    case Controller.segments(state, dag, update) do
+      {:ok, segments} ->
+        state = Controller.layout_applied(state, dag.epoch)
+        reconcile_layout_segments(put_in(state.producer.layout, Map.new(segments, &{{&1.id, &1.created_at}, &1})))
 
       {:error, reason} ->
         Controller.fail_discovery(state, :layout, reason)
@@ -35,7 +33,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   # The router has finished with a sealed segment: its worker handed back what it held.
   @impl true
   def handle_info({:segment_retired, key}, %{producer: %{layout: layout}} = state) when is_map(layout) do
-    with %{^key => {child_id, _supervisor}} <- Root.producer_segments(state.topology),
+    with %{^key => {child_id, _supervisor}} <- Root.layout_segments(state.topology),
          false <- active?(layout, key) do
       :ok = Root.remove_segment(state.topology, child_id)
     end
@@ -50,40 +48,15 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
 
   def handle_info(:push_layout, state), do: {:noreply, push_layout(state)}
 
-  defp producer_layout(dag, parent) do
-    Enum.reduce_while(dag.segments, {:ok, %{}}, fn
-      %Binary.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, created_at_ms: created_at} = segment,
-      {:ok, layout}
-      when is_integer(id) and is_integer(first) and is_integer(last) ->
-        entry = %{
-          id: id,
-          created_at: created_at,
-          topic: segment.legacy_topic_name || Topic.segment(parent, first, last, id),
-          hash_range: {first, last},
-          entry_bucket_splits: segment.entry_bucket_splits,
-          active?: segment.state == :ACTIVE
-        }
-
-        {:cont, {:ok, Map.put(layout, {id, created_at}, entry)}}
-
-      _segment, _layout ->
-        {:halt, {:error, :malformed_scalable_topic_update}}
-    end)
-  end
-
   # Starts a worker for each active segment that has none, then tells the router the layout. In
-  # that order, so that the router can route to every active segment once it hears of it. A
-  # segment is known by its id and creation time, since a topic deleted and created again numbers
-  # its segments from zero.
-  defp reconcile_producer_segments(%{producer: %{layout: nil}} = state), do: {:noreply, state}
-
-  defp reconcile_producer_segments(state) do
-    existing = Root.producer_segments(state.topology)
+  # that order, so that the router can route to every active segment once it hears of it.
+  defp reconcile_layout_segments(state) do
+    existing = Root.layout_segments(state.topology)
 
     additions =
       for {key, %{active?: true} = segment} <- state.producer.layout, not Map.has_key?(existing, key), do: segment
 
-    case Root.add_producer_segments(state.topology, additions, state.config) do
+    case Root.add_segments(state.topology, additions, state.config) do
       {:ok, _added} -> {:noreply, state |> push_layout() |> producer_status()}
       {:error, reason} -> Controller.fail_discovery(state, :layout, reason)
     end
@@ -96,7 +69,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
 
   defp push_layout(state) do
     layout = state.producer.layout
-    {active, retiring} = state.topology |> Root.producer_segments() |> Map.split_with(&active?(layout, elem(&1, 0)))
+    {active, retiring} = state.topology |> Root.layout_segments() |> Map.split_with(&active?(layout, elem(&1, 0)))
     active = Map.new(active, fn {key, {_child_id, supervisor}} -> {key, {layout[key].hash_range, supervisor}} end)
     retiring = Map.new(retiring, fn {key, {_child_id, supervisor}} -> {key, supervisor} end)
 
@@ -114,7 +87,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   defp watch_router(%{producer: %{router: {router, _monitor}}} = state), do: {:ok, router, state}
 
   defp watch_router(state) do
-    case Root.router(state.topology) do
+    case Topology.router(state.topology) do
       router when is_pid(router) -> {:ok, router, put_in(state.producer.router, {router, Process.monitor(router)})}
       _restarting -> :restarting
     end
@@ -123,10 +96,10 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   defp active?(layout, key), do: match?(%{active?: true}, Map.get(layout, key))
 
   defp producer_status(state) do
-    present = state.topology |> Root.producer_segments() |> Map.keys() |> MapSet.new()
+    present = state.topology |> Root.layout_segments() |> Map.keys() |> MapSet.new()
     active = for {id, %{active?: true}} <- state.producer.layout, into: MapSet.new(), do: id
     ready? = MapSet.subset?(active, present) and MapSet.size(active) > 0
 
-    %{state | status: if(ready?, do: {:ready, {:scalable, state.producer.epoch}}, else: :initializing)}
+    %{state | status: if(ready?, do: {:ready, :scalable}, else: :initializing)}
   end
 end

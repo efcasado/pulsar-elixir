@@ -94,7 +94,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller(root)}
   end
 
-  defp router(root), do: Root.router(root)
+  defp router(root), do: Topology.router(root)
 
   defp routed(root), do: root |> router() |> :sys.get_state() |> Map.fetch!(:segments) |> Map.keys() |> Enum.sort()
 
@@ -408,7 +408,7 @@ defmodule Pulsar.Topology.ScalableTest do
     push(controller, broker, update(1, 0, [segment(0, 0x0000, 0x7FFF), segment(1, 0x8000, 0xFFFF)]))
 
     assert :ok = Topology.await_ready(root, 1_000)
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
 
     assert %{0 => first, 1 => second} = segment_opts(root)
     assert Keyword.fetch!(first, :topic) == "segment://public/default/orders/0000-7fff-0"
@@ -434,7 +434,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
     assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [0, 1, 2]
     assert {0, ^sealed_worker} = List.keyfind(Topology.partitions(root), 0, 0)
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 1}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
   end
 
   test "stops consuming a segment once it leaves the layout" do
@@ -459,7 +459,7 @@ defmodule Pulsar.Topology.ScalableTest do
     push(controller, broker, update(1, 1, split))
 
     assert Topology.partitions(root) == workers
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 1}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
   end
 
   test "opens a new session when its connection is lost, and keeps consuming meanwhile" do
@@ -475,7 +475,7 @@ defmodule Pulsar.Topology.ScalableTest do
     end)
 
     assert Topology.workers(root) == workers
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
 
     # The old session's updates no longer count; the new one's do.
     push(controller, old_broker, update(1, 5, [segment(9, 0x0000, 0xFFFF)]))
@@ -609,7 +609,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
     push(controller, broker, update(2, 2, [segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]))
     assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 2}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
   end
 
   test "applies a lower epoch from a new session, as for a topic created again" do
@@ -626,7 +626,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
     push(controller, new_broker, update(2, 0, [segment(0, 0x0000, 0xFFFF)]))
     assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) == [0]
-    assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
+    assert GenServer.call(controller, :status) == {:ready, :scalable}
   end
 
   test "a restarted controller takes over the segments that are still running" do
@@ -695,9 +695,10 @@ defmodule Pulsar.Topology.ScalableTest do
       assert routed(root) == [{0, 1_000}, {1, 1_000}]
 
       assert Enum.sort(
-               for {{:segment, id, kind}, _pid, _type, _modules} <- Supervisor.which_children(root), do: {id, kind}
+               for {{:segment, id, created_at}, _pid, _type, _modules} <- Supervisor.which_children(root),
+                   do: {id, created_at}
              ) ==
-               [{0, {:producer, 1_000}}, {1, {:producer, 1_000}}]
+               [{0, 1_000}, {1, 1_000}]
     end
 
     test "gives each segment's worker the entry buckets its layout splits it into" do
@@ -757,7 +758,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
       push(controller, broker, update(2, 1, split))
       assert routed(root) == [{1, 1_000}, {2, 1_000}]
-      assert GenServer.call(controller, :status) == {:ready, {:scalable, 1}}
+      assert GenServer.call(controller, :status) == {:ready, :scalable}
     end
 
     test "follows a topic created again, once it has watched it again" do
@@ -771,7 +772,7 @@ defmodule Pulsar.Topology.ScalableTest do
       assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^broker, 2}}
 
       push(controller, broker, update(2, 0, recreated))
-      assert GenServer.call(controller, :status) == {:ready, {:scalable, 0}}
+      assert GenServer.call(controller, :status) == {:ready, :scalable}
       assert {0, 2_000} in routed(root)
     end
 

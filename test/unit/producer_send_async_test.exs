@@ -33,6 +33,12 @@ defmodule Pulsar.Producer.SendAsyncTest do
       {:noreply, state}
     end
 
+    def handle_cast({:send_message, _payload, opts, from}, {:opts, owner} = state) do
+      send(owner, {:sent_opts, opts})
+      GenServer.reply(from, :ok)
+      {:noreply, state}
+    end
+
     @impl true
     def handle_call({:publish_to_self, payload}, _from, state) do
       {:reply, Producer.send(self(), payload, timeout: 100), state}
@@ -43,6 +49,44 @@ defmodule Pulsar.Producer.SendAsyncTest do
     broker = start_supervised!({BrokerStub, self()})
 
     %{state: ProducerState.new(broker)}
+  end
+
+  test "turns :deliver_after into a delivery time when it takes the send" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+    before = System.system_time(:millisecond)
+
+    assert :ok = Producer.send(worker, "later", deliver_after: 60_000)
+    assert_receive {:sent_opts, opts}
+    refute Keyword.has_key?(opts, :deliver_after)
+    assert Keyword.fetch!(opts, :deliver_at_time) >= before + 60_000
+    assert Keyword.fetch!(opts, :deliver_at_time) <= System.system_time(:millisecond) + 60_000
+  end
+
+  test "keeps a :deliver_at_time given alongside :deliver_after" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+
+    assert :ok = Producer.send(worker, "later", deliver_at_time: 1_234, deliver_after: 60_000)
+    assert_receive {:sent_opts, opts}
+    assert Keyword.fetch!(opts, :deliver_at_time) == 1_234
+  end
+
+  test "applies :deliver_after when :deliver_at_time is given as nil" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+    before = System.system_time(:millisecond)
+
+    assert :ok = Producer.send(worker, "later", deliver_at_time: nil, deliver_after: 60_000)
+    assert_receive {:sent_opts, opts}
+    assert Keyword.fetch!(opts, :deliver_at_time) >= before + 60_000
+  end
+
+  test "refuses a :deliver_after that is not a number of milliseconds" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+
+    assert_raise ArgumentError, ~r/:deliver_after must be an integer/, fn ->
+      Producer.send(worker, "later", deliver_after: "5s")
+    end
+
+    refute_received {:sent_opts, _opts}
   end
 
   test "preserves linked exit semantics", ctx do

@@ -945,28 +945,24 @@ defmodule Pulsar.Producer.Worker do
 
   # Grouping on the ordering key ahead of the partition key is the order the broker resolves a
   # sticky key in, so messages bound for one consumer stay in one entry.
-  defp batch_entries(batch, :key_based) do
-    grouped = Enum.group_by(batch, &batch_key/1)
-
-    batch
-    |> Enum.map(&batch_key/1)
-    |> Enum.uniq()
-    |> Enum.map(&Map.fetch!(grouped, &1))
-  end
+  defp batch_entries(batch, :key_based), do: group_in_order(batch, &batch_key/1)
 
   # A segment of a scalable topic keeps each entry within one entry bucket, as PIP-486 has
   # producers do, so that the broker can dispatch a whole entry to the consumer owning its bucket.
   # Each message's key is in one bucket, so a key's messages stay in one entry, in order.
-  defp batch_entries(batch, {:entry_buckets, splits}) do
-    grouped = Enum.group_by(batch, &bucket_of(splits, entry_hash(&1)))
+  defp batch_entries(batch, {:entry_buckets, splits}), do: group_in_order(batch, &bucket_of(splits, entry_hash(&1)))
+
+  defp batch_entries(batch, :default), do: [batch]
+
+  # One entry per group, in the order each group first appears, each keeping its messages' order.
+  defp group_in_order(batch, group) do
+    grouped = Enum.group_by(batch, group)
 
     batch
-    |> Enum.map(&bucket_of(splits, entry_hash(&1)))
+    |> Enum.map(group)
     |> Enum.uniq()
     |> Enum.map(&Map.fetch!(grouped, &1))
   end
-
-  defp batch_entries(batch, :default), do: [batch]
 
   defp builder(%__MODULE__{segment: segment} = state) when is_integer(segment),
     do: {:entry_buckets, state.entry_bucket_splits}
@@ -1483,15 +1479,10 @@ defmodule Pulsar.Producer.Worker do
   defp to_timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
   defp to_timestamp(ms), do: ms
 
-  defp delayed?(opts), do: not is_nil(resolve_deliver_at_time(opts))
+  # Pulsar.Producer has turned a :deliver_after into a :deliver_at_time already.
+  defp delayed?(opts), do: not is_nil(Keyword.get(opts, :deliver_at_time))
 
-  defp resolve_deliver_at_time(opts) do
-    case {Keyword.get(opts, :deliver_at_time), Keyword.get(opts, :deliver_after)} do
-      {nil, nil} -> nil
-      {dt, _} when not is_nil(dt) -> to_timestamp(dt)
-      {nil, ms} when is_integer(ms) -> System.system_time(:millisecond) + ms
-    end
-  end
+  defp deliver_at_time(opts), do: opts |> Keyword.get(:deliver_at_time) |> to_timestamp()
 
   defp emit_message_sent(%{uuid: uuid, chunk_id: chunk_id} = _chunk_metadata, chunk_payload, sequence_id, state) do
     :telemetry.execute(
@@ -1539,7 +1530,7 @@ defmodule Pulsar.Producer.Worker do
       ordering_key: Keyword.get(opts, :ordering_key),
       properties: Protocol.to_key_value_list(Keyword.get(opts, :properties)),
       event_time: to_timestamp(Keyword.get(opts, :event_time)),
-      deliver_at_time: resolve_deliver_at_time(opts),
+      deliver_at_time: deliver_at_time(opts),
       schema_version: state.schema_version
     }
   end

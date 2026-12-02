@@ -156,6 +156,40 @@ defmodule Pulsar.Topology.Controller do
   defp stage_label(:watch), do: "segment layout watch"
   defp stage_label(:layout), do: "reconciliation after a segment layout update"
 
+  # Every segment of a layout, sealed ones included. A segment is known by its id and creation
+  # time, since a topic deleted and created again numbers its segments from zero.
+  @doc false
+  def segments(state, dag, update) do
+    parent = update.resolved_topic_name || state.topic
+
+    Enum.reduce_while(dag.segments, {:ok, []}, fn
+      %Binary.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, created_at_ms: created_at} = segment,
+      {:ok, acc}
+      when is_integer(id) and is_integer(first) and is_integer(last) and is_integer(created_at) ->
+        segment = %{
+          id: id,
+          created_at: created_at,
+          topic: segment.legacy_topic_name || Topic.segment(parent, first, last, id),
+          hash_range: {first, last},
+          entry_bucket_splits: segment.entry_bucket_splits,
+          active?: segment.state == :ACTIVE
+        }
+
+        {:cont, {:ok, [segment | acc]}}
+
+      _segment, _acc ->
+        {:halt, {:error, :malformed_scalable_topic_update}}
+    end)
+  end
+
+  # A layout or assignment has been applied: the session has answered, and its epoch is the one a
+  # later one must not be older than.
+  @doc false
+  def layout_applied(%{session: session} = state, epoch) do
+    Process.cancel_timer(session.timer)
+    %{state | session: %{session | epoch: epoch}, discovery_backoff: 0}
+  end
+
   # Sends `message` to this controller once a worker its supervisor is restarting may be running.
   @doc false
   def recheck(message), do: Process.send_after(self(), message, @restart_recheck)

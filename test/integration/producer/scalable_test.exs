@@ -3,7 +3,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
   alias Pulsar.Hash
   alias Pulsar.Test.Support.DummyConsumer
-  alias Pulsar.Topology.Root
+  alias Pulsar.Topology
 
   setup_all %{namespace: namespace} do
     %{topic: System.topic(namespace, "scalable-producer-test", "topic")}
@@ -57,7 +57,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
     if opts[:batch_enabled] do
       # Through the router, which forwards each send before it answers this call, to the worker.
-      :sys.get_state(Root.router(producer))
+      :sys.get_state(Topology.router(producer))
       [worker] = Topology.workers(producer)
       assert :sys.get_state(worker).batched == length(before)
     end
