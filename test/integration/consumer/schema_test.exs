@@ -3,8 +3,8 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  test "subscribes with a schema and reads what was published under it" do
-    topic = "persistent://public/default/consumer-schema-registration-test-#{:erlang.unique_integer([:positive])}"
+  test "subscribes with a schema and reads what was published under it", %{namespace: namespace} do
+    topic = System.topic(namespace, "consumer-schema-registration-test-#{:erlang.unique_integer([:positive])}")
 
     producer_pid = start_producer(topic, schema: [type: :String])
     consumer_pid = start_consumer(topic, "schema-sub", schema: [type: :String])
@@ -18,8 +18,8 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
     assert_receive {:consumer, ^consumer_pid, %{payload: "test message"}}
   end
 
-  test "subscribes without one, and reads a schema-carrying topic anyway" do
-    topic = "persistent://public/default/consumer-no-schema-test-#{:erlang.unique_integer([:positive])}"
+  test "subscribes without one, and reads a schema-carrying topic anyway", %{namespace: namespace} do
+    topic = System.topic(namespace, "consumer-no-schema-test-#{:erlang.unique_integer([:positive])}")
 
     producer_pid = start_producer(topic, schema: [type: :String])
     consumer_pid = start_consumer(topic, "no-schema-sub")
@@ -32,8 +32,11 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
     assert_receive {:consumer, ^consumer_pid, %{payload: "test message"}}
   end
 
-  test "a consumer whose schema the topic will not accept gives up instead of becoming ready", %{broker: broker} do
-    topic = "persistent://public/default/consumer-schema-compat-test-#{:erlang.unique_integer([:positive])}"
+  test "a consumer whose schema the topic will not accept gives up instead of becoming ready", %{
+    namespace: namespace,
+    broker: broker
+  } do
+    topic = System.topic(namespace, "consumer-schema-compat-test-#{:erlang.unique_integer([:positive])}")
     incompatible_client = Utils.start_isolated_client(:consumer_incompatible_schema, broker)
 
     start_producer(topic, schema: [type: :String])

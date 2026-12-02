@@ -1,38 +1,43 @@
 defmodule Pulsar.Integration.Reader.InterruptionTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/reader-interruption-test"
-  @idle_topic "persistent://public/default/idle-reader-interruption-test"
-  @partitioned_topic "persistent://public/default/partitioned-reader-interruption-test"
   @partitions 3
 
-  setup_all do
-    :ok = System.create_topic(@idle_topic)
-    :ok = System.create_topic(@partitioned_topic, @partitions)
-    Utils.seed_topic(@topic, ["message"], client: @client)
-    Utils.seed_topic(@partitioned_topic, ["message"], client: @client)
+  setup_all %{namespace: namespace} do
+    %{
+      topic: System.topic(namespace, "reader-interruption-test"),
+      idle_topic: System.topic(namespace, "idle-reader-interruption-test"),
+      partitioned_topic: System.topic(namespace, "partitioned-reader-interruption-test")
+    }
+  end
+
+  setup_all %{topic: topic, idle_topic: idle_topic, partitioned_topic: partitioned_topic} do
+    :ok = System.create_topic(idle_topic)
+    :ok = System.create_topic(partitioned_topic, @partitions)
+    Utils.seed_topic(topic, ["message"], client: @client)
+    Utils.seed_topic(partitioned_topic, ["message"], client: @client)
 
     :ok
   end
 
-  test "raises and removes its temporary consumer when its worker exits" do
-    {reader, reader_ref} = start_paused_reader(@topic)
+  test "raises and removes its temporary consumer when its worker exits", %{topic: topic} do
+    {reader, reader_ref} = start_paused_reader(topic)
     assert_receive {:reader_message, ^reader, %{payload: "message"}}, 5_000
 
     [root] = Pulsar.Client.consumers(@client)
     [worker] = Topology.workers(root)
-    assert Pulsar.Consumer.topic(worker) == @topic
+    assert Pulsar.Consumer.topic(worker) == topic
 
     Process.exit(worker, :kill)
     send(reader, :continue)
 
-    assert_interrupted(reader, @topic)
+    assert_interrupted(reader, topic)
     assert_receive {:DOWN, ^reader_ref, :process, ^reader, :normal}, 5_000
     assert Pulsar.Client.consumers(@client) == []
   end
 
-  test "losing one partition interrupts the whole Reader" do
-    {reader, reader_ref} = start_paused_reader(@partitioned_topic)
+  test "losing one partition interrupts the whole Reader", %{partitioned_topic: partitioned_topic} do
+    {reader, reader_ref} = start_paused_reader(partitioned_topic)
     assert_receive {:reader_message, ^reader, %{payload: "message"}}, 5_000
 
     [root] = Pulsar.Client.consumers(@client)
@@ -47,7 +52,7 @@ defmodule Pulsar.Integration.Reader.InterruptionTest do
     assert Pulsar.Client.consumers(@client) == []
   end
 
-  test "leaves unrelated DOWN messages in the enumerating process mailbox" do
+  test "leaves unrelated DOWN messages in the enumerating process mailbox", %{idle_topic: idle_topic} do
     test_pid = self()
 
     unrelated =
@@ -77,7 +82,7 @@ defmodule Pulsar.Integration.Reader.InterruptionTest do
       if Process.alive?(unrelated), do: Process.exit(unrelated, :kill)
     end)
 
-    assert @idle_topic
+    assert idle_topic
            |> Pulsar.Reader.stream(client: @client, timeout: 500)
            |> Enum.to_list() == []
 
@@ -85,11 +90,11 @@ defmodule Pulsar.Integration.Reader.InterruptionTest do
     assert_receive {:DOWN, ^unrelated_ref, :process, ^unrelated, :unrelated_failure}
   end
 
-  test "flushes monitors added while recursively awaiting a message" do
+  test "flushes monitors added while recursively awaiting a message", %{topic: topic} do
     test_pid = self()
 
     {reader, reader_ref} =
-      start_paused_reader(@topic, fn ->
+      start_paused_reader(topic, fn ->
         send(test_pid, {:reader_monitors, self(), Process.info(self(), :monitors)})
       end)
 
@@ -99,7 +104,7 @@ defmodule Pulsar.Integration.Reader.InterruptionTest do
     [worker] = Topology.workers(root)
     %{callback_state: %{reader_ref: callback_ref}} = :sys.get_state(worker)
 
-    late_topic = "#{@topic}-partition-late"
+    late_topic = "#{topic}-partition-late"
 
     send(reader, {:pulsar_reader_ready, callback_ref, test_pid, late_topic})
     send(reader, {:pulsar_reader_ready, callback_ref, worker, late_topic})

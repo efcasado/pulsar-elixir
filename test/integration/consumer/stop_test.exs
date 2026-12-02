@@ -4,10 +4,12 @@ defmodule Pulsar.Integration.Consumer.StopTest do
   alias Pulsar.Test.Support.DummyConsumer
 
   @declared_client :consumer_stop_test_declared_client
-  @topic "persistent://public/default/consumer-stop-test"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "consumer-stop-test")}
+  end
 
-  test "stopping by pid removes the consumer rather than restarting it" do
-    topic = @topic <> "-pid"
+  test "stopping by pid removes the consumer rather than restarting it", %{topic: base_topic} do
+    topic = base_topic <> "-pid"
     consumer = start_consumer(topic, "pid-sub")
 
     # start_consumer/3 already awaited it; this takes the announcement out of the mailbox so
@@ -21,8 +23,8 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert Pulsar.Consumer.stop(consumer, client: @client) == {:error, :not_found}
   end
 
-  test "stopping by pid without naming a client removes it just the same" do
-    topic = @topic <> "-no-client"
+  test "stopping by pid without naming a client removes it just the same", %{topic: base_topic} do
+    topic = base_topic <> "-no-client"
     consumer = start_consumer(topic, "no-client-sub")
 
     assert Pulsar.Consumer.stop(consumer) == :ok
@@ -30,8 +32,8 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert_removed(consumer, topic, "no-client-sub")
   end
 
-  test "stopping by registered name removes it just the same" do
-    topic = @topic <> "-name"
+  test "stopping by registered name removes it just the same", %{topic: base_topic} do
+    topic = base_topic <> "-name"
     consumer = start_consumer(topic, "name-sub")
 
     assert Pulsar.Consumer.stop(name(topic, "name-sub"), client: @client) == :ok
@@ -40,8 +42,8 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert Pulsar.Consumer.stop(name(topic, "name-sub"), client: @client) == {:error, :not_found}
   end
 
-  test "stopping a partitioned consumer takes every partition with it" do
-    topic = @topic <> "-partitioned"
+  test "stopping a partitioned consumer takes every partition with it", %{topic: base_topic} do
+    topic = base_topic <> "-partitioned"
     :ok = System.create_topic(topic, 3)
     consumer = start_consumer(topic, "partitioned-sub", create_topic?: false)
 
@@ -54,19 +56,19 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert_removed(consumer, topic, "partitioned-sub")
   end
 
-  test "leaves the other consumers on the same client alone" do
-    kept = start_consumer(@topic <> "-kept", "kept-sub")
-    doomed = start_consumer(@topic <> "-doomed", "doomed-sub")
+  test "leaves the other consumers on the same client alone", %{topic: topic} do
+    kept = start_consumer(topic <> "-kept", "kept-sub")
+    doomed = start_consumer(topic <> "-doomed", "doomed-sub")
 
     assert Pulsar.Consumer.stop(doomed, client: @client) == :ok
 
     assert kept in Pulsar.Client.consumers(@client)
-    assert lookup(@topic <> "-kept", "kept-sub") == {:ok, kept}
+    assert lookup(topic <> "-kept", "kept-sub") == {:ok, kept}
     assert Pulsar.Consumer.stop(kept, client: @client) == :ok
   end
 
-  test "releases the subscription on the broker, so an exclusive one can be taken again" do
-    topic = @topic <> "-exclusive"
+  test "releases the subscription on the broker, so an exclusive one can be taken again", %{topic: base_topic} do
+    topic = base_topic <> "-exclusive"
     consumer = start_consumer(topic, "exclusive-sub", subscription_type: :exclusive)
 
     assert Pulsar.Consumer.stop(consumer, client: @client) == :ok
@@ -76,8 +78,8 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert Pulsar.Consumer.stop(replacement, client: @client) == :ok
   end
 
-  test "a consumer declared on the client is not brought back either" do
-    topic = @topic <> "-declared"
+  test "a consumer declared on the client is not brought back either", %{topic: base_topic} do
+    topic = base_topic <> "-declared"
     :ok = System.create_topic(topic)
     broker = System.broker()
 

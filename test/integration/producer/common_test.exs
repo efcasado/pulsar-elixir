@@ -1,13 +1,16 @@
 defmodule Pulsar.Integration.Producer.CommonTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/producer-common-test"
   @opened [:pulsar, :producer, :opened, :stop]
   @closed [:pulsar, :producer, :closed, :stop]
   @published [:pulsar, :producer, :message, :published]
 
-  setup_all do
-    :ok = System.create_topic(@topic)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-common-test")}
+  end
+
+  setup_all %{topic: topic} do
+    :ok = System.create_topic(topic)
   end
 
   test "reports a producer name nothing is registered under" do
@@ -15,9 +18,9 @@ defmodule Pulsar.Integration.Producer.CommonTest do
              Pulsar.Producer.send("non-existent-producer-group", "message", client: @client)
   end
 
-  test "refuses a consumer root instead of waiting on a reply that never comes" do
+  test "refuses a consumer root instead of waiting on a reply that never comes", %{topic: topic} do
     {:ok, consumer} =
-      Pulsar.Consumer.start(@topic, "producer-common-consumer", Pulsar.Test.Support.DummyConsumer, client: @client)
+      Pulsar.Consumer.start(topic, "producer-common-consumer", Pulsar.Test.Support.DummyConsumer, client: @client)
 
     :ok = Pulsar.Consumer.await_ready(consumer)
     workers = Topology.workers(consumer)
@@ -28,9 +31,9 @@ defmodule Pulsar.Integration.Producer.CommonTest do
     :ok = Pulsar.Consumer.stop(consumer)
   end
 
-  test "await_ready/2 waits for the producer to register, and honours its timeout" do
+  test "await_ready/2 waits for the producer to register, and honours its timeout", %{topic: topic} do
     {:ok, producer} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: "delayed-producer",
         startup_delay_ms: 500
@@ -44,10 +47,13 @@ defmodule Pulsar.Integration.Producer.CommonTest do
   end
 
   @tag telemetry_listen: [@opened]
-  test "the same default name works from separate clients and survives producer recreation", %{broker: broker} do
+  test "the same default name works from separate clients and survives producer recreation", %{
+    topic: base_topic,
+    broker: broker
+  } do
     other = Module.concat(@client, Other)
     start_supervised!({Pulsar.Client, name: other, host: broker.service_url})
-    topic = @topic <> "-default-name"
+    topic = base_topic <> "-default-name"
     name = "#{topic}-producer"
 
     [{first, first_name}, {_second, second_name}] =
@@ -81,11 +87,11 @@ defmodule Pulsar.Integration.Producer.CommonTest do
   end
 
   @tag telemetry_listen: [@opened, @closed, @published]
-  test "reports opening, publishing and closing as it goes" do
+  test "reports opening, publishing and closing as it goes", %{topic: topic} do
     producer_group_name = "my-producer"
 
     assert {:ok, group_pid} =
-             Pulsar.Producer.start(@topic <> "-lifecycle",
+             Pulsar.Producer.start(topic <> "-lifecycle",
                client: @client,
                name: producer_group_name
              )
@@ -121,9 +127,9 @@ defmodule Pulsar.Integration.Producer.CommonTest do
     refute_receive {:telemetry_event, %{event: @closed, metadata: %{producer_name: ^worker_name}}}
   end
 
-  test "send_async/3 answers every caller, whatever order they are awaited in" do
+  test "send_async/3 answers every caller, whatever order they are awaited in", %{topic: topic} do
     {:ok, producer} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: "async-producer"
       )

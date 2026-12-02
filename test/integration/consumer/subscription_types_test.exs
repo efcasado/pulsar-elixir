@@ -1,7 +1,6 @@
 defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/subscription-types-test"
   @consumer_callback Pulsar.Test.Support.DummyConsumer
   @messages [
     {"key1", "Message 1 for key1"},
@@ -12,14 +11,18 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     {"key4", "Message 1 for key4"}
   ]
 
-  setup_all do
-    Utils.seed_topic(@topic, @messages, client: @client)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "subscription-types-test")}
+  end
+
+  setup_all %{topic: topic} do
+    Utils.seed_topic(topic, @messages, client: @client)
 
     {:ok, expected_count: length(@messages)}
   end
 
-  test ":shared hands each consumer a share of the messages", %{expected_count: expected_count} do
-    [consumer1, consumer2] = start_consumers("shared", :shared, 2, &manual_flow_options/1)
+  test ":shared hands each consumer a share of the messages", %{topic: topic, expected_count: expected_count} do
+    [consumer1, consumer2] = start_consumers(topic, "shared", :shared, 2, &manual_flow_options/1)
 
     # A permit each per round, so the broker has exactly one message to give each. Left to
     # itself, whichever consumer drained the backlog first would take all of it.
@@ -36,8 +39,8 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     refute_receive {:consumer, _pid, _message}
   end
 
-  test ":key_shared gives each consumer a set of keys no other one sees", %{expected_count: expected_count} do
-    [consumer1, consumer2] = start_consumers("key-shared", :key_shared, 2, &manual_flow_options/1)
+  test ":key_shared gives each consumer a set of keys no other one sees", %{topic: topic, expected_count: expected_count} do
+    [consumer1, consumer2] = start_consumers(topic, "key-shared", :key_shared, 2, &manual_flow_options/1)
 
     # Granted only once both have subscribed, so the broker has split the hash range before it
     # dispatches anything. Earlier, and the first consumer takes keys that later belong to the
@@ -64,8 +67,8 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     assert MapSet.size(key_overlap) == 0
   end
 
-  test ":failover promotes the standby after stopping the active named consumer" do
-    topic = "#{@topic}-failover"
+  test ":failover promotes the standby after stopping the active named consumer", %{topic: base_topic} do
+    topic = "#{base_topic}-failover"
     :ok = System.create_topic(topic, 1)
     {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
     :ok = Pulsar.Producer.await_ready(producer)
@@ -89,10 +92,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     assert_receive {:consumer, ^standby, %{payload: "after promotion"}}
   end
 
-  test ":exclusive delivers everything to the one consumer it admits", %{expected_count: expected_count} do
+  test ":exclusive delivers everything to the one consumer it admits", %{topic: topic, expected_count: expected_count} do
     {:ok, exclusive} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "exclusive",
         @consumer_callback,
         subscription_options(:exclusive)
@@ -105,16 +108,16 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     refute_receive {:consumer, ^consumer, _message}
   end
 
-  test "a second consumer of an exclusive subscription stops rather than waiting for it", %{broker: broker} do
+  test "a second consumer of an exclusive subscription stops rather than waiting for it", %{topic: topic, broker: broker} do
     subscription = "exclusive-contended"
     contender_client = Utils.start_isolated_client(:exclusive_contender, broker)
 
-    {:ok, holder} = Pulsar.Consumer.start(@topic, subscription, @consumer_callback, subscription_options(:exclusive))
+    {:ok, holder} = Pulsar.Consumer.start(topic, subscription, @consumer_callback, subscription_options(:exclusive))
     :ok = Pulsar.Consumer.await_ready(holder, client: @client)
 
     {:ok, contender} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         subscription,
         @consumer_callback,
         [name: "exclusive-contender"] ++
@@ -141,9 +144,9 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     Enum.group_by(for_result, &elem(&1, 0), &elem(&1, 1))
   end
 
-  defp start_consumers(subscription, type, count, options) do
+  defp start_consumers(topic, subscription, type, count, options) do
     for index <- 1..count do
-      {_root, worker} = start_consumer(@topic, subscription, [name: "#{subscription}-#{index}"] ++ options.(type))
+      {_root, worker} = start_consumer(topic, subscription, [name: "#{subscription}-#{index}"] ++ options.(type))
       worker
     end
   end

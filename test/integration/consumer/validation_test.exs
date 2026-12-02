@@ -3,15 +3,18 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
-  @topic "persistent://public/default/validation"
   @consumer_callback Pulsar.Test.Support.DummyConsumer
 
-  setup do
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "validation")}
+  end
+
+  setup %{topic: topic} do
     name = "validation-consumer-#{:erlang.unique_integer([:positive])}"
 
     {:ok, group_pid} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         name,
         @consumer_callback,
         client: @client,
@@ -27,7 +30,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
     %{consumer: consumer_pid}
   end
 
-  test "a callback without handle_invalid_message/2 never sees an invalid message" do
+  test "a callback without handle_invalid_message/2 never sees an invalid message", %{topic: topic} do
     defmodule PlainConsumer do
       @moduledoc false
       use Pulsar.Consumer.Callback
@@ -43,7 +46,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
     name = "validation-plain-#{:erlang.unique_integer([:positive])}"
 
     {:ok, group_pid} =
-      Pulsar.Consumer.start(@topic, name, PlainConsumer, client: @client, name: name, init_args: self())
+      Pulsar.Consumer.start(topic, name, PlainConsumer, client: @client, name: name, init_args: self())
 
     :ok = Pulsar.Consumer.await_ready(group_pid)
     [consumer] = Topology.workers(group_pid)
@@ -55,10 +58,10 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
     # handle_message/2 can trust what it is given, so it is never called for this.
     refute_receive {:handled, _message}, 500
 
-    assert Pulsar.Consumer.topic(consumer) == @topic
+    assert Pulsar.Consumer.topic(consumer) == topic
   end
 
-  test "the consumer survives acknowledging it against a real broker", ctx do
+  test "the consumer survives acknowledging it against a real broker", %{topic: topic} = ctx do
     command = %Binary.CommandMessage{
       consumer_id: 1,
       message_id: %Binary.MessageIdData{ledgerId: 2, entryId: 2}
@@ -70,7 +73,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
     # validation error on it, it would have closed the connection.
     assert_receive {:consumer, _pid, _message}
 
-    assert Pulsar.Consumer.topic(ctx.consumer) == @topic
+    assert Pulsar.Consumer.topic(ctx.consumer) == topic
     assert Process.alive?(ctx.consumer)
   end
 end

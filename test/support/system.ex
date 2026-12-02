@@ -30,6 +30,10 @@ defmodule Pulsar.Test.Support.System do
     @brokers
   end
 
+  def topic(namespace, name, scheme \\ "persistent") do
+    "#{scheme}://#{namespace}/#{name}"
+  end
+
   def kill_broker(%{container: container} = _broker) do
     {_out, 0} = System.cmd("docker", ["kill", container], stderr_to_stdout: true)
     :ok
@@ -50,20 +54,18 @@ defmodule Pulsar.Test.Support.System do
     :ok
   end
 
-  def create_namespace(namespace) do
+  def create_namespace(namespace), do: namespace_admin(["create", namespace])
+
+  def delete_namespace(namespace), do: namespace_admin(["delete", "--force", namespace])
+
+  defp namespace_admin(args) do
     broker = broker()
+    command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "namespaces" | args]
 
-    command = [
-      "bin/pulsar-admin",
-      "--admin-url",
-      broker.admin_url,
-      "namespaces",
-      "create",
-      namespace
-    ]
-
-    {_, 0} = docker_exec(command)
-    :ok
+    case docker_exec(broker.container, command) do
+      {_output, 0} -> :ok
+      {output, code} -> raise "pulsar-admin namespaces #{Enum.join(args, " ")} failed (exit #{code}): #{output}"
+    end
   end
 
   def create_topic(topic, partitions \\ 0)
@@ -252,7 +254,7 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
-  def list_topics(namespace \\ "public/default", broker \\ broker()) do
+  def list_topics(namespace, broker \\ broker()) do
     command = [
       "bin/pulsar-admin",
       "--admin-url",

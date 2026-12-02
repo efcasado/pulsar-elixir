@@ -9,17 +9,20 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology.Controller
 
-  @topic "topic://public/default/scalable-queue-test"
   @payloads ~w(msg-1 msg-2 msg-3 msg-4 msg-5 msg-6)
 
-  test "consumes every segment, one worker each" do
-    topic = @topic <> "-segments"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "scalable-queue-test", "topic")}
+  end
+
+  test "consumes every segment, one worker each", %{topic: base_topic, namespace: namespace} do
+    topic = base_topic <> "-segments"
     :ok = System.create_scalable_topic(topic, 2)
     consumer = start_consumer(topic, "segments-sub")
 
     started = started_segments(2)
     assert started |> Map.keys() |> Enum.sort() == [0, 1]
-    assert started[0].topic == "segment://public/default/scalable-queue-test-segments/0000-7fff-0"
+    assert started[0].topic == System.topic(namespace, "scalable-queue-test-segments/0000-7fff-0", "segment")
     assert started[0].base_topic == topic
     assert consumer |> Topology.workers() |> length() == 2
 
@@ -30,8 +33,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert deliveries |> Enum.map(& &1.worker) |> Enum.uniq() |> length() == 2
   end
 
-  test "shares a subscription between separately named queue consumers, each message going to one" do
-    topic = @topic <> "-shared"
+  test "shares a subscription between separately named queue consumers, each message going to one", %{topic: base_topic} do
+    topic = base_topic <> "-shared"
     :ok = System.create_scalable_topic(topic, 2)
     first = start_consumer(topic, "shared-sub", name: :shared_first)
     second = start_consumer(topic, "shared-sub", name: :shared_second)
@@ -48,8 +51,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     refute_receive {:consumer, _worker, _message}, 1_000
   end
 
-  test "picks up the segments a split creates and keeps the sealed one" do
-    topic = @topic <> "-split"
+  test "picks up the segments a split creates and keeps the sealed one", %{topic: base_topic} do
+    topic = base_topic <> "-split"
     :ok = System.create_scalable_topic(topic)
     consumer = start_consumer(topic, "split-sub")
     %{0 => _segment} = started_segments(1)
@@ -72,8 +75,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   @split_cursors "needs apache/pulsar#27688, which the test cluster's Pulsar 5.0.1 lacks"
 
   @tag skip: @split_cursors
-  test "reads a split's segments from their start, even at the default :latest position" do
-    topic = @topic <> "-split-latest"
+  test "reads a split's segments from their start, even at the default :latest position", %{topic: base_topic} do
+    topic = base_topic <> "-split-latest"
     :ok = System.create_scalable_topic(topic)
     consumer = start_consumer(topic, "split-latest-sub", initial_position: :latest)
     started_segments(1)
@@ -91,8 +94,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   end
 
   @tag skip: @split_cursors
-  test "reads the segments a split created while no consumer ran, even at :latest" do
-    topic = @topic <> "-split-stopped"
+  test "reads the segments a split created while no consumer ran, even at :latest", %{topic: base_topic} do
+    topic = base_topic <> "-split-stopped"
     :ok = System.create_scalable_topic(topic)
     consumer = start_consumer(topic, "split-stopped-sub", initial_position: :latest)
     started_segments(1)
@@ -106,8 +109,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
   end
 
-  test "picks up the segment a merge creates" do
-    topic = @topic <> "-merge"
+  test "picks up the segment a merge creates", %{topic: base_topic} do
+    topic = base_topic <> "-merge"
     :ok = System.create_scalable_topic(topic, 2)
     start_consumer(topic, "merge-sub")
     started_segments(2)
@@ -121,8 +124,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert deliveries |> Enum.map(& &1.segment) |> Enum.uniq() == [2]
   end
 
-  test "reads what was published before a split from the segment it sealed" do
-    topic = @topic <> "-backlog"
+  test "reads what was published before a split from the segment it sealed", %{topic: base_topic} do
+    topic = base_topic <> "-backlog"
     :ok = System.create_scalable_topic(topic)
     publish(topic, @payloads)
     :ok = System.split_scalable_segment(topic, 0)
@@ -134,8 +137,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert deliveries |> Enum.map(& &1.segment) |> Enum.uniq() == [0]
   end
 
-  test "does not tell the callback a sealed segment has ended" do
-    topic = @topic <> "-sealed"
+  test "does not tell the callback a sealed segment has ended", %{topic: base_topic} do
+    topic = base_topic <> "-sealed"
     :ok = System.create_scalable_topic(topic)
     start_consumer(topic, "sealed-sub")
     started_segments(1)
@@ -152,8 +155,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert log =~ "drained sealed segment 0 of #{topic}"
   end
 
-  test "does not redeliver what it acknowledged, segment by segment" do
-    topic = @topic <> "-ack"
+  test "does not redeliver what it acknowledged, segment by segment", %{topic: base_topic} do
+    topic = base_topic <> "-ack"
     :ok = System.create_scalable_topic(topic, 2)
     consumer = start_consumer(topic, "ack-sub")
     started_segments(2)
@@ -170,8 +173,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     refute_receive {:consumer, _worker, _message}, 1_000
   end
 
-  test "follows the layout again once the connection its session was on is lost" do
-    topic = @topic <> "-reconnect"
+  test "follows the layout again once the connection its session was on is lost", %{topic: base_topic} do
+    topic = base_topic <> "-reconnect"
     :ok = System.create_scalable_topic(topic)
     consumer = start_consumer(topic, "reconnect-sub")
     started_segments(1)
@@ -194,8 +197,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert_segments_start(List.delete(segments, segment), timeout)
   end
 
-  test "runs a queue consumer declared on a client, and declares it again when its branch restarts" do
-    topic = @topic <> "-declared"
+  test "runs a queue consumer declared on a client, and declares it again when its branch restarts", %{topic: base_topic} do
+    topic = base_topic <> "-declared"
     :ok = System.create_scalable_topic(topic, 2)
     client = :"#{@client}.Declared"
 
@@ -234,8 +237,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1]
   end
 
-  test "a segment's worker finishes normally once the segment's topic is gone" do
-    topic = @topic <> "-gone"
+  test "a segment's worker finishes normally once the segment's topic is gone", %{topic: base_topic} do
+    topic = base_topic <> "-gone"
 
     opts =
       [topic: topic, subscription_name: "gone-sub", callback_module: DummyConsumer, client: @client]

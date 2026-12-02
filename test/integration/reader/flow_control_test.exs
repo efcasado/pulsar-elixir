@@ -1,20 +1,23 @@
 defmodule Pulsar.Integration.Reader.FlowControlTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/reader-flow-control-test"
   @num_messages 20
   @flow_control [:pulsar, :consumer, :flow_control, :stop]
 
-  setup_all do
-    Utils.seed_topic(@topic, Enum.map(1..@num_messages, &"Message #{&1}"), client: @client)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "reader-flow-control-test")}
+  end
+
+  setup_all %{topic: topic} do
+    Utils.seed_topic(topic, Enum.map(1..@num_messages, &"Message #{&1}"), client: @client)
 
     :ok
   end
 
   @tag telemetry_listen: [@flow_control]
-  test "tops the window up as it is spent, when it is smaller than the topic" do
+  test "tops the window up as it is spent, when it is smaller than the topic", %{topic: topic} do
     messages =
-      @topic
+      topic
       |> Pulsar.Reader.stream(client: @client, flow_permits: 5, timeout: 2_000)
       |> Enum.to_list()
 
@@ -28,9 +31,9 @@ defmodule Pulsar.Integration.Reader.FlowControlTest do
   end
 
   @tag telemetry_listen: [@flow_control]
-  test "a window of one is topped up on every message" do
+  test "a window of one is topped up on every message", %{topic: topic} do
     messages =
-      @topic
+      topic
       |> Pulsar.Reader.stream(client: @client, flow_permits: 1, timeout: 2_000)
       |> Enum.to_list()
 
@@ -44,9 +47,9 @@ defmodule Pulsar.Integration.Reader.FlowControlTest do
   end
 
   @tag telemetry_listen: [@flow_control]
-  test "a window wider than the topic is never topped up" do
+  test "a window wider than the topic is never topped up", %{topic: topic} do
     messages =
-      @topic
+      topic
       |> Pulsar.Reader.stream(client: @client, flow_permits: 1000, timeout: 2_000)
       |> Enum.to_list()
 
@@ -59,8 +62,8 @@ defmodule Pulsar.Integration.Reader.FlowControlTest do
     refute_granted(consumer_id)
   end
 
-  test "refills while assembling a chunked message wider than its window" do
-    topic = @topic <> "-chunked"
+  test "refills while assembling a chunked message wider than its window", %{topic: base_topic} do
+    topic = base_topic <> "-chunked"
     payload = String.duplicate("chunked-reader-", 10)
 
     {:ok, producer} =
@@ -82,8 +85,8 @@ defmodule Pulsar.Integration.Reader.FlowControlTest do
              |> Enum.take(1)
   end
 
-  test "permit-only deliveries do not extend the inactivity timeout" do
-    topic = @topic <> "-idle-#{:erlang.unique_integer([:positive])}"
+  test "permit-only deliveries do not extend the inactivity timeout", %{topic: base_topic} do
+    topic = base_topic <> "-idle-#{:erlang.unique_integer([:positive])}"
     :ok = System.create_topic(topic)
     test_pid = self()
 

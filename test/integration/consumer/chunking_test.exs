@@ -4,12 +4,15 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Protocol.Binary.Pulsar.Proto
 
-  @topic "persistent://public/default/chunking-test"
   @consumer_callback Pulsar.Test.Support.DummyConsumer
 
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "chunking-test")}
+  end
+
   @tag telemetry_listen: [[:pulsar, :producer, :chunk, :start]]
-  test "receives and reassembles a simple chunked message" do
-    topic = isolated_topic("simple")
+  test "receives and reassembles a simple chunked message", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "simple")
     large_message = "This is a test message that will be chunked."
 
     {:ok, producer} =
@@ -50,8 +53,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert metadata.partition == nil
   end
 
-  test "reassembles two chunked messages whose chunks arrive interleaved" do
-    topic = isolated_topic("interleaved")
+  test "reassembles two chunked messages whose chunks arrive interleaved", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "interleaved")
     p1_large_message = "This is a test message that will be chunked from producer 1."
     p2_large_message = "This is a test message that will be chunked from producer 2."
 
@@ -102,8 +105,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
   end
 
   @tag telemetry_listen: [[:pulsar, :producer, :message, :published]]
-  test "delivers chunked and unchunked messages off the same producer" do
-    topic = isolated_topic("mixed")
+  test "delivers chunked and unchunked messages off the same producer", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "mixed")
     small_message = "Small message"
     large_message = "This is a test message that will be chunked."
 
@@ -149,8 +152,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert metadata.partition == nil
   end
 
-  test "refuses an oversized message outright when chunking is off" do
-    topic = isolated_topic("disabled")
+  test "refuses an oversized message outright when chunking is off", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "disabled")
     very_large_message = String.duplicate("x", 6_291_456)
 
     {:ok, producer} =
@@ -170,8 +173,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert {:ok, _msg_id} = Pulsar.Producer.send(producer, "still connected")
   end
 
-  test "splits a message past the broker's limit and reassembles it whole" do
-    topic = isolated_topic("5mb")
+  test "splits a message past the broker's limit and reassembles it whole", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "5mb")
     very_large_message = String.duplicate("x", 6_291_456)
 
     {:ok, producer} =
@@ -211,9 +214,9 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
   @chunk_size 1024
 
   for compression <- [:none, :lz4, :zlib, :snappy, :zstd] do
-    test "reassembles a chunked message compressed with #{compression}" do
+    test "reassembles a chunked message compressed with #{compression}", %{topic: base_topic} do
       compression = unquote(compression)
-      topic = isolated_topic("#{compression}")
+      topic = isolated_topic(base_topic, "#{compression}")
 
       # Half incompressible so it still needs several chunks once compressed, half trivially
       # compressible so every codec removes something.
@@ -267,8 +270,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     end
   end
 
-  test "compresses before deciding whether to chunk" do
-    topic = isolated_topic("compress-first")
+  test "compresses before deciding whether to chunk", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "compress-first")
 
     # Compresses to well under :max_message_size, so there is nothing left to split.
     # Splitting first would have sent 64 chunks.
@@ -302,8 +305,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert_receive {:consumer, ^consumer, %{payload: ^compressible_message, chunk_metadata: nil}}
   end
 
-  test "leaves room for the message metadata inside the broker's size limit" do
-    topic = isolated_topic("metadata-overhead")
+  test "leaves room for the message metadata inside the broker's size limit", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "metadata-overhead")
 
     # Properties ride along with every chunk, so a chunk sized to :max_message_size on its
     # own would put the frame over what the broker accepts.
@@ -336,11 +339,11 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert Pulsar.Message.properties(received_msg) == bulky_properties
   end
 
-  test "sizes a chunk so a full one still clears the broker's own limit" do
+  test "sizes a chunk so a full one still clears the broker's own limit", %{topic: base_topic} do
     # Chunks budgeted right up to :max_message_size, which defaults to the broker's limit.
     # The producer's deduction and the broker's check on the whole frame are separate
     # calculations, and this is where they have to agree.
-    topic = isolated_topic("budget-boundary")
+    topic = isolated_topic(base_topic, "budget-boundary")
 
     # Just past the limit, so the first chunk fills the budget exactly and the second holds
     # the remainder.
@@ -368,13 +371,13 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert_receive {:consumer, ^consumer, %{payload: ^message}}
   end
 
-  test "refuses a message whose metadata alone exceeds the broker's limit" do
+  test "refuses a message whose metadata alone exceeds the broker's limit", %{topic: topic} do
     # Has to fail in the producer: reaching the broker with this costs the whole connection.
     oversized_properties = %{"padding" => String.duplicate("p", 6_291_456)}
 
     {:ok, producer} =
       Pulsar.Producer.start(
-        isolated_topic("oversized-metadata"),
+        isolated_topic(topic, "oversized-metadata"),
         client: @client,
         name: :chunking_oversized_metadata_producer,
         chunking_enabled: true
@@ -387,8 +390,8 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
   end
 
   @tag telemetry_listen: [[:pulsar, :consumer, :chunk, :discarded]]
-  test "evicts the message that has been waiting longest when the queue is full" do
-    topic = isolated_topic("evict")
+  test "evicts the message that has been waiting longest when the queue is full", %{topic: base_topic} do
+    topic = isolated_topic(base_topic, "evict")
 
     {:ok, producer} =
       Pulsar.Producer.start(
@@ -462,7 +465,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
   # These tests run async against one broker, and a subscription starting at :latest would
   # otherwise pick up whatever the others are publishing. Naming a topic is enough while the
   # cluster has allowAutoTopicCreation on; without it this needs System.create_topic/1.
-  defp isolated_topic(suffix), do: @topic <> "-" <> suffix
+  defp isolated_topic(topic, suffix), do: topic <> "-" <> suffix
 
   # One chunk of three, so the message it belongs to is still waiting on the other two.
   defp incomplete(uuid, ledger) do

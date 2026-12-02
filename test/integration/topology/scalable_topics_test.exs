@@ -6,10 +6,14 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
 
   @moduletag :integration
 
-  @topic "topic://public/default/scalable-topics-test"
+  setup_all {Pulsar.Test.Case, :setup_namespace}
 
-  test "splits a segment into two active children" do
-    topic = @topic <> "-split"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "scalable-topics-test", "topic")}
+  end
+
+  test "splits a segment into two active children", %{topic: base_topic} do
+    topic = base_topic <> "-split"
     :ok = System.create_scalable_topic(topic)
     :ok = System.split_scalable_segment(topic, 0)
 
@@ -20,8 +24,8 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
     assert segments |> active_segments() |> hash_ranges() == [{0x0000, 0x7FFF}, {0x8000, 0xFFFF}]
   end
 
-  test "merges two adjacent segments into one active child" do
-    topic = @topic <> "-merge"
+  test "merges two adjacent segments into one active child", %{topic: base_topic} do
+    topic = base_topic <> "-merge"
     :ok = System.create_scalable_topic(topic, 2)
 
     assert %{"epoch" => 0, "segments" => segments} = System.scalable_topic_metadata(topic)
@@ -38,8 +42,8 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
   end
 
   # Fails if the broker setting in docker-compose.yml is dropped or misspelled.
-  test "creates topics with auto split and merge turned off" do
-    topic = @topic <> "-no-auto-scale"
+  test "creates topics with auto split and merge turned off", %{topic: base_topic} do
+    topic = base_topic <> "-no-auto-scale"
     :ok = System.create_scalable_topic(topic, 2)
 
     assert %{"autoScale" => %{"policy" => %{"enabled" => false}}} = System.scalable_topic_stats(topic)

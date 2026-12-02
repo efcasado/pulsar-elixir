@@ -6,7 +6,11 @@ defmodule Pulsar.Integration.Client.SupervisionTreeTest do
 
   @moduletag :integration
 
-  @topic "persistent://public/default/supervision-tree-test"
+  setup_all {Pulsar.Test.Case, :setup_namespace}
+
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "supervision-tree-test")}
+  end
 
   defmodule Handler do
     @moduledoc false
@@ -34,15 +38,15 @@ defmodule Pulsar.Integration.Client.SupervisionTreeTest do
     })
   end
 
-  test "a client starts the consumers and producers declared on it" do
+  test "a client starts the consumers and producers declared on it", %{topic: topic} do
     client = :supervision_tree_client
 
     supervisor =
       host_tree(client,
-        producers: [[topic: @topic, name: :supervision_tree_producer]],
+        producers: [[topic: topic, name: :supervision_tree_producer]],
         consumers: [
           [
-            topic: @topic,
+            topic: topic,
             name: :supervision_tree_consumer,
             subscription_name: "supervision-tree-sub",
             callback_module: Handler,
@@ -67,14 +71,14 @@ defmodule Pulsar.Integration.Client.SupervisionTreeTest do
     assert_receive {:received, "from the tree"}, 15_000
   end
 
-  test "declared resources come back when the client restarts" do
+  test "declared resources come back when the client restarts", %{topic: topic} do
     client = :supervision_tree_restart_client
 
     supervisor =
       host_tree(client,
         consumers: [
           [
-            topic: @topic,
+            topic: topic,
             name: :supervision_tree_restart_consumer,
             subscription_name: "supervision-tree-restart-sub",
             callback_module: Handler,
@@ -101,14 +105,14 @@ defmodule Pulsar.Integration.Client.SupervisionTreeTest do
     assert [_client] = Supervisor.which_children(supervisor)
   end
 
-  test "a consumer-side failure leaves producers running" do
+  test "a consumer-side failure leaves producers running", %{topic: topic} do
     client = :supervision_tree_isolation_client
 
     supervisor = host_tree(client, [])
 
     # A runtime producer, not a declared one: Bootstrap recreates declared resources, so only
     # this kind shows whether the branches are genuinely independent.
-    {:ok, _producer} = Pulsar.Producer.start(topic: @topic, name: :isolation_producer, client: client)
+    {:ok, _producer} = Pulsar.Producer.start(topic: topic, name: :isolation_producer, client: client)
 
     :ok = Pulsar.Producer.await_ready(:isolation_producer, client: client)
 

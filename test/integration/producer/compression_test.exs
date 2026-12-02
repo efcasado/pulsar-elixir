@@ -3,40 +3,42 @@ defmodule Pulsar.Integration.Producer.CompressionTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/producer-compression-test"
-
-  setup_all do
-    :ok = System.create_topic(@topic)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-compression-test")}
   end
 
-  test "a consumer decodes what every codec produced, without being told which" do
+  setup_all %{topic: topic} do
+    :ok = System.create_topic(topic)
+  end
+
+  test "a consumer decodes what every codec produced, without being told which", %{topic: topic} do
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("none", :none)
       )
 
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("lz4", :lz4)
       )
 
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("zlib", :zlib)
       )
 
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("zstd", :zstd)
       )
 
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("snappy", :snappy)
       )
 
@@ -44,13 +46,13 @@ defmodule Pulsar.Integration.Producer.CompressionTest do
     # the frame, and a consumer reads it the same way.
     {:ok, _} =
       Pulsar.Producer.start(
-        @topic,
+        topic,
         producer_options("zstd-max", {:zstd, level: 22})
       )
 
     {:ok, consumer_pid} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "compression-test",
         DummyConsumer,
         subscription_options()

@@ -8,8 +8,11 @@ defmodule Pulsar.Integration.Client.EscalationTest do
 
   @moduletag :integration
 
-  @missing "persistent://public/default/escalation-test-missing"
-  @real "persistent://public/default/escalation-test-real"
+  setup_all {Pulsar.Test.Case, :setup_namespace}
+
+  setup_all %{namespace: namespace} do
+    %{missing: System.topic(namespace, "escalation-test-missing"), real: System.topic(namespace, "escalation-test-real")}
+  end
 
   defp host_tree(children, intensity \\ []) do
     start_supervised!(
@@ -22,9 +25,9 @@ defmodule Pulsar.Integration.Client.EscalationTest do
     )
   end
 
-  defp declared_client(name, intensity) do
+  defp declared_client(missing_topic, name, intensity) do
     consumer = [
-      topic: @missing,
+      topic: missing_topic,
       subscription_name: "escalation-declared",
       callback_module: DummyConsumer,
       force_create_topic: false
@@ -36,22 +39,22 @@ defmodule Pulsar.Integration.Client.EscalationTest do
   # A cascade takes about five seconds, most of it a client reconnecting, so a host allowing
   # three restarts in five never fills its budget. One in sixty fills on the second cascade.
   @tag timeout: 180_000
-  test "a declared resource that cannot run reaches a host whose window outlasts a cascade" do
-    host = declared_client(:escalation_wide, max_restarts: 1, max_seconds: 60)
+  test "a declared resource that cannot run reaches a host whose window outlasts a cascade", %{missing: missing_topic} do
+    host = declared_client(missing_topic, :escalation_wide, max_restarts: 1, max_seconds: 60)
     ref = Process.monitor(host)
 
     assert_receive {:DOWN, ^ref, :process, ^host, :shutdown}, 150_000
   end
 
-  test "a declared resource that cannot run only rebuilds a host on OTP's own window" do
-    host = declared_client(:escalation_default, max_restarts: 3, max_seconds: 5)
+  test "a declared resource that cannot run only rebuilds a host on OTP's own window", %{missing: missing_topic} do
+    host = declared_client(missing_topic, :escalation_default, max_restarts: 3, max_seconds: 5)
     ref = Process.monitor(host)
 
     refute_receive {:DOWN, ^ref, :process, ^host, _reason}, 20_000
   end
 
-  test "a declared resource is recreated after its client restarts" do
-    topic = "persistent://public/default/escalation-test-recreated"
+  test "a declared resource is recreated after its client restarts", %{namespace: namespace} do
+    topic = System.topic(namespace, "escalation-test-recreated")
     :ok = System.create_topic(topic)
     name = :escalation_recreated
     consumer_name = :declared_recreated
@@ -83,10 +86,10 @@ defmodule Pulsar.Integration.Client.EscalationTest do
   end
 
   # A worker waiting to start still reads its mailbox, so it is not killed after the timeout.
-  test "a consumer still in its startup delay stops promptly" do
+  test "a consumer still in its startup delay stops promptly", %{namespace: namespace} do
     host_tree([{Client, name: :escalation_delay, host: System.broker().service_url}])
 
-    topic = "persistent://public/default/escalation-test-delayed"
+    topic = System.topic(namespace, "escalation-test-delayed")
     :ok = System.create_topic(topic)
 
     {:ok, consumer} =
@@ -112,19 +115,22 @@ defmodule Pulsar.Integration.Client.EscalationTest do
 
   # Bootstrap only recreates declared resources, so once the branch is rebuilt without this one
   # nothing is left failing and the climb ends at the client.
-  test "a resource started at runtime takes its siblings, and stops at the client" do
-    :ok = System.create_topic(@real)
+  test "a resource started at runtime takes its siblings, and stops at the client", %{
+    missing: missing_topic,
+    real: real_topic
+  } do
+    :ok = System.create_topic(real_topic)
     host_tree([{Client, name: :escalation_runtime, host: System.broker().service_url}])
     client = Process.whereis(:escalation_runtime)
 
-    {:ok, healthy} = Pulsar.Consumer.start(@real, "escalation-healthy", DummyConsumer, client: :escalation_runtime)
+    {:ok, healthy} = Pulsar.Consumer.start(real_topic, "escalation-healthy", DummyConsumer, client: :escalation_runtime)
     :ok = Pulsar.Consumer.await_ready(healthy)
 
     healthy_ref = Process.monitor(healthy)
     client_ref = Process.monitor(client)
 
     {:ok, doomed} =
-      Pulsar.Consumer.start(@missing, "escalation-runtime", DummyConsumer,
+      Pulsar.Consumer.start(missing_topic, "escalation-runtime", DummyConsumer,
         client: :escalation_runtime,
         force_create_topic: false
       )

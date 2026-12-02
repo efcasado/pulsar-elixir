@@ -5,12 +5,14 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology.Root
 
-  @topic "topic://public/default/scalable-producer-test"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "scalable-producer-test", "topic")}
+  end
 
   # Each message the CLI sends starts a JVM, so a few keys: their hashes fall in both segments.
   @tag timeout: 120_000
-  test "publishes each key to the segment that owns its hash, as the Java client does" do
-    topic = @topic <> "-routing"
+  test "publishes each key to the segment that owns its hash, as the Java client does", %{topic: base_topic} do
+    topic = base_topic <> "-routing"
     :ok = System.create_scalable_topic(topic, 2)
 
     producer = start_producer(topic, "scalable-routing")
@@ -37,8 +39,8 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
   for {batching, suffix, opts} <- [{"", "", []}, {", batching", "-batched", @batching}] do
     @tag opts: opts, suffix: suffix
-    test "keeps each key's messages in order across a split#{batching}", %{opts: opts, suffix: suffix} do
-      split_in_order(@topic <> "-split" <> suffix, "scalable-split" <> suffix, opts)
+    test "keeps each key's messages in order across a split#{batching}", %{topic: topic, opts: opts, suffix: suffix} do
+      split_in_order(topic <> "-split" <> suffix, "scalable-split" <> suffix, opts)
     end
   end
 
@@ -67,8 +69,8 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
     assert_in_order(topic, name, sends)
   end
 
-  test "keeps each key's messages in order across a merge" do
-    topic = @topic <> "-merge"
+  test "keeps each key's messages in order across a merge", %{topic: base_topic} do
+    topic = base_topic <> "-merge"
     :ok = System.create_scalable_topic(topic, 2)
     producer = start_producer(topic, "scalable-merge")
 
@@ -86,8 +88,8 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   # Two stream consumers share a segment by entry bucket. The broker gives each a contiguous half of
   # the segment's four buckets, and dispatches a whole entry by the bucket its producer stamped, so
   # a batch that mixed buckets would land every message on one consumer.
-  test "batches by entry bucket, so a shared stream subscription gets each key from its owner" do
-    topic = @topic <> "-batched"
+  test "batches by entry bucket, so a shared stream subscription gets each key from its owner", %{topic: base_topic} do
+    topic = base_topic <> "-batched"
     :ok = System.create_scalable_topic(topic, 1)
 
     first = start_stream(topic, :batched_first)

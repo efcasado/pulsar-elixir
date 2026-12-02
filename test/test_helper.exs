@@ -1,5 +1,9 @@
+alias Pulsar.Test.Support.System, as: Fixture
+
+run_id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
 Application.put_env(:junit_formatter, :report_dir, "test/reports")
-Application.put_env(:junit_formatter, :report_file, "junit.xml")
+Application.put_env(:junit_formatter, :report_file, "junit-#{run_id}.xml")
 Application.put_env(:junit_formatter, :automatic_create_dir?, true)
 
 Application.ensure_all_started(:telemetry_test)
@@ -26,9 +30,22 @@ integration_excluded? =
   end)
 
 if !integration_excluded? do
-  :ok = Pulsar.Test.Support.System.start_pulsar()
+  namespace = "public/it-#{run_id}"
 
-  ExUnit.after_suite(fn _result ->
-    :ok = Pulsar.Test.Support.System.stop_pulsar()
-  end)
+  cleanup =
+    case System.get_env("PULSAR_TEST_CLUSTER", "managed") do
+      "managed" ->
+        :ok = Fixture.start_pulsar()
+        &Fixture.stop_pulsar/0
+
+      "external" ->
+        fn -> Fixture.delete_namespace(namespace) end
+
+      mode ->
+        Mix.raise("PULSAR_TEST_CLUSTER must be managed or external, got: #{inspect(mode)}")
+    end
+
+  :ok = Fixture.create_namespace(namespace)
+  ExUnit.configure(pulsar_namespace: namespace)
+  ExUnit.after_suite(fn _result -> :ok = cleanup.() end)
 end

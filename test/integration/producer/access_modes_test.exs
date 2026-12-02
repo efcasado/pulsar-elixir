@@ -1,25 +1,35 @@
 defmodule Pulsar.Integration.AccessModesTest do
   use Pulsar.Test.Case, async: true
 
-  @shared_topic "persistent://public/default/producer-shared-test"
-  @exclusive_topic "persistent://public/default/producer-exclusive-test"
-  @wait_exclusive_topic "persistent://public/default/producer-wait-exclusive-test"
-  @exclusive_with_fencing_topic "persistent://public/default/producer-exclusive-fencing-test"
   @opened [:pulsar, :producer, :opened, :stop]
 
-  setup_all do
-    :ok = System.create_topic(@shared_topic)
-    :ok = System.create_topic(@exclusive_topic)
-    :ok = System.create_topic(@wait_exclusive_topic)
-    :ok = System.create_topic(@exclusive_with_fencing_topic)
+  setup_all %{namespace: namespace} do
+    %{
+      shared_topic: System.topic(namespace, "producer-shared-test"),
+      exclusive_topic: System.topic(namespace, "producer-exclusive-test"),
+      wait_exclusive_topic: System.topic(namespace, "producer-wait-exclusive-test"),
+      exclusive_with_fencing_topic: System.topic(namespace, "producer-exclusive-fencing-test")
+    }
   end
 
-  test ":shared lets several producers publish to one topic at once" do
+  setup_all %{
+    shared_topic: shared_topic,
+    exclusive_topic: exclusive_topic,
+    wait_exclusive_topic: wait_exclusive_topic,
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
+    :ok = System.create_topic(shared_topic)
+    :ok = System.create_topic(exclusive_topic)
+    :ok = System.create_topic(wait_exclusive_topic)
+    :ok = System.create_topic(exclusive_with_fencing_topic)
+  end
+
+  test ":shared lets several producers publish to one topic at once", %{shared_topic: shared_topic} do
     assert {:ok, root_1} =
-             Pulsar.Producer.start(@shared_topic, access_mode: :shared, client: @client)
+             Pulsar.Producer.start(shared_topic, access_mode: :shared, client: @client)
 
     assert {:ok, root_2} =
-             Pulsar.Producer.start(@shared_topic,
+             Pulsar.Producer.start(shared_topic,
                access_mode: :shared,
                name: "shared-producer-2",
                client: @client
@@ -35,8 +45,10 @@ defmodule Pulsar.Integration.AccessModesTest do
     Pulsar.Producer.stop(root_2)
   end
 
-  test "recreating a default fencing producer preserves its broker name and topic epoch" do
-    topic = @exclusive_with_fencing_topic <> "-recreated"
+  test "recreating a default fencing producer preserves its broker name and topic epoch", %{
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
+    topic = exclusive_with_fencing_topic <> "-recreated"
     opts = [access_mode: :exclusive_with_fencing, client: @client]
 
     [{first_name, first_epoch}, {second_name, second_epoch}] =
@@ -58,8 +70,10 @@ defmodule Pulsar.Integration.AccessModesTest do
 
   # As after a send error, which leaves it registered with its connection. The broker answers the
   # same producer id with the producer it still has, and without that producer's epoch.
-  test "a fencing producer that registers again under the same producer id keeps its topic epoch" do
-    topic = @exclusive_with_fencing_topic <> "-registers-again"
+  test "a fencing producer that registers again under the same producer id keeps its topic epoch", %{
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
+    topic = exclusive_with_fencing_topic <> "-registers-again"
     {:ok, producer} = Pulsar.Producer.start(topic, access_mode: :exclusive_with_fencing, client: @client)
     assert :ok = Pulsar.Producer.await_ready(producer)
 
@@ -75,11 +89,14 @@ defmodule Pulsar.Integration.AccessModesTest do
   end
 
   @tag telemetry_listen: [@opened]
-  test ":exclusive fences a second producer until the first releases the topic", %{broker: broker} do
+  test ":exclusive fences a second producer until the first releases the topic", %{
+    exclusive_topic: exclusive_topic,
+    broker: broker
+  } do
     contender = Utils.start_isolated_client(:access_modes_contender, broker)
 
     assert {:ok, root_1} =
-             Pulsar.Producer.start(@exclusive_topic, access_mode: :exclusive, client: @client)
+             Pulsar.Producer.start(exclusive_topic, access_mode: :exclusive, client: @client)
 
     :ok = Pulsar.Producer.await_ready(root_1)
     [worker_1] = Topology.workers(root_1)
@@ -87,7 +104,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert {:ok, _} = Pulsar.Producer.send(root_1, "Exclusive message", client: @client)
 
     assert {:ok, root_2} =
-             Pulsar.Producer.start(@exclusive_topic,
+             Pulsar.Producer.start(exclusive_topic,
                access_mode: :exclusive,
                name: "exclusive-2",
                client: contender
@@ -115,7 +132,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert_receive {:DOWN, ^ref, :process, ^worker_1, _reason}
 
     assert {:ok, root_2} =
-             Pulsar.Producer.start(@exclusive_topic,
+             Pulsar.Producer.start(exclusive_topic,
                access_mode: :exclusive,
                name: "exclusive-3",
                client: @client
@@ -128,11 +145,13 @@ defmodule Pulsar.Integration.AccessModesTest do
     Pulsar.Producer.stop(root_2)
   end
 
-  test ":wait_for_exclusive queues behind the exclusive producer rather than failing" do
+  test ":wait_for_exclusive queues behind the exclusive producer rather than failing", %{
+    wait_exclusive_topic: wait_exclusive_topic
+  } do
     # See: https://github.com/apache/pulsar/blob/master/pip/pip-68.md
 
     assert {:ok, root_1} =
-             Pulsar.Producer.start(@wait_exclusive_topic,
+             Pulsar.Producer.start(wait_exclusive_topic,
                access_mode: :exclusive,
                name: "producer-1",
                client: @client
@@ -142,7 +161,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     [worker_1] = Topology.workers(root_1)
 
     {:ok, root_2} =
-      Pulsar.Producer.start(@wait_exclusive_topic,
+      Pulsar.Producer.start(wait_exclusive_topic,
         access_mode: :wait_for_exclusive,
         name: "waiting-producer-2",
         client: @client
@@ -174,9 +193,11 @@ defmodule Pulsar.Integration.AccessModesTest do
   end
 
   @tag telemetry_listen: [@opened]
-  test ":exclusive_with_fencing takes the topic from the producer holding it" do
+  test ":exclusive_with_fencing takes the topic from the producer holding it", %{
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
     {:ok, root_1} =
-      Pulsar.Producer.start(@exclusive_with_fencing_topic,
+      Pulsar.Producer.start(exclusive_with_fencing_topic,
         access_mode: :exclusive,
         name: "original-exclusive",
         client: @client
@@ -192,7 +213,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert {:ok, _} = Pulsar.Producer.send(root_1, "Message from original producer", client: @client)
 
     {:ok, root_2} =
-      Pulsar.Producer.start(@exclusive_with_fencing_topic,
+      Pulsar.Producer.start(exclusive_with_fencing_topic,
         access_mode: :exclusive_with_fencing,
         name: "fencing-takeover",
         client: @client

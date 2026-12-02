@@ -136,8 +136,12 @@ mix test --exclude integration --warnings-as-errors
 
 Integration tests require Docker.
 
-The integration harness starts and stops the Docker Compose services automatically. Run all
-integration tests with:
+By default, the integration harness starts and stops the Docker Compose services. To run suites
+concurrently on the same Docker host, start the cluster once outside the harness and set
+`PULSAR_TEST_CLUSTER=external` for every invocation that shares it. See [Testing](README.md#testing)
+for the startup and teardown commands.
+
+Run the full integration suite with the following command.
 
 ```bash
 mix test --only integration --max-cases 2 --warnings-as-errors

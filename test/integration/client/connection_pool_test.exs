@@ -8,12 +8,16 @@ defmodule Pulsar.Integration.Client.ConnectionPoolTest do
 
   @moduletag :integration
 
-  @client __MODULE__
-  @topic "persistent://public/default/connection-pool-test"
+  setup_all {Pulsar.Test.Case, :setup_namespace}
 
-  setup_all do
+  @client __MODULE__
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "connection-pool-test")}
+  end
+
+  setup_all %{topic: topic} do
     broker = System.broker()
-    :ok = System.create_topic(@topic)
+    :ok = System.create_topic(topic)
 
     {:ok, broker: broker}
   end
@@ -30,7 +34,7 @@ defmodule Pulsar.Integration.Client.ConnectionPoolTest do
 
   def connected(_event, _measurements, metadata, test_pid), do: send(test_pid, {:broker_connected, self(), metadata})
 
-  test "every connection in a broker pool completes its handshake and carries requests", %{broker: broker} do
+  test "every connection in a broker pool completes its handshake and carries requests", %{topic: topic, broker: broker} do
     [{pool, _value}] = Registry.lookup(Client.broker_registry(@client), broker.service_url)
     connections = BrokerPool.connections(pool)
 
@@ -47,18 +51,18 @@ defmodule Pulsar.Integration.Client.ConnectionPoolTest do
 
     for connection <- connections do
       assert {:ok, %{response: :Success, partitions: 0}} =
-               Broker.partitioned_topic_metadata(connection, @topic)
+               Broker.partitioned_topic_metadata(connection, topic)
     end
   end
 
-  test "logical producers on the same topic are assigned connections round-robin" do
+  test "logical producers on the same topic are assigned connections round-robin", %{topic: topic} do
     {:ok, first} =
-      Pulsar.Producer.start(topic: @topic, name: :first_pooled_producer, client: @client)
+      Pulsar.Producer.start(topic: topic, name: :first_pooled_producer, client: @client)
 
     :ok = Pulsar.Producer.await_ready(first)
 
     {:ok, second} =
-      Pulsar.Producer.start(topic: @topic, name: :second_pooled_producer, client: @client)
+      Pulsar.Producer.start(topic: topic, name: :second_pooled_producer, client: @client)
 
     :ok = Pulsar.Producer.await_ready(second)
 
