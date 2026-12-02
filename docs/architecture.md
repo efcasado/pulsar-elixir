@@ -588,9 +588,11 @@ use `[:pulsar, :topology, :discovery, ...]` and
 `[:pulsar, :topology, :reconciliation, ...]`; resolver spans use
 `[:pulsar, :topology, :resolver, ...]`. Metadata polling follows
 `:partition_discovery_interval_ms`. For a scalable topic, a discovery span covers opening the
-session and succeeds once it is open, before its first layout arrives; each layout applied is a
-reconciliation span with `:epoch` and `:desired_segment_count`, whose stop event adds
-`:segment_count` and the segments added and removed. The resolver's
+session and succeeds once it is open, before its first layout arrives. A queue consumer reports
+each layout it applies as a reconciliation span with `:epoch` and `:desired_segment_count`, whose
+stop event adds `:segment_count` and the segments added and removed, and logs it like a partition
+reconciliation. A producer and a stream consumer emit neither for the layouts and assignments
+they apply. The resolver's
 `[:pulsar, :topology, :resolver, :watch_scalable_topic, ...]` span covers the lookup and the
 session request.
 
