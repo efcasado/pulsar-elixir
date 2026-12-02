@@ -6,7 +6,7 @@ defmodule Pulsar.Integration.Client.SupervisionTreeTest do
 
   @moduletag :integration
 
-  setup_all {System, :setup_namespace}
+  setup_all {Pulsar.Test.Case, :setup_namespace}
 
   setup_all %{namespace: namespace} do
     %{topic: System.topic(namespace, "supervision-tree-test")}

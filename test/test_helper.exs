@@ -30,26 +30,22 @@ integration_excluded? =
   end)
 
 if !integration_excluded? do
-  case System.get_env("PULSAR_TEST_CLUSTER", "managed") do
-    "managed" ->
-      :ok = Fixture.start_pulsar()
+  namespace = "public/it-#{run_id}"
 
-      # Finish teardown when IEx stays open, with an exit hook for setup or compile errors.
-      started = :atomics.new(1, [])
+  cleanup =
+    case System.get_env("PULSAR_TEST_CLUSTER", "managed") do
+      "managed" ->
+        :ok = Fixture.start_pulsar()
+        &Fixture.stop_pulsar/0
 
-      cleanup_once = fn _ ->
-        if :atomics.compare_exchange(started, 1, 0, 1) == :ok do
-          :ok = Fixture.stop_pulsar()
-        end
-      end
+      "external" ->
+        fn -> Fixture.delete_namespace(namespace) end
 
-      ExUnit.after_suite(cleanup_once)
-      System.at_exit(cleanup_once)
+      mode ->
+        Mix.raise("PULSAR_TEST_CLUSTER must be managed or external, got: #{inspect(mode)}")
+    end
 
-    "external" ->
-      :ok
-
-    mode ->
-      Mix.raise("PULSAR_TEST_CLUSTER must be managed or external, got: #{inspect(mode)}")
-  end
+  :ok = Fixture.create_namespace(namespace)
+  ExUnit.configure(pulsar_namespace: namespace)
+  ExUnit.after_suite(fn _result -> :ok = cleanup.() end)
 end

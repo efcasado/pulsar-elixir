@@ -10,7 +10,7 @@ x-broker: &broker
     managedLedgerDefaultEnsembleSize: 1
     managedLedgerDefaultWriteQuorum: 1
     managedLedgerDefaultAckQuorum: 1
-    # Integration test modules delete their own namespace and topics during teardown.
+    # External test runs delete their own namespace and topics during teardown.
     forceDeleteNamespaceAllowed: "true"
     # Scalable topics keep the layout tests create; segments are split and merged explicitly.
     PULSAR_PREFIX_scalableTopicAutoScaleEnabled: "false"

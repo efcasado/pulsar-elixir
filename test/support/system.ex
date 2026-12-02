@@ -30,20 +30,6 @@ defmodule Pulsar.Test.Support.System do
     @brokers
   end
 
-  def setup_namespace(_context) do
-    id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    namespace = "public/it-#{id}"
-    url = "#{broker().admin_url}/admin/v2/namespaces/#{namespace}"
-
-    :ok = namespace_request(:put, {to_charlist(url), [], ~c"application/json", "{}"})
-
-    ExUnit.Callbacks.on_exit(fn ->
-      :ok = namespace_request(:delete, {to_charlist(url <> "?force=true"), []})
-    end)
-
-    %{namespace: namespace}
-  end
-
   def topic(namespace, name, scheme \\ "persistent") do
     "#{scheme}://#{namespace}/#{name}"
   end
@@ -68,12 +54,17 @@ defmodule Pulsar.Test.Support.System do
     :ok
   end
 
-  defp namespace_request(method, request) do
-    case :httpc.request(method, request, [timeout: 30_000], body_format: :binary) do
-      {:ok, {{_, 204, _}, _, _}} -> :ok
-      {:ok, {{_, 404, _}, _, _}} when method == :delete -> :ok
-      {:ok, {{_, status, _}, _, body}} -> raise "#{method} #{elem(request, 0)} failed (HTTP #{status}): #{body}"
-      {:error, reason} -> raise "#{method} #{elem(request, 0)} failed: #{inspect(reason)}"
+  def create_namespace(namespace), do: namespace_admin(["create", namespace])
+
+  def delete_namespace(namespace), do: namespace_admin(["delete", "--force", namespace])
+
+  defp namespace_admin(args) do
+    broker = broker()
+    command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "namespaces" | args]
+
+    case docker_exec(broker.container, command) do
+      {_output, 0} -> :ok
+      {output, code} -> raise "pulsar-admin namespaces #{Enum.join(args, " ")} failed (exit #{code}): #{output}"
     end
   end
 

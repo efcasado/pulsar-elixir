@@ -176,12 +176,10 @@ To run the tests, run the following command:
 mix test
 ```
 
-Each integration test module creates and deletes its own Pulsar namespace. Each invocation writes
-a separate JUnit report under `test/reports/`.
+Each integration run uses a fresh Pulsar namespace. Each invocation writes a separate JUnit
+report under `test/reports/`.
 By default, the test harness starts and stops the Docker Compose cluster, which publishes loopback
 ports `6650`, `6651`, `8080`, and `8081`.
-If the fixture was started with the previous broker addresses, run `make down` once so Oxia
-records the current addresses on startup.
 
 To run multiple suites in parallel, start the cluster once and use external mode in every test
 invocation that shares it:
@@ -191,10 +189,7 @@ docker compose up -d --wait --wait-timeout 120
 PULSAR_TEST_CLUSTER=external mix test test/integration/consumer --max-cases 2
 ```
 
-A run can leave namespaces behind if it is interrupted or teardown fails. After all shared runs have
-finished, run `docker compose down` to clear the fixture. To keep separate `mix test --failed`
-histories from the same checkout, give each suite its own `MIX_BUILD_PATH` and `MIX_DEPS_PATH`.
-Fetch dependencies for those paths before the first run, and reuse the paths for reruns.
+Run `docker compose down` after all shared runs have finished.
 
 If you want to run only a subset of tests, specify the file including the tests you want to run
 

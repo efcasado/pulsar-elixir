@@ -8,7 +8,7 @@ defmodule Pulsar.Integration.Client.ConnectionPoolTest do
 
   @moduletag :integration
 
-  setup_all {System, :setup_namespace}
+  setup_all {Pulsar.Test.Case, :setup_namespace}
 
   @client __MODULE__
   setup_all %{namespace: namespace} do
