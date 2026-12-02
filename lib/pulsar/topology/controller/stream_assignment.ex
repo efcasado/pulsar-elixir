@@ -115,8 +115,6 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
 
   defp apply_assignment(state, %Binary.ScalableConsumerAssignment{layout_epoch: epoch, segments: segments})
        when is_integer(epoch) do
-    Process.cancel_timer(state.session.timer)
-
     # The assignment has no creation times. The exact URI identifies the segment and the
     # declared bucket ranges identify the broker subscription we can keep for it.
     assignment =
@@ -127,7 +125,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
          %{id: segment.segment_id, topic: segment.segment_topic, bucket_ranges: ranges}}
       end)
 
-    state = %{state | session: %{state.session | epoch: epoch}, discovery_backoff: 0}
+    state = Controller.layout_applied(state, epoch)
     reconcile_assignment(put_in(state.stream.assignment, assignment))
   end
 
@@ -146,7 +144,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
     additions =
       for {{id, _topic, _ranges}, segment} <- state.stream.assignment, not MapSet.member?(present, id), do: segment
 
-    case Root.add_stream_segments(state.topology, additions, state.config) do
+    case Root.add_segments(state.topology, additions, state.config) do
       {:ok, []} -> {:noreply, ready(state)}
       {:ok, _added} -> {:noreply, state |> sweep() |> ready()}
       {:error, reason} -> Controller.fail_discovery(state, :layout, reason)

@@ -8,6 +8,7 @@ defmodule Pulsar.Topology do
   alias Pulsar.Consumer.Worker, as: ConsumerWorker
   alias Pulsar.Hash
   alias Pulsar.Producer.Worker, as: ProducerWorker
+  alias Pulsar.Topic
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
@@ -18,7 +19,7 @@ defmodule Pulsar.Topology do
   @typedoc false
   @type status ::
           :initializing
-          | {:ready, :non_partitioned | {:partitioned, pos_integer()} | {:scalable, non_neg_integer()} | :stream}
+          | {:ready, :non_partitioned | {:partitioned, pos_integer()} | :scalable | :stream}
 
   @doc false
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
@@ -85,6 +86,8 @@ defmodule Pulsar.Topology do
     partitions = partitions_from(children)
     worker_module = worker_module(kind)
 
+    # A stream consumer can be assigned no segments at all, and is then ready with none, as long as
+    # its root is still there: one that went down since its status was read has no children.
     has_assignment? = partitions != [] or (shape == :stream and children != [])
 
     if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) and
@@ -100,11 +103,12 @@ defmodule Pulsar.Topology do
     is_pid(worker) and worker_ready?(worker_module, worker, deadline)
   end
 
-  # A scalable producer also waits for its router to know a worker for each active segment.
+  # A scalable producer also waits for its router to know a worker for each active segment. Any
+  # other resource has no router.
   defp router_ready?(children, deadline) do
     case router_from(children) do
       router when is_pid(router) -> GenServer.call(router, :ready?, remaining(deadline))
-      :undefined -> not Enum.any?(children, &match?({{:segment, _id, {:producer, _created_at}}, _, _, _}, &1))
+      :none -> true
       _restarting -> false
     end
   catch
@@ -206,31 +210,41 @@ defmodule Pulsar.Topology do
     end
   end
 
-  # Each partition's supervisor and the configured hashing scheme from one traversal, for a
-  # producer that needs both to route a keyed message. It resolves only the partition it picks
-  # through partition_worker/1, so a send costs two calls whatever the partition count. The
-  # controller entry that carries the scheme also says whose root this is, so a consumer's is
-  # refused for free.
+  # How a producer routes a send, from one traversal. A scalable topic's producer sends through
+  # its router: see Pulsar.Producer.Router. Any other answers each partition's supervisor and the
+  # configured hashing scheme, for a producer that needs both to route a keyed message. It
+  # resolves only the partition it picks through partition_worker/1, so a send costs two calls
+  # whatever the partition count. The controller entry that carries the scheme also says whose
+  # root this is, so a consumer's is refused for free.
   #
   # Unlike partitions/1 this does not dispatch on kind/1: it assumes a topology root.
   @doc false
   @spec routing(pid()) ::
-          {:ok, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
-          | {:ok, {:router, pid() | :restarting | :undefined}, nil}
+          {:partitions, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
+          | {:router, pid() | :restarting | :undefined}
           | {:error, :not_found}
   def routing(root) do
     children = supervisor_children(root)
 
     case controller_child(children) do
-      %{kind: :producers, topic: "topic://" <> _} -> {:ok, {:router, router_from(children)}, nil}
-      %{kind: :producers, scheme: scheme} -> {:ok, partitions_from(children), scheme}
-      _not_a_producer -> {:error, :not_found}
+      %{kind: :producers, topic: topic, scheme: scheme} ->
+        if Topic.scalable?(topic),
+          do: {:router, router_from(children)},
+          else: {:partitions, partitions_from(children), scheme}
+
+      _not_a_producer ->
+        {:error, :not_found}
     end
   end
 
-  # A scalable producer sends through its router: see Pulsar.Producer.Router.
+  @doc false
+  @spec router(pid()) :: pid() | :restarting | :undefined | :none
+  def router(root), do: root |> supervisor_children() |> router_from()
+
+  # :none for a root without a router, rather than :undefined, which is a router that is not
+  # running.
   defp router_from(children) do
-    Enum.find_value(children, :undefined, fn
+    Enum.find_value(children, :none, fn
       {Pulsar.Producer.Router, router, :worker, _modules} -> router
       _child -> nil
     end)

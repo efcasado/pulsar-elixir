@@ -173,11 +173,7 @@ defmodule Pulsar.Topology.Root do
   def reconcile_segments(root, segments, config) do
     # A segment is its id and when it was created: a topic deleted and created again numbers its
     # segments from zero, so an id can come back as another segment.
-    existing =
-      MapSet.new(
-        for {{:segment, id, created_at}, _pid, :supervisor, _modules} <- Supervisor.which_children(root),
-            do: {id, created_at}
-      )
+    existing = root |> layout_segments() |> Map.keys() |> MapSet.new()
 
     wanted = MapSet.new(segments, &{&1.id, &1.created_at})
     removed = remove_segments(root, MapSet.difference(existing, wanted))
@@ -199,28 +195,16 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
+  # The segments of a queue consumer or a producer, by id and creation time, which follow the
+  # topic's layout. A stream consumer's follow its assignment instead: see stream_segments/1.
   @doc false
-  def add_stream_segments(root, segments, config), do: add_segments(root, segments, config)
-
-  @doc false
-  def producer_segments(root) do
-    for {{:segment, id, {:producer, created_at}} = child_id, supervisor, :supervisor, _} <-
+  def layout_segments(root) do
+    for {{:segment, id, created_at} = child_id, supervisor, :supervisor, _} when is_integer(created_at) <-
           Supervisor.which_children(root),
         into: %{} do
       {{id, created_at}, {child_id, supervisor}}
     end
   end
-
-  @doc false
-  def router(root) do
-    Enum.find_value(Supervisor.which_children(root), :undefined, fn
-      {Router, router, :worker, _modules} -> router
-      _child -> nil
-    end)
-  end
-
-  @doc false
-  def add_producer_segments(root, segments, config), do: add_segments(root, segments, config)
 
   @doc false
   def remove_segment(root, child_id) do
@@ -239,10 +223,8 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  # A segment that a split or merge creates already has a cursor for the subscription, at its
-  # start: the broker copies its parents' subscriptions onto it before it takes a message. Its
-  # worker resumes from that cursor, so the configured position does not skip anything in it.
-  defp add_segments(root, segments, config) do
+  @doc false
+  def add_segments(root, segments, config) do
     Enum.reduce_while(segments, {:ok, []}, fn segment, {:ok, added} ->
       case start_partition(root, segment_child_spec(segment, config)) do
         :ok -> {:cont, {:ok, [segment.id | added]}}
@@ -321,7 +303,7 @@ defmodule Pulsar.Topology.Root do
   # segment that rebuckets is replaced by a new one.
   defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{kind: :producers} = config) do
     opts = config.opts |> segment_options(id, topic) |> Keyword.put(:entry_bucket_splits, segment.entry_bucket_splits)
-    partition_supervisor_spec({:segment, id, {:producer, created_at}}, config.worker, opts)
+    partition_supervisor_spec({:segment, id, created_at}, config.worker, opts)
   end
 
   defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do

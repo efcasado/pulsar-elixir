@@ -108,6 +108,22 @@ defmodule Pulsar.Producer.RouterTest do
       refute_received {^later, _reply}
     end
 
+    test "sends what it hands back to the successor with the delivery time it was taken with", ctx do
+      opts = [partition_key: @low, deliver_at_time: 1_234]
+      GenServer.cast(ctx.router, {:route, "delayed", opts, {self(), make_ref()}, self()})
+      assert_receive {:sent_with, "delayed", ^opts, _taken_at}
+
+      {low, low_worker} = segment()
+      {high, _high_worker} = segment()
+      layout(ctx.router, %{{1, 2} => {@lower, low}, {2, 2} => {@upper, high}}, %{{0, 1} => ctx.parent})
+      parent_worker = ctx.parent_worker
+      assert_receive {:sealed, ^parent_worker, router}
+      send(router, {:handed_back, parent_worker})
+
+      assert_receive {:sent, ^low_worker, "delayed", _from}
+      assert_receive {:sent_with, "delayed", ^opts, _taken_at}
+    end
+
     test "does not hold a key whose range is not being handed back", ctx do
       {low, _low_worker} = segment()
       {high, high_worker} = segment()
@@ -246,17 +262,6 @@ defmodule Pulsar.Producer.RouterTest do
     send_message(router, "second", @low)
     assert_receive {:sent, ^worker, "first", _from}
     assert_receive {:sent, ^worker, "second", _from}
-  end
-
-  test "fixes a delivery delay when it takes the send, so that a second segment keeps it", ctx do
-    {supervisor, _worker} = segment()
-    layout(ctx.router, %{{0, 1} => {@whole, supervisor}})
-    before = System.system_time(:millisecond)
-
-    GenServer.cast(ctx.router, {:route, "delayed", [deliver_after: 60_000], {self(), make_ref()}, self()})
-    assert_receive {:sent_with, "delayed", opts, _taken_at}
-    refute Keyword.has_key?(opts, :deliver_after)
-    assert Keyword.fetch!(opts, :deliver_at_time) >= before + 60_000
   end
 
   test "is not ready before its first layout", ctx do

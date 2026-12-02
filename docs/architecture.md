@@ -280,9 +280,9 @@ sealed segment can still hold messages the subscription has not read. The broker
 segment from the layout once its retention period has passed, no subscription has anything left
 in it, and none of its parents remain; with no retention configured, sealed segments are kept.
 The controller then removes the segment's supervisor: terminated and its child spec deleted, so
-that nothing reads it as a stopped segment afterwards. A segment added by a split or merge already
-has the subscription's cursor at its start, since the broker copies its parents' subscriptions
-onto it, so its worker starts at the configured position like any other. Segment workers subscribe
+that nothing reads it as a stopped segment afterwards. A segment added by a split or merge is
+subscribed at the configured position like any other; where that leaves the cursor depends on the
+broker, as [Initial Position](scalable_topics.md#initial-position) explains. Segment workers subscribe
 without creating the topic, since one recreated after the broker deleted it would hide that its
 messages are gone. A worker that finds its segment's topic gone, because the broker deleted it
 before the layout dropping the segment arrived, stops normally rather than failing, and stays
@@ -345,7 +345,7 @@ can exhaust the segment's restart budget and eventually restart the client's con
 **A producer routes through one process.** A `Pulsar.Producer` of a scalable topic watches the
 layout as a queue consumer does. Its root has a `Pulsar.Producer.Router` beside the controller,
 and a supervisor and worker for each active segment, with the child id
-`{:segment, id, {:producer, created_at}}`. Every send goes to the router, which forwards it to a
+`{:segment, id, created_at}`, as a queue consumer's. Every send goes to the router, which forwards it to a
 segment's worker: a key to the active segment whose range holds its hash, a message without one
 to any active segment. The Java client's `ScalableTopicProducer` routes through one object in the
 same way. A send and a change of layout are never concurrent, so each send is routed by the
@@ -588,9 +588,11 @@ use `[:pulsar, :topology, :discovery, ...]` and
 `[:pulsar, :topology, :reconciliation, ...]`; resolver spans use
 `[:pulsar, :topology, :resolver, ...]`. Metadata polling follows
 `:partition_discovery_interval_ms`. For a scalable topic, a discovery span covers opening the
-session and succeeds once it is open, before its first layout arrives; each layout applied is a
-reconciliation span with `:epoch` and `:desired_segment_count`, whose stop event adds
-`:segment_count` and the segments added and removed. The resolver's
+session and succeeds once it is open, before its first layout arrives. A queue consumer reports
+each layout it applies as a reconciliation span with `:epoch` and `:desired_segment_count`, whose
+stop event adds `:segment_count` and the segments added and removed, and logs it like a partition
+reconciliation. A producer and a stream consumer emit neither for the layouts and assignments
+they apply. The resolver's
 `[:pulsar, :topology, :resolver, :watch_scalable_topic, ...]` span covers the lookup and the
 session request.
 

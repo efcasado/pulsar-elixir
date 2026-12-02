@@ -83,7 +83,6 @@ defmodule Pulsar.Producer.Router do
   end
 
   def handle_cast({:route, payload, opts, from, caller}, state) do
-    opts = fix_delivery(opts)
     send = %{from: from, caller: caller, payload: payload, opts: opts, hash: hash(opts), taken_at: now()}
     {:noreply, state |> dispatch(send) |> schedule_expiry()}
   end
@@ -349,17 +348,6 @@ defmodule Pulsar.Producer.Router do
     case Keyword.get(opts, :partition_key) do
       nil -> nil
       key -> Hash.segment_hash(key)
-    end
-  end
-
-  # A delay counts from when the router took the send, however many segments it then goes to.
-  defp fix_delivery(opts) do
-    case {Keyword.get(opts, :deliver_at_time), Keyword.get(opts, :deliver_after)} do
-      {nil, delay} when is_integer(delay) ->
-        opts |> Keyword.delete(:deliver_after) |> Keyword.put(:deliver_at_time, System.system_time(:millisecond) + delay)
-
-      _fixed_or_none ->
-        opts
     end
   end
 

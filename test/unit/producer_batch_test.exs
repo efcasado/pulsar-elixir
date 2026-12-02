@@ -354,21 +354,12 @@ defmodule Pulsar.Producer.BatchTest do
       assert sent.payload == "later"
     end
 
-    test "resolves :deliver_after against the clock", ctx do
-      before = System.system_time(:millisecond)
-      send_message(ctx.state, "later", deliver_after: 60_000)
-
-      assert [sent] = published()
-      assert sent.metadata.deliver_at_time >= before + 60_000
-      assert sent.metadata.deliver_at_time <= System.system_time(:millisecond) + 60_000
-    end
-
     test "publishes what was already batched first, so it does not overtake it", ctx do
       {:noreply, state} = send_message(ctx.state, "first", [])
       {:noreply, state} = send_message(state, "second", [])
       assert [] == published(), "batched messages wait for a flush"
 
-      send_message(state, "later", deliver_after: 60_000)
+      send_message(state, "later", deliver_at_time: @at_time)
 
       assert [batch, delayed] = published()
       assert batch.metadata.num_messages_in_batch == 2
@@ -380,7 +371,7 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} = send_message(ctx.state, "first", [])
       {:noreply, state} = send_message(state, "second", [])
 
-      {:noreply, state} = send_message(state, "later", deliver_after: 60_000)
+      {:noreply, state} = send_message(state, "later", deliver_at_time: @at_time)
 
       assert [batch, delayed] = published()
       assert {batch.command.sequence_id, batch.command.highest_sequence_id} == {1, 2}

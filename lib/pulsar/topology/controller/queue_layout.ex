@@ -3,12 +3,11 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
 
   # A queue consumer of a scalable topic consumes every segment in the layout, whatever its state:
   # a sealed one can hold messages the subscription has not read yet. A segment the broker drops
-  # from the layout is removed.
+  # from the layout, once its retention has passed and no subscription has anything left in it,
+  # is removed.
 
   @behaviour Pulsar.Topology.Controller.Protocol
 
-  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Topic
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
@@ -21,29 +20,13 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
   # Applying a layout is idempotent: one the broker repeats changes nothing.
   @impl true
   def handle_layout(state, dag, update) do
-    with {:ok, segments} <- segments(dag, update.resolved_topic_name || state.topic),
-         {:ok, outcome} <- reconcile_segments(state, dag.epoch, segments) do
-      Process.cancel_timer(state.session.timer)
-      ready(%{state | session: %{state.session | epoch: dag.epoch}}, outcome)
+    with {:ok, segments} <- Controller.segments(state, dag, update),
+         {:ok, _outcome} <- reconcile_segments(state, dag.epoch, segments) do
+      state = Controller.layout_applied(state, dag.epoch)
+      {:noreply, %{state | status: {:ready, :scalable}}}
     else
       {:error, reason} -> Controller.fail_discovery(state, :layout, reason)
     end
-  end
-
-  # Every segment in the layout is consumed, whatever its state: a sealed one can hold messages
-  # the subscription has not read yet, and the broker drops a segment from the layout once its
-  # retention has passed and no subscription has anything left in it.
-  defp segments(dag, parent) do
-    Enum.reduce_while(dag.segments, {:ok, []}, fn
-      %Binary.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, created_at_ms: created_at} = segment,
-      {:ok, acc}
-      when is_integer(id) and is_integer(first) and is_integer(last) and is_integer(created_at) ->
-        topic = segment.legacy_topic_name || Topic.segment(parent, first, last, id)
-        {:cont, {:ok, [%{id: id, created_at: created_at, topic: topic} | acc]}}
-
-      _segment, _acc ->
-        {:halt, {:error, :malformed_scalable_topic_update}}
-    end)
   end
 
   defp reconcile_segments(state, epoch, segments) do
@@ -63,9 +46,5 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
       {:error, _reason} = error ->
         error
     end
-  end
-
-  defp ready(state, _outcome) do
-    {:noreply, %{state | status: {:ready, {:scalable, state.session.epoch}}, discovery_backoff: 0}}
   end
 end

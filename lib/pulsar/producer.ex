@@ -196,8 +196,9 @@ defmodule Pulsar.Producer do
     subscription can use it. Must be a binary; before 3.0 any term was accepted here
   - `:properties` - a map of user properties carried with the message
   - `:event_time` - the message's event time, in milliseconds
-  - `:deliver_at_time` / `:deliver_after` - delayed delivery. The broker delays whole entries, so
-    a delayed message is published on its own rather than joining a batch
+  - `:deliver_at_time` / `:deliver_after` - delayed delivery. `:deliver_after` counts from this
+    call. The broker delays whole entries, so a delayed message is published on its own rather
+    than joining a batch
   - `:timeout` - how long to wait, in milliseconds, answering `{:error, :timeout}` if it passes.
     Defaults to `:infinity`. With the default producer settings, `:send_timeout` remains the
     deadline; if `:send_timeout` is disabled, the wait can be unbounded. `:send_timeout` is counted
@@ -318,6 +319,8 @@ defmodule Pulsar.Producer do
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
+    opts = fix_delivery(opts)
+
     case resolve_worker(producer, opts) do
       # Prevent `send/3` from awaiting a cast that only this worker can process.
       {:ok, worker} when worker == self() ->
@@ -343,6 +346,25 @@ defmodule Pulsar.Producer do
     :exit, reason -> {:error, {:producer_died, reason}}
   end
 
+  # A delay counts from this call, however long the send then waits for a producer, or moves
+  # between the segments of a scalable topic.
+  # A :deliver_at_time that is set wins, as it always has.
+  defp fix_delivery(opts) do
+    case {Keyword.pop(opts, :deliver_after), Keyword.get(opts, :deliver_at_time)} do
+      {{nil, opts}, _at} ->
+        opts
+
+      {{_delay, opts}, at} when not is_nil(at) ->
+        opts
+
+      {{delay, opts}, nil} when is_integer(delay) ->
+        Keyword.put(opts, :deliver_at_time, System.system_time(:millisecond) + delay)
+
+      {{_delay, _opts}, nil} ->
+        raise ArgumentError, ":deliver_after must be an integer number of milliseconds"
+    end
+  end
+
   defp resolve_worker(producer, opts) do
     case Topology.kind(producer) do
       :worker ->
@@ -352,8 +374,10 @@ defmodule Pulsar.Producer do
         {:error, :not_found}
 
       :root ->
-        with {:ok, partitions, hashing_scheme} <- Topology.routing(producer) do
-          route(partitions, hashing_scheme, opts)
+        case Topology.routing(producer) do
+          {:router, router} -> route_scalable(router, opts)
+          {:partitions, partitions, hashing_scheme} -> route(partitions, hashing_scheme, opts)
+          {:error, :not_found} = error -> error
         end
     end
   end
@@ -361,7 +385,7 @@ defmodule Pulsar.Producer do
   # A scalable topic's sends all go through its router, which keeps a key's messages in order
   # while its segments split and merge. A key is checked here, so that a bad one fails its caller
   # rather than the router.
-  defp route({:router, router}, _hashing_scheme, opts) do
+  defp route_scalable(router, opts) do
     case Keyword.get(opts, :partition_key) do
       key when is_binary(key) or is_nil(key) -> with {:ok, router} <- available(router), do: {:ok, {:router, router}}
       _key -> raise ArgumentError, ":partition_key must be a binary"
