@@ -6,19 +6,25 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology
 
-  @topic "persistent://public/default/dlq-test-topic"
   @messages Enum.map(1..3, &"Message #{&1}")
 
-  setup_all do
-    Utils.seed_topic(@topic, @messages, client: @client)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "dlq-test-topic")}
+  end
+
+  setup_all %{topic: topic} do
+    Utils.seed_topic(topic, @messages, client: @client)
 
     :ok
   end
 
-  test "the same shared consumer can use its dead letter topic from separate clients", %{broker: broker} do
+  test "the same shared consumer can use its dead letter topic from separate clients", %{
+    topic: base_topic,
+    broker: broker
+  } do
     other = Module.concat(@client, Other)
     start_supervised!({Pulsar.Client, name: other, host: broker.service_url})
-    topic = "#{@topic}-shared"
+    topic = "#{base_topic}-shared"
 
     producers =
       for client <- [@client, other] do
@@ -41,8 +47,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     end
   end
 
-  test "an invalid message reaches the DLQ carrying its payload and is acknowledged" do
-    topic = "persistent://public/default/dlq-invalid-topic"
+  test "an invalid message reaches the DLQ carrying its payload and is acknowledged", %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-invalid-topic")
     subscription = "invalid"
     dlq_topic = topic <> "-" <> subscription <> "-DLQ"
 
@@ -83,8 +89,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     assert Pulsar.Consumer.topic(consumer) == topic
   end
 
-  test "diverts a message once it has been redelivered :max_redelivery times" do
-    topic = @topic
+  test "diverts a message once it has been redelivered :max_redelivery times", %{topic: base_topic} do
+    topic = base_topic
     subscription = "failing"
     dlq_topic = topic <> "-" <> subscription <> "-DLQ"
     max_redelivery = 3
@@ -139,8 +145,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     assert Enum.sort(dlq_payloads) == Enum.sort(@messages)
   end
 
-  test "two named consumers on one subscription each publish to the same dead letter topic" do
-    topic = "#{@topic}-named-consumers"
+  test "two named consumers on one subscription each publish to the same dead letter topic", %{topic: base_topic} do
+    topic = "#{base_topic}-named-consumers"
     subscription = "shared"
     dlq_topic = "#{topic}-#{subscription}-DLQ"
 
@@ -193,8 +199,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     end
   end
 
-  test "redelivers forever, and creates no topic, when no policy is set" do
-    topic = @topic
+  test "redelivers forever, and creates no topic, when no policy is set", %{topic: base_topic, namespace: namespace} do
+    topic = base_topic
     subscription = "no-dlq"
     expected_dlq_topic = "#{topic}-#{subscription}-DLQ"
 
@@ -217,12 +223,12 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
       assert_receive {:consumer, ^failing_consumer, _message}
     end
 
-    {:ok, topics} = System.list_topics()
+    {:ok, topics} = System.list_topics(namespace)
     refute expected_dlq_topic in topics
   end
 
-  test "names the topic after the subscription when the policy does not" do
-    topic = @topic
+  test "names the topic after the subscription when the policy does not", %{topic: base_topic} do
+    topic = base_topic
     subscription = "default-name"
     expected_dlq_topic = "#{topic}-#{subscription}-DLQ"
 
@@ -269,8 +275,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     refute_receive {:consumer, ^failing_consumer, _message}
   end
 
-  test "producer options configure the running dead letter producer" do
-    topic = "#{@topic}-producer-options"
+  test "producer options configure the running dead letter producer", %{topic: base_topic} do
+    topic = "#{base_topic}-producer-options"
     subscription = "producer-options"
 
     {:ok, consumer_group} =
@@ -309,8 +315,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
          [:pulsar, :consumer, :redelivery, :requested],
          [:pulsar, :consumer, :dead_letter, :diverted]
        ]
-  test "reports rejecting, retrying and parking a message" do
-    topic = "#{@topic}-telemetry"
+  test "reports rejecting, retrying and parking a message", %{topic: base_topic} do
+    topic = "#{base_topic}-telemetry"
     subscription = "telemetry"
     dead_letter_topic = "#{topic}-#{subscription}-DLQ"
 
@@ -359,8 +365,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
                    5_000
   end
 
-  test "crashes without acknowledging the message when the dead letter producer has gone" do
-    topic = "persistent://public/default/dlq-producer-gone-topic"
+  test "crashes without acknowledging the message when the dead letter producer has gone", %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-producer-gone-topic")
     subscription = "dlq-producer-gone"
     payload = "outlives-the-consumer"
 

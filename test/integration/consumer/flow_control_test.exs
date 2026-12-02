@@ -1,7 +1,6 @@
 defmodule Pulsar.Integration.Consumer.FlowControlTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/flow-control"
   @flow_control [:pulsar, :consumer, :flow_control, :stop]
   @consumer_callback Pulsar.Test.Support.DummyConsumer
   @messages [
@@ -13,19 +12,21 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     {"key6", "Message 6"}
   ]
 
-  setup_all do
-    Utils.seed_topic(@topic, @messages, client: @client)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "flow-control")}
+  end
+
+  setup_all %{topic: topic} do
+    Utils.seed_topic(topic, @messages, client: @client)
 
     {:ok, expected_count: length(@messages)}
   end
 
   @tag telemetry_listen: [@flow_control]
-  test "a window of one is topped up on every message", %{
-    expected_count: expected_count
-  } do
+  test "a window of one is topped up on every message", %{topic: topic, expected_count: expected_count} do
     {:ok, root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "tiny-permits",
         @consumer_callback,
         subscription_options(1, 0, 1)
@@ -44,12 +45,10 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
   end
 
   @tag telemetry_listen: [@flow_control]
-  test "is topped up once the window falls to its threshold", %{
-    expected_count: expected_count
-  } do
+  test "is topped up once the window falls to its threshold", %{topic: topic, expected_count: expected_count} do
     {:ok, root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "threshold-test",
         @consumer_callback,
         subscription_options(5, 3, 4)
@@ -69,10 +68,13 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     refute_granted(consumer_id)
   end
 
-  test "grants nothing until the caller asks, when it starts with no window", %{expected_count: expected_count} do
+  test "grants nothing until the caller asks, when it starts with no window", %{
+    topic: topic,
+    expected_count: expected_count
+  } do
     {:ok, root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "manual-flow",
         @consumer_callback,
         subscription_options(0, 0, 0)
@@ -93,9 +95,9 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     for _message <- 1..(expected_count - 3), do: assert_receive({:consumer, ^consumer, _message})
   end
 
-  test "granting permits through the root pid reaches its worker" do
+  test "granting permits through the root pid reaches its worker", %{topic: topic} do
     {:ok, consumer_root} =
-      Pulsar.Consumer.start(@topic, "root-flow", @consumer_callback, subscription_options(0, 0, 0))
+      Pulsar.Consumer.start(topic, "root-flow", @consumer_callback, subscription_options(0, 0, 0))
 
     :ok = Pulsar.Consumer.await_ready(consumer_root)
     [worker] = Topology.workers(consumer_root)
@@ -111,8 +113,8 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     Pulsar.Consumer.stop(consumer_root)
   end
 
-  test "granting permits through a producer root grants none and leaves its workers alone" do
-    {:ok, producer} = Pulsar.Producer.start(@topic, name: "flow-producer", client: @client)
+  test "granting permits through a producer root grants none and leaves its workers alone", %{topic: topic} do
+    {:ok, producer} = Pulsar.Producer.start(topic, name: "flow-producer", client: @client)
     :ok = Pulsar.Producer.await_ready(producer)
     workers = Topology.workers(producer)
 

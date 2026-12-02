@@ -1,5 +1,9 @@
+alias Pulsar.Test.Support.System, as: Fixture
+
+run_id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+
 Application.put_env(:junit_formatter, :report_dir, "test/reports")
-Application.put_env(:junit_formatter, :report_file, "junit.xml")
+Application.put_env(:junit_formatter, :report_file, "junit-#{run_id}.xml")
 Application.put_env(:junit_formatter, :automatic_create_dir?, true)
 
 Application.ensure_all_started(:telemetry_test)
@@ -26,9 +30,26 @@ integration_excluded? =
   end)
 
 if !integration_excluded? do
-  :ok = Pulsar.Test.Support.System.start_pulsar()
+  case System.get_env("PULSAR_TEST_CLUSTER", "managed") do
+    "managed" ->
+      :ok = Fixture.start_pulsar()
 
-  ExUnit.after_suite(fn _result ->
-    :ok = Pulsar.Test.Support.System.stop_pulsar()
-  end)
+      # Finish teardown when IEx stays open, with an exit hook for setup or compile errors.
+      started = :atomics.new(1, [])
+
+      cleanup_once = fn _ ->
+        if :atomics.compare_exchange(started, 1, 0, 1) == :ok do
+          :ok = Fixture.stop_pulsar()
+        end
+      end
+
+      ExUnit.after_suite(cleanup_once)
+      System.at_exit(cleanup_once)
+
+    "external" ->
+      :ok
+
+    mode ->
+      Mix.raise("PULSAR_TEST_CLUSTER must be managed or external, got: #{inspect(mode)}")
+  end
 end

@@ -30,6 +30,34 @@ defmodule Pulsar.Test.Support.System do
     @brokers
   end
 
+  def setup_namespace(_context) do
+    id = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
+    namespace = "public/it-#{id}"
+    url = "#{broker().admin_url}/admin/v2/namespaces/#{namespace}"
+
+    :ok = namespace_request(:put, {to_charlist(url), [], ~c"application/json", "{}"})
+
+    # Mix may abort while another module's tests are already running.
+    finished = :atomics.new(1, [])
+    delete_request = {to_charlist(url <> "?force=true"), []}
+
+    cleanup = fn ->
+      if :atomics.get(finished, 1) == 0 do
+        :ok = namespace_request(:delete, delete_request)
+        :atomics.put(finished, 1, 1)
+      end
+    end
+
+    ExUnit.Callbacks.on_exit(cleanup)
+    System.at_exit(fn _status -> cleanup.() end)
+
+    %{namespace: namespace}
+  end
+
+  def topic(namespace, name, scheme \\ "persistent") do
+    "#{scheme}://#{namespace}/#{name}"
+  end
+
   def kill_broker(%{container: container} = _broker) do
     {_out, 0} = System.cmd("docker", ["kill", container], stderr_to_stdout: true)
     :ok
@@ -50,20 +78,13 @@ defmodule Pulsar.Test.Support.System do
     :ok
   end
 
-  def create_namespace(namespace) do
-    broker = broker()
-
-    command = [
-      "bin/pulsar-admin",
-      "--admin-url",
-      broker.admin_url,
-      "namespaces",
-      "create",
-      namespace
-    ]
-
-    {_, 0} = docker_exec(command)
-    :ok
+  defp namespace_request(method, request) do
+    case :httpc.request(method, request, [timeout: 30_000], body_format: :binary) do
+      {:ok, {{_, 204, _}, _, _}} -> :ok
+      {:ok, {{_, 404, _}, _, _}} when method == :delete -> :ok
+      {:ok, {{_, status, _}, _, body}} -> raise "#{method} #{elem(request, 0)} failed (HTTP #{status}): #{body}"
+      {:error, reason} -> raise "#{method} #{elem(request, 0)} failed: #{inspect(reason)}"
+    end
   end
 
   def create_topic(topic, partitions \\ 0)
@@ -252,7 +273,7 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
-  def list_topics(namespace \\ "public/default", broker \\ broker()) do
+  def list_topics(namespace, broker \\ broker()) do
     command = [
       "bin/pulsar-admin",
       "--admin-url",

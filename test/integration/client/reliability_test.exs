@@ -3,26 +3,29 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/reliability-test-topic"
   @consumer_callback DummyConsumer
 
-  setup_all do
-    :ok = System.create_topic(@topic)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "reliability-test-topic")}
   end
 
-  test "producer registers again when its connection crashes" do
-    {:ok, root} = Pulsar.Producer.start(@topic, producer_options())
+  setup_all %{topic: topic} do
+    :ok = System.create_topic(topic)
+  end
+
+  test "producer registers again when its connection crashes", %{topic: topic} do
+    {:ok, root} = Pulsar.Producer.start(topic, producer_options())
 
     assert_producer_reconnects(root, fn producer ->
       Process.exit(broker(producer), :kill)
     end)
   end
 
-  test "producer registers again after a broker-initiated topic unload" do
+  test "producer registers again after a broker-initiated topic unload", %{namespace: namespace} do
     # NOTE: add support the ExtensibleLoadManager config in the future
     # It adds a reassignment url to skip topic lookup
     # See: https://github.com/apache/pulsar/blob/master/pip/pip-307.md
-    topic = "persistent://public/default/producer-unload-test"
+    topic = System.topic(namespace, "producer-unload-test")
 
     {:ok, root} = Pulsar.Producer.start(topic, producer_options())
 
@@ -33,10 +36,10 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
     Pulsar.Producer.stop(root)
   end
 
-  test "consumer recovers from broker crash" do
+  test "consumer recovers from broker crash", %{topic: topic} do
     {:ok, root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "broker-crash",
         @consumer_callback,
         subscription_options()
@@ -47,33 +50,33 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
     end)
   end
 
-  test "consumer recovers from broker-initiated topic unload" do
+  test "consumer recovers from broker-initiated topic unload", %{topic: topic} do
     {:ok, root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "topic-unload",
         DummyConsumer,
         subscription_options()
       )
 
     assert_worker_restarts(Pulsar.Consumer, root, fn _consumer ->
-      :ok = System.unload_topic(@topic)
+      :ok = System.unload_topic(topic)
     end)
   end
 
   # A reconnecting broker stays up and exits its workers to make them subscribe again. Trapped,
   # that signal is a message a consumer has to answer rather than outlive. A producer registers
   # again instead, since what it has not had acknowledged exists nowhere else.
-  test "Pulsar.Consumer restarts a worker its broker exits to reconnect" do
-    {:ok, root} = start_resource(Pulsar.Consumer, DummyConsumer, "reconnect-exit")
+  test "Pulsar.Consumer restarts a worker its broker exits to reconnect", %{topic: topic} do
+    {:ok, root} = start_resource(topic, Pulsar.Consumer, DummyConsumer, "reconnect-exit")
 
     assert_worker_restarts(Pulsar.Consumer, root, fn worker ->
       send(worker, {:EXIT, broker(worker), :broker_disconnected})
     end)
   end
 
-  test "Pulsar.Producer keeps a worker its broker exits to reconnect" do
-    {:ok, root} = start_resource(Pulsar.Producer, nil, "reconnect-exit")
+  test "Pulsar.Producer keeps a worker its broker exits to reconnect", %{topic: topic} do
+    {:ok, root} = start_resource(topic, Pulsar.Producer, nil, "reconnect-exit")
 
     assert_producer_reconnects(root, fn worker ->
       send(worker, {:EXIT, broker(worker), :broker_disconnected})
@@ -84,11 +87,13 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
         {Pulsar.Consumer, :consumers, [subscription_name: "restart-budget", callback_module: DummyConsumer]},
         {Pulsar.Producer, :producers, []}
       ] do
-    test "#{inspect(facade)} keeps a four-partition resource and its client through connection loss" do
+    test "#{inspect(facade)} keeps a four-partition resource and its client through connection loss", %{
+      namespace: namespace
+    } do
       facade = unquote(facade)
       kind = unquote(kind)
       client = :"#{__MODULE__}.#{kind}"
-      topic = "persistent://public/default/restart-budget-#{kind}"
+      topic = System.topic(namespace, "restart-budget-#{kind}")
       :ok = System.create_topic(topic, 4)
       client_pid = start_supervised!({Pulsar.Client, name: client, host: System.broker().service_url})
       branch = Process.whereis(Pulsar.Client.resource_supervisor(kind, client))
@@ -117,12 +122,12 @@ defmodule Pulsar.Integration.Client.ReliabilityTest do
     end
   end
 
-  defp start_resource(Pulsar.Consumer, callback, subscription) do
-    Pulsar.Consumer.start(@topic, subscription, callback, subscription_options())
+  defp start_resource(topic, Pulsar.Consumer, callback, subscription) do
+    Pulsar.Consumer.start(topic, subscription, callback, subscription_options())
   end
 
-  defp start_resource(Pulsar.Producer, _callback, name) do
-    Pulsar.Producer.start(@topic, Keyword.put(producer_options(), :name, name))
+  defp start_resource(topic, Pulsar.Producer, _callback, name) do
+    Pulsar.Producer.start(topic, Keyword.put(producer_options(), :name, name))
   end
 
   # A ready worker has already resolved its broker, which is what the restart below needs.

@@ -3,14 +3,17 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/producer-batch-test"
   @batch_published [:pulsar, :producer, :batch, :published]
+
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-batch-test")}
+  end
 
   describe "batch producer" do
     @tag telemetry_listen: [@batch_published]
-    test "fills one entry per :batch_size messages, and sends each as it fills" do
+    test "fills one entry per :batch_size messages, and sends each as it fills", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("multi-batch", batch_size: 3, flush_interval: 30_000)
+        setup_producer_consumer(topic, "multi-batch", batch_size: 3, flush_interval: 30_000)
 
       [producer] = Topology.workers(producer_pid)
       producer_name = :sys.get_state(producer).producer_name
@@ -28,9 +31,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     # A batched message carries its key, properties and event time per entry rather than on the
     # message that carried them, so this is the shape Pulsar.Message's accessors have to resolve.
     @tag telemetry_listen: [@batch_published]
-    test "each message in a batch keeps its own key, properties and event time" do
+    test "each message in a batch keeps its own key, properties and event time", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("per-entry-metadata", batch_size: 3, flush_interval: 30_000)
+        setup_producer_consumer(topic, "per-entry-metadata", batch_size: 3, flush_interval: 30_000)
 
       [producer] = Topology.workers(producer_pid)
       producer_name = :sys.get_state(producer).producer_name
@@ -70,9 +73,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
     # The entry carries the first message's key, for Key_Shared to dispatch on. A message that set
     # none of its own reads as having none, as through the Java client.
-    test "a message without a key or properties reads as having none, though the first has them" do
+    test "a message without a key or properties reads as having none, though the first has them", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("keyless-member", batch_size: 2, flush_interval: 30_000)
+        setup_producer_consumer(topic, "keyless-member", batch_size: 2, flush_interval: 30_000)
 
       {:ok, keyed} =
         Pulsar.Producer.send_async(producer_pid, "keyed",
@@ -104,9 +107,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     end
 
     @tag telemetry_listen: [@batch_published]
-    test "key-based batching gives every key an entry of its own, not just the first" do
+    test "key-based batching gives every key an entry of its own, not just the first", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("key-based",
+        setup_producer_consumer(topic, "key-based",
           batch_size: 4,
           flush_interval: 30_000,
           batch_builder: :key_based
@@ -141,9 +144,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     end
 
     @tag telemetry_listen: [@batch_published]
-    test "the entry a batch arrives as carries a key for Key_Shared to dispatch on" do
+    test "the entry a batch arrives as carries a key for Key_Shared to dispatch on", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("entry-key", batch_size: 2, flush_interval: 30_000)
+        setup_producer_consumer(topic, "entry-key", batch_size: 2, flush_interval: 30_000)
 
       [producer] = Topology.workers(producer_pid)
       producer_name = :sys.get_state(producer).producer_name
@@ -167,9 +170,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     # past the whole range. Starting at the previous batch's first id repeats the ids consumers
     # see and understates the high-water mark the broker reports back on reconnect.
     @tag telemetry_listen: [@batch_published]
-    test "consecutive batches claim sequence id ranges that do not overlap" do
+    test "consecutive batches claim sequence id ranges that do not overlap", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("sequence-ids", batch_size: 3, flush_interval: 30_000)
+        setup_producer_consumer(topic, "sequence-ids", batch_size: 3, flush_interval: 30_000)
 
       [producer] = Topology.workers(producer_pid)
 
@@ -189,9 +192,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     end
 
     @tag telemetry_listen: [@batch_published]
-    test "sends a batch the timer came due on, however little it holds" do
+    test "sends a batch the timer came due on, however little it holds", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("single-msg", batch_size: 100, flush_interval: 100)
+        setup_producer_consumer(topic, "single-msg", batch_size: 100, flush_interval: 100)
 
       [producer] = Topology.workers(producer_pid)
       producer_name = :sys.get_state(producer).producer_name
@@ -203,9 +206,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
     end
 
     @tag telemetry_listen: [@batch_published]
-    test "sends nothing when the timer comes due on an empty batch" do
+    test "sends nothing when the timer comes due on an empty batch", %{topic: topic} do
       {_consumer_pid, producer_pid} =
-        setup_producer_consumer("empty-batch", batch_size: 10, flush_interval: 50)
+        setup_producer_consumer(topic, "empty-batch", batch_size: 10, flush_interval: 50)
 
       # Wait for a few timer cycles without sending anything
       Process.sleep(200)
@@ -220,9 +223,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
     # A batch is kept within the broker's limit, so only a message over it on its own makes one the
     # broker would reject: a batch of one.
-    test "refuses a batch the broker would reject, and keeps the connection" do
+    test "refuses a batch the broker would reject, and keeps the connection", %{topic: topic} do
       {_consumer_pid, producer_pid} =
-        setup_producer_consumer("oversized-batch", batch_size: 2, flush_interval: 30_000)
+        setup_producer_consumer(topic, "oversized-batch", batch_size: 2, flush_interval: 30_000)
 
       over_the_limit = String.duplicate("x", 6 * 1024 * 1024)
 
@@ -240,11 +243,12 @@ defmodule Pulsar.Integration.Producer.BatchTest do
         ] do
       @tag opts: opts, suffix: suffix
       test "publishes messages too large to share an entry in entries of their own, #{label}", %{
+        topic: topic,
         opts: opts,
         suffix: suffix
       } do
         {consumer_pid, producer_pid} =
-          setup_producer_consumer("large-#{suffix}", [batch_size: 10, flush_interval: 100] ++ opts)
+          setup_producer_consumer(topic, "large-#{suffix}", [batch_size: 10, flush_interval: 100] ++ opts)
 
         payloads = Enum.map(["a", "b"], &String.duplicate(&1, 3 * 1024 * 1024))
         refs = Enum.map(payloads, &elem(Pulsar.Producer.send_async(producer_pid, &1), 1))
@@ -257,9 +261,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
     # Together their payloads fit the broker's 5 MB limit, but not once each message and the entry
     # are framed, which the producer only knows once it has encoded the entry.
-    test "splits an entry the broker would refuse once framed, and publishes both halves" do
+    test "splits an entry the broker would refuse once framed, and publishes both halves", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("split", batch_size: 2, batch_max_bytes: false, flush_interval: 30_000)
+        setup_producer_consumer(topic, "split", batch_size: 2, batch_max_bytes: false, flush_interval: 30_000)
 
       [producer] = Topology.workers(producer_pid)
       limit = :sys.get_state(producer).broker_max_message_size
@@ -273,9 +277,9 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       assert received |> Enum.map(&{&1.message_id.ledgerId, &1.message_id.entryId}) |> Enum.uniq() |> length() == 2
     end
 
-    test "a delayed message keeps its delay, and flushes the batch it could not join" do
+    test "a delayed message keeps its delay, and flushes the batch it could not join", %{topic: topic} do
       {consumer_pid, producer_pid} =
-        setup_producer_consumer("delayed", batch_size: 10, flush_interval: 30_000)
+        setup_producer_consumer(topic, "delayed", batch_size: 10, flush_interval: 30_000)
 
       deliver_at = DateTime.shift(DateTime.utc_now(), second: 1)
       deliver_at_ms = DateTime.to_unix(deliver_at, :millisecond)
@@ -311,8 +315,8 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
   # Helpers
 
-  defp setup_producer_consumer(suffix, opts) do
-    topic = @topic <> "-" <> suffix
+  defp setup_producer_consumer(base_topic, suffix, opts) do
+    topic = base_topic <> "-" <> suffix
     :ok = System.create_topic(topic)
 
     {:ok, consumer_group} =

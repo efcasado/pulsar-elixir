@@ -3,8 +3,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  test "registers a Json schema and carries it on what it publishes" do
-    topic = "persistent://public/default/producer-schema-test-json"
+  test "registers a Json schema and carries it on what it publishes", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-test-json")
     :ok = System.create_topic(topic)
     json_definition = %{type: "record", name: "TestRecord", fields: [%{name: "name", type: "string"}]}
 
@@ -17,8 +17,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     assert_send(producer_pid, consumer_pid, ~s({"name": "test"}))
   end
 
-  test "registers an Avro schema and carries it on what it publishes" do
-    topic = "persistent://public/default/producer-schema-test-avro"
+  test "registers an Avro schema and carries it on what it publishes", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-test-avro")
     :ok = System.create_topic(topic)
 
     avro_definition = %{
@@ -46,8 +46,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     defstruct [:type, :name, :fields]
   end
 
-  test "encodes a struct definition to the JSON the broker stores" do
-    topic = "persistent://public/default/producer-schema-test-json-struct"
+  test "encodes a struct definition to the JSON the broker stores", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-test-json-struct")
     :ok = System.create_topic(topic)
 
     struct_def = %TestSchemaStruct{
@@ -69,8 +69,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     assert_send(producer_pid, consumer_pid, ~s({"name": "test"}))
   end
 
-  test "applies the schema to messages that go out in a batch" do
-    topic = "persistent://public/default/schema-with-batching-test"
+  test "applies the schema to messages that go out in a batch", %{namespace: namespace} do
+    topic = System.topic(namespace, "schema-with-batching-test")
     :ok = System.create_topic(topic)
 
     producer_pid =
@@ -93,8 +93,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     end
   end
 
-  test "records the version the broker assigned the schema" do
-    topic = "persistent://public/default/producer-schema-version-test"
+  test "records the version the broker assigned the schema", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-version-test")
     :ok = System.create_topic(topic)
 
     producer_pid = start_producer(topic, schema: [type: :String])
@@ -105,8 +105,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     assert is_binary(version), "expected schema_version to be binary, got: #{inspect(version)}"
   end
 
-  test "stamps each message with the schema version it was published under" do
-    topic = "persistent://public/default/producer-schema-msg-version-test"
+  test "stamps each message with the schema version it was published under", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-msg-version-test")
     :ok = System.create_topic(topic)
 
     producer_pid = start_producer(topic, schema: [type: :String])
@@ -118,8 +118,11 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     assert message.raw.metadata.schema_version
   end
 
-  test "a producer whose schema the topic will not accept gives up instead of becoming ready", %{broker: broker} do
-    topic = "persistent://public/default/producer-schema-compat-test"
+  test "a producer whose schema the topic will not accept gives up instead of becoming ready", %{
+    namespace: namespace,
+    broker: broker
+  } do
+    topic = System.topic(namespace, "producer-schema-compat-test")
     :ok = System.create_topic(topic)
     incompatible_client = Utils.start_isolated_client(:producer_incompatible_schema, broker)
 
@@ -140,8 +143,8 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     refute producer_group in Pulsar.Client.producers(incompatible_client)
   end
 
-  test "an evolved schema is stored as a new version of the old one" do
-    topic = "persistent://public/default/producer-schema-evolution-test"
+  test "an evolved schema is stored as a new version of the old one", %{namespace: namespace} do
+    topic = System.topic(namespace, "producer-schema-evolution-test")
     :ok = System.create_topic(topic)
 
     producer1 =

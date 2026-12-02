@@ -3,16 +3,19 @@ defmodule Pulsar.Integration.Topology.ResolverTest do
 
   alias Pulsar.Topology.Resolver
 
-  @topic "persistent://public/default/topology-resolver-test-topic"
   @lookup [:pulsar, :topology, :resolver, :lookup_topic, :stop]
 
-  setup_all do
-    :ok = System.create_topic(@topic)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "topology-resolver-test-topic")}
+  end
+
+  setup_all %{topic: topic} do
+    :ok = System.create_topic(topic)
   end
 
   @tag telemetry_listen: [@lookup]
-  test "resolves a topic to the broker serving it" do
-    assert {:ok, broker_pid} = Resolver.lookup_topic(@topic, client: @client)
+  test "resolves a topic to the broker serving it", %{topic: topic} do
+    assert {:ok, broker_pid} = Resolver.lookup_topic(topic, client: @client)
     assert Process.alive?(broker_pid)
 
     # Every test listening for this event is sent every client's, so the client picks out ours.

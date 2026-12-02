@@ -1,11 +1,14 @@
 defmodule Pulsar.Integration.Reader.SeekTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/reader-seek-test"
   @num_messages 10
 
-  setup_all do
-    {:ok, producer} = Pulsar.Producer.start(@topic, client: @client, name: "seek-seed")
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "reader-seek-test")}
+  end
+
+  setup_all %{topic: topic} do
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-seed")
     :ok = Pulsar.Producer.await_ready(producer)
 
     # Seeking to a timestamp can only name one message if no two share one. The producer stamps
@@ -20,7 +23,7 @@ defmodule Pulsar.Integration.Reader.SeekTest do
 
     # The stamp itself only comes back off the topic, on the message that carries it.
     publish_times =
-      @topic
+      topic
       |> Pulsar.Reader.stream(client: @client)
       |> Enum.take(@num_messages)
       |> Enum.map(&Pulsar.Message.publish_time/1)
@@ -38,11 +41,11 @@ defmodule Pulsar.Integration.Reader.SeekTest do
     {:ok, seeds: seeds}
   end
 
-  test "reads from the message id it is given", %{seeds: seeds} do
+  test "reads from the message id it is given", %{topic: topic, seeds: seeds} do
     %{message_id: %{ledgerId: ledger_id, entryId: entry_id}} = seeds[5]
 
     messages =
-      @topic
+      topic
       |> Pulsar.Reader.stream(
         client: @client,
         start_message_id: {ledger_id, entry_id}
@@ -53,11 +56,11 @@ defmodule Pulsar.Integration.Reader.SeekTest do
     assert payloads == ["Message 5", "Message 6", "Message 7", "Message 8", "Message 9", "Message 10"]
   end
 
-  test "reads from the timestamp it is given", %{seeds: seeds} do
+  test "reads from the timestamp it is given", %{topic: topic, seeds: seeds} do
     %{publish_time: publish_time} = seeds[5]
 
     messages =
-      @topic
+      topic
       |> Pulsar.Reader.stream(
         client: @client,
         start_timestamp: publish_time

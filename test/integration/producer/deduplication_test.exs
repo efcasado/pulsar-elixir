@@ -4,14 +4,16 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/producer-dedup-test"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-dedup-test")}
+  end
 
   # The broker's "not persisted" message id, which reaches us as an unsigned 64-bit -1.
   @deduplicated 18_446_744_073_709_551_615
 
   describe "a topic with deduplication enabled" do
-    test "a producer restarting under the same name resumes past the sequence id it reached" do
-      {consumer_pid, topic} = setup_topic("resume")
+    test "a producer restarting under the same name resumes past the sequence id it reached", %{topic: topic} do
+      {consumer_pid, topic} = setup_topic(topic, "resume")
 
       producer = start_producer(topic, "resume-producer")
       first = Enum.map(1..5, &"first-#{&1}")
@@ -36,8 +38,8 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
     # Resuming the counter stops a producer colliding with itself, but two sharing a name, or a
     # topic whose mark rolled back, still reissue an id the broker has seen. Rewinding the
     # counter is how that is reached from a single producer.
-    test "a send the broker discards as a duplicate answers with no message id" do
-      {consumer_pid, topic} = setup_topic("reissued")
+    test "a send the broker discards as a duplicate answers with no message id", %{topic: topic} do
+      {consumer_pid, topic} = setup_topic(topic, "reissued")
 
       producer = start_producer(topic, "reissued-producer")
       assert {:ok, _} = Pulsar.Producer.send(producer, "stored")
@@ -56,8 +58,8 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
       assert ["stored", "barrier"] == Enum.map(received, & &1.payload)
     end
 
-    test "a chunked message is not deduplicated, though an unchunked one at the same id is" do
-      {_consumer_pid, topic} = setup_topic("chunked")
+    test "a chunked message is not deduplicated, though an unchunked one at the same id is", %{topic: topic} do
+      {_consumer_pid, topic} = setup_topic(topic, "chunked")
 
       producer = start_producer(topic, "chunked-producer", chunking_enabled: true, max_message_size: 32)
 
@@ -77,8 +79,8 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
     end
 
     @tag telemetry_listen: [[:pulsar, :producer, :message, :deduplicated]]
-    test "a discarded batch answers every caller and reports the messages it carried" do
-      {_consumer_pid, topic} = setup_topic("batch")
+    test "a discarded batch answers every caller and reports the messages it carried", %{topic: topic} do
+      {_consumer_pid, topic} = setup_topic(topic, "batch")
 
       producer = start_producer(topic, "batch-producer", batch_enabled: true, batch_size: 3, flush_interval: 30_000)
       producer_name = worker_state(producer).producer_name
@@ -103,8 +105,8 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
 
   # Helpers
 
-  defp setup_topic(suffix) do
-    topic = @topic <> "-" <> suffix
+  defp setup_topic(base_topic, suffix) do
+    topic = base_topic <> "-" <> suffix
     :ok = System.create_topic(topic)
     :ok = System.enable_deduplication(topic)
 

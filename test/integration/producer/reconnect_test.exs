@@ -3,10 +3,12 @@ defmodule Pulsar.Integration.Producer.ReconnectTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/producer-reconnect-test"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-reconnect-test")}
+  end
 
-  test "a producer keeps what it was sending across a topic unload, in order" do
-    topic = @topic <> "-unload"
+  test "a producer keeps what it was sending across a topic unload, in order", %{topic: base_topic} do
+    topic = base_topic <> "-unload"
     :ok = System.create_topic(topic)
     :ok = System.enable_deduplication(topic)
 
@@ -28,8 +30,8 @@ defmodule Pulsar.Integration.Producer.ReconnectTest do
     assert read_back(topic, length(payloads)) == payloads
   end
 
-  test "a producer sends again what it had not had acknowledged when its connection went down" do
-    topic = @topic <> "-connection"
+  test "a producer sends again what it had not had acknowledged when its connection went down", %{topic: base_topic} do
+    topic = base_topic <> "-connection"
     :ok = System.create_topic(topic)
     :ok = System.enable_deduplication(topic)
 

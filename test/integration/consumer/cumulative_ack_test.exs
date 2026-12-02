@@ -1,8 +1,11 @@
 defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/consumer-cumulative-ack-test"
   @messages ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"]
+
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "consumer-cumulative-ack-test")}
+  end
 
   # Acks only the messages it is told to, so the rest are left for the cursor to pass over.
   defmodule SelectiveAckConsumer do
@@ -24,8 +27,8 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     end
   end
 
-  test "one ack acknowledges the messages before it that were never acked" do
-    topic = @topic <> "-through"
+  test "one ack acknowledges the messages before it that were never acked", %{topic: base_topic} do
+    topic = base_topic <> "-through"
     subscription = "through-sub"
     :ok = produce(topic, "through")
 
@@ -40,8 +43,8 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     refute_receive {:received, "msg-2"}, 2_000
   end
 
-  test "leaves the messages after the cursor to be redelivered" do
-    topic = @topic <> "-remainder"
+  test "leaves the messages after the cursor to be redelivered", %{topic: base_topic} do
+    topic = base_topic <> "-remainder"
     subscription = "remainder-sub"
     :ok = produce(topic, "remainder")
 
@@ -53,8 +56,8 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     for payload <- ["msg-3", "msg-4", "msg-5"], do: assert_receive({:received, ^payload}, 10_000)
   end
 
-  test "acking every message leaves the subscription caught up" do
-    topic = @topic <> "-complete"
+  test "acking every message leaves the subscription caught up", %{topic: base_topic} do
+    topic = base_topic <> "-complete"
     subscription = "complete-sub"
     :ok = produce(topic, "complete")
 
@@ -67,8 +70,8 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
   end
 
   # The cursor names entries, so a batch is where cumulative acking can overshoot.
-  test "does not acknowledge the messages batched after the one that was acked" do
-    topic = @topic <> "-batch"
+  test "does not acknowledge the messages batched after the one that was acked", %{topic: base_topic} do
+    topic = base_topic <> "-batch"
     subscription = "batch-sub"
     :ok = produce_one_batch(topic, "batch")
 
@@ -91,8 +94,8 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     end
   end
 
-  test "redelivers only the suffix after a cumulative batch-index ack" do
-    topic = @topic <> "-batch-index"
+  test "redelivers only the suffix after a cumulative batch-index ack", %{topic: base_topic} do
+    topic = base_topic <> "-batch-index"
     subscription = "batch-index-sub"
     :ok = produce_one_batch(topic, "batch-index")
 
@@ -116,9 +119,9 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     refute_receive {:received, "msg-2"}, 2_000
   end
 
-  test "refuses a subscription the broker would reject the acknowledgement on" do
+  test "refuses a subscription the broker would reject the acknowledgement on", %{topic: topic} do
     assert_raise ArgumentError, ~r/no single cursor/, fn ->
-      Pulsar.Consumer.start(@topic, "shared-sub", SelectiveAckConsumer,
+      Pulsar.Consumer.start(topic, "shared-sub", SelectiveAckConsumer,
         client: @client,
         ack_type: :cumulative,
         subscription_type: :shared,

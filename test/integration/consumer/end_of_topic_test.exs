@@ -3,11 +3,14 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/consumer-end-of-topic-test"
   @messages ["msg-1", "msg-2", "msg-3"]
 
-  test "tells a consumer that has drained a terminated topic" do
-    topic = @topic <> "-drained"
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "consumer-end-of-topic-test")}
+  end
+
+  test "tells a consumer that has drained a terminated topic", %{topic: base_topic} do
+    topic = base_topic <> "-drained"
     consumer = start_consumer(topic, "drained-sub")
     [worker] = Topology.workers(consumer)
 
@@ -18,8 +21,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
     assert Process.alive?(worker)
   end
 
-  test "leaves the consumer and its connection alive" do
-    topic = @topic <> "-alive"
+  test "leaves the consumer and its connection alive", %{topic: base_topic} do
+    topic = base_topic <> "-alive"
     consumer = start_consumer(topic, "alive-sub")
 
     drain()
@@ -33,8 +36,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
     drain()
   end
 
-  test "lets a callback finish its transient worker without stopping the resource" do
-    topic = @topic <> "-worker-finished"
+  test "lets a callback finish its transient worker without stopping the resource", %{topic: base_topic} do
+    topic = base_topic <> "-worker-finished"
 
     consumer =
       start_consumer(topic, "worker-finished-sub", init_args: [finish_at_end_of_topic: true])
@@ -57,8 +60,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
 
   # A callback stop finishes only its worker, so this one tells Pulsar.Consumer.stop/2 instead -
   # which is what the whole consumer coming down proves, and terminate/2 running with it.
-  test "lets a callback have its consumer stopped once the topic is done" do
-    topic = @topic <> "-stopping"
+  test "lets a callback have its consumer stopped once the topic is done", %{topic: base_topic} do
+    topic = base_topic <> "-stopping"
     consumer = start_consumer(topic, "stopping-sub", init_args: [stop_at_end_of_topic: true])
     [worker] = Topology.workers(consumer)
 
@@ -73,8 +76,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
   end
 
   # Regression for #198: what is stopped stays stopped, and leaves nothing registered behind.
-  test "leaves a consumer that was stopped at the end of the topic stopped" do
-    topic = @topic <> "-stays-stopped"
+  test "leaves a consumer that was stopped at the end of the topic stopped", %{topic: base_topic} do
+    topic = base_topic <> "-stays-stopped"
     consumer = start_consumer(topic, "stays-stopped-sub", init_args: [stop_at_end_of_topic: true])
     [worker] = Topology.workers(consumer)
 
@@ -91,8 +94,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
 
   # One partition reaching its end is that partition's news. The consumer goes on serving the
   # others until something decides it is finished, which is the caller's decision to make.
-  test "keeps draining the other partitions when one of them reaches its end" do
-    topic = @topic <> "-partitioned-stopping"
+  test "keeps draining the other partitions when one of them reaches its end", %{topic: base_topic} do
+    topic = base_topic <> "-partitioned-stopping"
     :ok = System.create_topic(topic, 2)
 
     consumer = start_consumer(topic, "partitioned-stopping-sub", create_topic?: false)
@@ -116,8 +119,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
     assert_receive {:DOWN, ^consumer_ref, :process, ^consumer, _reason}, 10_000
   end
 
-  test "tells every consumer on a shared subscription" do
-    topic = @topic <> "-shared"
+  test "tells every consumer on a shared subscription", %{topic: base_topic} do
+    topic = base_topic <> "-shared"
     :ok = System.create_topic(topic)
     Utils.seed_topic(topic, @messages, client: @client)
 
@@ -129,8 +132,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
     for worker <- workers, do: assert_receive({:consumer_end_of_topic, ^worker}, 10_000)
   end
 
-  test "tells the passive consumer of a failover subscription too" do
-    topic = @topic <> "-failover"
+  test "tells the passive consumer of a failover subscription too", %{topic: base_topic} do
+    topic = base_topic <> "-failover"
     :ok = System.create_topic(topic)
     Utils.seed_topic(topic, @messages, client: @client)
 
@@ -142,8 +145,8 @@ defmodule Pulsar.Integration.Consumer.EndOfTopicTest do
     for worker <- workers, do: assert_receive({:consumer_end_of_topic, ^worker}, 10_000)
   end
 
-  test "tells each partition's consumer separately" do
-    topic = @topic <> "-partitioned"
+  test "tells each partition's consumer separately", %{topic: base_topic} do
+    topic = base_topic <> "-partitioned"
     :ok = System.create_topic(topic, 3)
     consumer = start_consumer(topic, "partitioned-sub", create_topic?: false)
     workers = Topology.workers(consumer)

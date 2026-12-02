@@ -3,19 +3,22 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
-  @topic "persistent://public/default/partitioned-producer-test"
   @discovery_interval_ms 200
   @reconciliation [:pulsar, :topology, :reconciliation, :stop]
 
-  setup_all do
-    System.create_topic(@topic, 3)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "partitioned-producer-test")}
+  end
+
+  setup_all %{topic: topic} do
+    System.create_topic(topic, 3)
 
     :ok
   end
 
-  test "starts a worker for every partition of the topic" do
+  test "starts a worker for every partition of the topic", %{topic: topic} do
     {:ok, producer_pid} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: "partitioned-producer-test-1"
       )
@@ -29,13 +32,13 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
     :ok = Pulsar.Producer.stop(producer_pid)
   end
 
-  test "routes messages sharing a partition key to one partition" do
+  test "routes messages sharing a partition key to one partition", %{topic: topic} do
     test_id = :erlang.unique_integer([:positive])
     subscription = "partitioned-test-#{test_id}"
     producer_name = "partitioned-producer-test-#{test_id}"
 
     {:ok, producer_pid} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: producer_name
       )
@@ -44,7 +47,7 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
 
     {:ok, consumer_pid} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         subscription,
         DummyConsumer,
         client: @client,
@@ -77,13 +80,13 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
     :ok = Pulsar.Consumer.stop(consumer_pid)
   end
 
-  test "spreads keyless messages across every partition" do
+  test "spreads keyless messages across every partition", %{topic: topic} do
     test_id = :erlang.unique_integer([:positive])
     subscription = "partitioned-random-test-#{test_id}"
     producer_name = "partitioned-producer-random-test-#{test_id}"
 
     {:ok, producer_pid} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: producer_name
       )
@@ -92,7 +95,7 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
 
     {:ok, consumer_pid} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         subscription,
         DummyConsumer,
         client: @client,
@@ -133,9 +136,9 @@ defmodule Pulsar.Integration.Producer.PartitionedTopicTest do
   end
 
   @tag telemetry_listen: [@reconciliation]
-  test "discovers partitions added to the topic" do
+  test "discovers partitions added to the topic", %{namespace: namespace} do
     test_id = :erlang.unique_integer([:positive])
-    topic = "persistent://public/default/partition-discovery-producer-#{test_id}"
+    topic = System.topic(namespace, "partition-discovery-producer-#{test_id}")
 
     System.create_topic(topic, 3)
 

@@ -1,7 +1,6 @@
 defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/subscription-options-test"
   @consumer_callback Pulsar.Test.Support.DummyConsumer
   @messages [
     {"key1", "Message 1 for key1"},
@@ -12,8 +11,12 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     {"key4", "Message 1 for key4"}
   ]
 
-  setup_all do
-    {:ok, producer} = Pulsar.Producer.start(@topic, client: @client, name: "subscription-options-seed")
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "subscription-options-test")}
+  end
+
+  setup_all %{topic: topic} do
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "subscription-options-seed")
     :ok = Pulsar.Producer.await_ready(producer)
 
     # "consuming from timestamp" seeks to one message's publish time, which can only name that
@@ -27,10 +30,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     {:ok, expected_count: length(@messages)}
   end
 
-  test ":name names the root and remains the base of its consumer name on the broker" do
+  test ":name names the root and remains the base of its consumer name on the broker", %{namespace: namespace} do
     {:ok, root} =
       Pulsar.Consumer.start(
-        "persistent://public/default/consumer-naming",
+        System.topic(namespace, "consumer-naming"),
         "naming",
         @consumer_callback,
         client: @client,
@@ -46,10 +49,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     assert :sys.get_state(worker).consumer_name == "named-consumer-1"
   end
 
-  test ":latest starts past what the topic already held" do
+  test ":latest starts past what the topic already held", %{topic: topic} do
     {:ok, latest_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "latest",
         @consumer_callback,
         subscription_options(:latest)
@@ -61,10 +64,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^consumer, _message}, 1_000
   end
 
-  test ":earliest starts at the beginning of the topic", %{expected_count: expected_count} do
+  test ":earliest starts at the beginning of the topic", %{topic: topic, expected_count: expected_count} do
     {:ok, earliest_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "earliest",
         @consumer_callback,
         subscription_options(:earliest)
@@ -76,10 +79,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     for _message <- 1..expected_count, do: assert_receive({:consumer, ^consumer, _message})
   end
 
-  test ":start_message_id starts at the message it names", %{expected_count: expected_count} do
+  test ":start_message_id starts at the message it names", %{topic: topic, expected_count: expected_count} do
     {:ok, setup_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "setup-message-id",
         @consumer_callback,
         subscription_options(:earliest)
@@ -94,7 +97,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     {:ok, message_id_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "from-message-id",
         @consumer_callback,
         subscription_options(:earliest, start_message_id: message_id)
@@ -107,10 +110,13 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     assert first_received.payload == message2.payload
   end
 
-  test ":start_timestamp starts at the first message published at or after it", %{expected_count: expected_count} do
+  test ":start_timestamp starts at the first message published at or after it", %{
+    topic: topic,
+    expected_count: expected_count
+  } do
     {:ok, setup_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "setup-timestamp",
         @consumer_callback,
         subscription_options(:earliest)
@@ -124,7 +130,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     {:ok, timestamp_root1} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "from-timestamp-1",
         @consumer_callback,
         subscription_options(:earliest, start_timestamp: publish_time)
@@ -132,7 +138,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     {:ok, timestamp_root2} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "from-timestamp-2",
         @consumer_callback,
         subscription_options(:earliest, start_timestamp: 0)
@@ -142,7 +148,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     {:ok, timestamp_root3} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "from-timestamp-3",
         @consumer_callback,
         subscription_options(:earliest, start_timestamp: future_timestamp)
@@ -165,8 +171,8 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^timestamp_consumer3, _message}
   end
 
-  test ":start_timestamp is sought once, not again by a worker that restarts" do
-    topic = @topic <> "-seek-once"
+  test ":start_timestamp is sought once, not again by a worker that restarts", %{topic: base_topic} do
+    topic = base_topic <> "-seek-once"
     {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-once-producer")
     :ok = Pulsar.Producer.await_ready(producer)
     for payload <- ["m1", "m2"], do: {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
@@ -196,10 +202,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     Pulsar.Producer.stop(producer)
   end
 
-  test "a durable subscription outlives the consumer that took it" do
+  test "a durable subscription outlives the consumer that took it", %{topic: topic} do
     {:ok, durable_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "durable",
         @consumer_callback,
         subscription_options(:earliest, durable: true)
@@ -213,14 +219,14 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     assert_receive {:DOWN, ^ref, :process, ^durable_consumer, _reason}
 
-    {:ok, subscriptions} = System.topic_subscriptions(@topic)
+    {:ok, subscriptions} = System.topic_subscriptions(topic)
     assert "durable" in subscriptions
   end
 
-  test "await_ready/2 waits for the subscription and the callback, and honours its timeout" do
+  test "await_ready/2 waits for the subscription and the callback, and honours its timeout", %{topic: topic} do
     {:ok, consumer} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "delayed-ready",
         @consumer_callback,
         subscription_options(:earliest, startup_delay_ms: 500)
@@ -232,10 +238,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     assert :ok = Pulsar.Consumer.stop(consumer, client: @client)
   end
 
-  test "a non-durable subscription goes with the consumer that took it" do
+  test "a non-durable subscription goes with the consumer that took it", %{topic: topic} do
     {:ok, non_durable_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "non-durable",
         @consumer_callback,
         subscription_options(:earliest, durable: false)
@@ -249,12 +255,15 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     assert_receive {:DOWN, ^ref, :process, ^non_durable_consumer, _reason}
 
-    {:ok, subscriptions} = System.topic_subscriptions(@topic)
+    {:ok, subscriptions} = System.topic_subscriptions(topic)
     refute "non-durable" in subscriptions
   end
 
-  test "force_create_topic: false gives the consumer up instead of leaving it running", %{broker: broker} do
-    non_existent_topic = "persistent://public/default/subscription-options-non-existent"
+  test "force_create_topic: false gives the consumer up instead of leaving it running", %{
+    namespace: namespace,
+    broker: broker
+  } do
+    non_existent_topic = System.topic(namespace, "subscription-options-non-existent")
     no_force_create_client = Utils.start_isolated_client(:no_force_create, broker)
 
     {:ok, no_force_create_root} =
@@ -273,12 +282,12 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute no_force_create_root in Pulsar.Client.consumers(no_force_create_client)
   end
 
-  test "read_compacted reads the last message per key, not every message", %{expected_count: expected_count} do
-    :ok = System.compact_topic(@topic)
+  test "read_compacted reads the last message per key, not every message", %{topic: topic, expected_count: expected_count} do
+    :ok = System.compact_topic(topic)
 
     {:ok, compacted_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "compacted-true",
         @consumer_callback,
         subscription_options(:earliest, read_compacted: true)
@@ -289,7 +298,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     {:ok, non_compacted_root} =
       Pulsar.Consumer.start(
-        @topic,
+        topic,
         "compacted-false",
         @consumer_callback,
         subscription_options(:earliest, read_compacted: false)

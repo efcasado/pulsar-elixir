@@ -1,8 +1,11 @@
 defmodule Pulsar.Integration.Consumer.BatchAckTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/consumer-batch-ack-test"
   @batch ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5"]
+
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "consumer-batch-ack-test")}
+  end
 
   # Leaves part of a batch unacknowledged, the way a consumer dying mid-entry would.
   defmodule PartialAckConsumer do
@@ -24,8 +27,8 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     end
   end
 
-  test "acking one message of a batch does not acknowledge the rest of its entry" do
-    topic = @topic <> "-partial"
+  test "acking one message of a batch does not acknowledge the rest of its entry", %{topic: base_topic} do
+    topic = base_topic <> "-partial"
     subscription = "partial-sub"
     :ok = produce_one_batch(topic, "partial")
 
@@ -38,8 +41,8 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     for payload <- @batch, do: assert_receive({:received, ^payload}, 10_000)
   end
 
-  test "batch index acks redeliver only the messages that were not acked" do
-    topic = @topic <> "-index"
+  test "batch index acks redeliver only the messages that were not acked", %{topic: base_topic} do
+    topic = base_topic <> "-index"
     subscription = "index-sub"
     :ok = produce_one_batch(topic, "index")
 
@@ -55,8 +58,8 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
 
   # The second consumer never acks msg-1, so every ack it sends re-asserts msg-1 as outstanding.
   # The entry only clears if the broker ands those sets into what it has already deleted.
-  test "batch index acks clear the entry once every message has been acked, across consumers" do
-    topic = @topic <> "-index-complete"
+  test "batch index acks clear the entry once every message has been acked, across consumers", %{topic: base_topic} do
+    topic = base_topic <> "-index-complete"
     subscription = "index-complete-sub"
     :ok = produce_one_batch(topic, "index-complete")
 
@@ -72,8 +75,8 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     refute_receive {:received, _payload}, 3_000
   end
 
-  test "acking every message of a batch acknowledges its entry" do
-    topic = @topic <> "-complete"
+  test "acking every message of a batch acknowledges its entry", %{topic: base_topic} do
+    topic = base_topic <> "-complete"
     subscription = "complete-sub"
     :ok = produce_one_batch(topic, "complete")
 

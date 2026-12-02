@@ -7,8 +7,11 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
   alias Pulsar.StreamConsumer
   alias Pulsar.StreamConsumer.Worker
 
-  @topic "topic://public/default/scalable-stream-test"
   @drain_event [:pulsar, :consumer, :segment, :draining]
+
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "scalable-stream-test", "topic")}
+  end
 
   def forward_drain(_event, measurements, metadata, pid), do: send(pid, {:draining, measurements, metadata})
 
@@ -47,8 +50,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     end
   end
 
-  test "a second consumer shares the segment after the old owner drains" do
-    topic = @topic <> "-rebalance"
+  test "a second consumer shares the segment after the old owner drains", %{topic: base_topic} do
+    topic = base_topic <> "-rebalance"
     :ok = System.create_scalable_topic(topic)
     first = start_stream(topic, :stream_first)
 
@@ -89,8 +92,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     refute_receive {:delivered, _worker, %{payload: "before-rebalance"}}, 300
   end
 
-  test "drains a sealed segment before delivering its successor's messages for the same key" do
-    topic = @topic <> "-split"
+  test "drains a sealed segment before delivering its successor's messages for the same key", %{topic: base_topic} do
+    topic = base_topic <> "-split"
     :ok = System.create_scalable_topic(topic)
     consumer = start_stream(topic, :stream_split)
     on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
@@ -109,8 +112,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert :ok = StreamConsumer.ack(successor, id)
   end
 
-  test "replays a failed delivery before delivering the next message for its key" do
-    topic = @topic <> "-replay"
+  test "replays a failed delivery before delivering the next message for its key", %{topic: base_topic} do
+    topic = base_topic <> "-replay"
     :ok = System.create_scalable_topic(topic)
 
     {:ok, consumer} =
@@ -145,8 +148,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     refute log =~ payload
   end
 
-  test "logs a sustained exclusive conflict and keeps waiting for the previous owner" do
-    topic = @topic <> "-conflict"
+  test "logs a sustained exclusive conflict and keeps waiting for the previous owner", %{topic: base_topic} do
+    topic = base_topic <> "-conflict"
     :ok = System.create_scalable_topic(topic)
     consumer = start_stream(topic, :stream_conflict)
     on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)

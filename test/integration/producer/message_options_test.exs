@@ -1,14 +1,17 @@
 defmodule Pulsar.Integration.Producer.MessageOptionsTest do
   use Pulsar.Test.Case, async: true
 
-  @topic "persistent://public/default/producer-message-options-test"
   @consumer_callback Pulsar.Test.Support.DummyConsumer
 
-  setup_all do
-    :ok = System.create_topic(@topic)
+  setup_all %{namespace: namespace} do
+    %{topic: System.topic(namespace, "producer-message-options-test")}
+  end
+
+  setup_all %{topic: topic} do
+    :ok = System.create_topic(topic)
 
     {:ok, group_pid} =
-      Pulsar.Producer.start(@topic,
+      Pulsar.Producer.start(topic,
         client: @client,
         name: "message-options-producer"
       )
@@ -16,7 +19,7 @@ defmodule Pulsar.Integration.Producer.MessageOptionsTest do
     :ok = Pulsar.Producer.await_ready(group_pid)
 
     {:ok, consumer_group} =
-      Pulsar.Consumer.start(@topic, "message-options-sub", @consumer_callback, client: @client)
+      Pulsar.Consumer.start(topic, "message-options-sub", @consumer_callback, client: @client)
 
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
