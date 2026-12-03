@@ -560,9 +560,10 @@ supervision-tree mechanics they share. The stateless
 <code>Pulsar.Topology.Resolver</code> performs broker metadata and owner lookups.
 These modules remain behind the Consumer and Producer facades.
 
-For a scalable topic the controller applies each pushed layout with
+For a queue consumer of a scalable topic the controller applies each pushed layout with
 <code>Pulsar.Topology.Root.reconcile_segments/3</code>, which starts the segments that are missing and
-removes the ones no longer in the layout. <code>Pulsar.Broker</code> routes a session's updates by its
+removes the ones no longer in the layout. A producer and a stream consumer only start segments when
+they apply a layout or an assignment, and remove each one once its worker is done with it. <code>Pulsar.Broker</code> routes a session's updates by its
 session id and closes the session for a watcher that exits.
 
 After a metadata lookup, the controller reconciles the root and remembers the resulting partition
@@ -586,11 +587,17 @@ use `[:pulsar, :topology, :discovery, ...]` and
 `[:pulsar, :topology, :reconciliation, ...]`; resolver spans use
 `[:pulsar, :topology, :resolver, ...]`. Metadata polling follows
 `:partition_discovery_interval_ms`. For a scalable topic, a discovery span covers opening the
-session and succeeds once it is open, before its first layout arrives. A queue consumer reports
-each layout it applies as a reconciliation span with `:epoch` and `:desired_segment_count`, whose
-stop event adds `:segment_count` and the segments added and removed, and logs it like a partition
-reconciliation. A producer and a stream consumer emit neither for the layouts and assignments
-they apply. The resolver's
+session and succeeds once it is open, before its first layout arrives. Every layout a queue
+consumer or a producer applies is a reconciliation span with `:epoch` and
+`:desired_segment_count`, whose stop event adds `:added_segments` and `:removed_segments`, and
+`:segment_count` for a queue consumer. A stream consumer reports each pass over its assignment
+the same way, with the epoch of the assignment it holds: one for each assignment, and one each
+time a worker stops or releases its segment. A producer and a stream consumer keep a segment that
+leaves their layout or assignment until its worker is done with it, and report its removal then,
+as a span of its own. A reconciliation that changes the tree is logged at `:info`, and one that
+changes nothing at `:debug`. The controller logs `Topology for <topic> is ready` each time its
+status for a resource changes to ready, as `Pulsar.Topology.await_ready/2` sees it. The
+resolver's
 `[:pulsar, :topology, :resolver, :watch_scalable_topic, ...]` span covers the lookup and the
 session request.
 

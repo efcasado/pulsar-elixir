@@ -23,7 +23,8 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
     case Controller.segments(state, dag, update) do
       {:ok, segments} ->
         state = Controller.layout_applied(state, dag.epoch)
-        reconcile_layout_segments(put_in(state.producer.layout, Map.new(segments, &{{&1.id, &1.created_at}, &1})))
+        state = put_in(state.producer.layout, Map.new(segments, &{{&1.id, &1.created_at}, &1}))
+        reconcile_layout_segments(state, dag.epoch)
 
       {:error, reason} ->
         Controller.fail_discovery(state, :layout, reason)
@@ -35,7 +36,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   def handle_info({:segment_retired, key}, %{producer: %{layout: layout}} = state) when is_map(layout) do
     with %{^key => {child_id, _supervisor}} <- Root.layout_segments(state.topology),
          false <- active?(layout, key) do
-      :ok = Root.remove_segment(state.topology, child_id)
+      Controller.remove_segment(state, child_id)
     end
 
     {:noreply, producer_status(state)}
@@ -50,14 +51,13 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
 
   # Starts a worker for each active segment that has none, then tells the router the layout. In
   # that order, so that the router can route to every active segment once it hears of it.
-  defp reconcile_layout_segments(state) do
+  defp reconcile_layout_segments(state, epoch) do
     existing = Root.layout_segments(state.topology)
+    active = for {key, %{active?: true} = segment} <- state.producer.layout, do: {key, segment}
+    additions = for {key, segment} <- active, not Map.has_key?(existing, key), do: segment
 
-    additions =
-      for {key, %{active?: true} = segment} <- state.producer.layout, not Map.has_key?(existing, key), do: segment
-
-    case Root.add_segments(state.topology, additions, state.config) do
-      {:ok, _added} -> {:noreply, state |> push_layout() |> producer_status()}
+    case Controller.add_segments(state, %{epoch: epoch, desired_segment_count: length(active)}, additions) do
+      {:ok, _outcome} -> {:noreply, state |> push_layout() |> producer_status()}
       {:error, reason} -> Controller.fail_discovery(state, :layout, reason)
     end
   end

@@ -32,6 +32,8 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
       wire_name: wire_name,
       subscribe: Keyword.get(controller_opts, :subscriber, &Resolver.subscribe_scalable_topic/4),
       assignment: nil,
+      # The layout epoch of the assignment, kept with it while its session is reopened.
+      epoch: nil,
       watched: %{}
     }
 
@@ -88,7 +90,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   def handle_info({:segment_released, pid}, %{stream: %{watched: watched}} = state) when is_map_key(watched, pid) do
     {{monitor, child_id, _status}, watched} = Map.pop!(watched, pid)
     Process.demonitor(monitor, [:flush])
-    :ok = Root.remove_segment(state.topology, child_id)
+    Controller.remove_segment(state, child_id)
     reconcile_assignment(put_in(state.stream.watched, watched))
   end
 
@@ -126,7 +128,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
       end)
 
     state = Controller.layout_applied(state, epoch)
-    reconcile_assignment(put_in(state.stream.assignment, assignment))
+    reconcile_assignment(%{state | stream: %{state.stream | assignment: assignment, epoch: epoch}})
   end
 
   defp apply_assignment(state, _assignment), do: Controller.fail_discovery(state, :layout, :malformed_scalable_assignment)
@@ -144,9 +146,11 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
     additions =
       for {{id, _topic, _ranges}, segment} <- state.stream.assignment, not MapSet.member?(present, id), do: segment
 
-    case Root.add_segments(state.topology, additions, state.config) do
-      {:ok, []} -> {:noreply, ready(state)}
-      {:ok, _added} -> {:noreply, state |> sweep() |> ready()}
+    metadata = %{epoch: state.stream.epoch, desired_segment_count: map_size(state.stream.assignment)}
+
+    case Controller.add_segments(state, metadata, additions) do
+      {:ok, %{added_segments: []}} -> {:noreply, ready(state)}
+      {:ok, _outcome} -> {:noreply, state |> sweep() |> ready()}
       {:error, reason} -> Controller.fail_discovery(state, :layout, reason)
     end
   end
@@ -170,7 +174,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   # segment is assigned in the same mode; a new mode is a new assignment, as a split segment's
   # successors are.
   defp sweep_segment({key, child_id, :undefined}, state) do
-    if !Map.has_key?(state.stream.assignment, key), do: :ok = Root.remove_segment(state.topology, child_id)
+    if !Map.has_key?(state.stream.assignment, key), do: Controller.remove_segment(state, child_id)
     state
   end
 

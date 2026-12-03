@@ -127,6 +127,14 @@ def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, %{
 def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, %{added_partitions: added}, _config)
 ```
 
+The same event reports a scalable topic's segments, with `:added_segments` and
+`:removed_segments` in place of `:added_partitions`. Telemetry detaches a handler that raises, so
+one that matches only partition events needs a clause for the rest:
+
+```elixir
+def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, _metadata, _config), do: :ok
+```
+
 ## Final checklist
 
 - Remove every `consumer_count` option, even when its value is `1`.
