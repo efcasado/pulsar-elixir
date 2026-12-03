@@ -131,7 +131,6 @@ defmodule Pulsar.Topology.Controller do
 
   # A strategy's last handle_info/2 clause, for a message it does not expect: logged and ignored,
   # as a GenServer does.
-  @doc false
   def unexpected(message, state) do
     Logger.warning("Topology controller for #{state.topic} received an unexpected message: #{inspect(message)}")
     {:noreply, state}

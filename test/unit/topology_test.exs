@@ -400,7 +400,11 @@ defmodule Pulsar.TopologyTest do
       :ok = Topology.await_ready(root, 1_000)
       controller = discovery(root)
 
-      log = capture_log(fn -> send(controller, :unexpected) && :sys.get_state(controller) end)
+      log =
+        capture_log(fn ->
+          send(controller, :unexpected)
+          :sys.get_state(controller)
+        end)
 
       assert log =~ "received an unexpected message: :unexpected"
       assert Process.alive?(controller)

@@ -441,7 +441,11 @@ defmodule Pulsar.Topology.ScalableTest do
       broker = fake_broker()
       {root, controller} = start.([{:ok, broker, 1}])
 
-      log = capture_log(fn -> send(controller, {:unexpected, kind}) && :sys.get_state(controller) end)
+      log =
+        capture_log(fn ->
+          send(controller, {:unexpected, kind})
+          :sys.get_state(controller)
+        end)
 
       assert log =~ "received an unexpected message: {:unexpected, #{inspect(kind)}}"
       assert controller(root) == controller
