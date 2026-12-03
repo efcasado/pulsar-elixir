@@ -121,6 +121,15 @@ defmodule Pulsar.Topology.ScalableTest do
     :sys.get_state(controller)
   end
 
+  # Reports the reconciliations of every controller, which each test tells apart by pid.
+  defp listen_reconciliation do
+    id = make_ref()
+    :telemetry.attach(id, [:pulsar, :topology, :reconciliation, :stop], &__MODULE__.reconciled/4, self())
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  def reconciled(_event, _measurements, metadata, test), do: send(test, {:reconciled, self(), metadata})
+
   defp segment_opts(root) do
     for {id, worker} <- Topology.partitions(root), is_pid(worker), into: %{}, do: {id, GenServer.call(worker, :opts)}
   end
@@ -350,6 +359,32 @@ defmodule Pulsar.Topology.ScalableTest do
     assert %{0 => worker_opts} = segment_opts(root)
     assert worker_opts[:subscription_type] == :key_shared
     assert worker_opts[:bucket_ranges] == shared.bucket_ranges
+  end
+
+  test "reports each assignment it applies and each segment it removes as a reconciliation" do
+    listen_reconciliation()
+    broker = fake_broker()
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+
+    {root, controller} =
+      start_scalable([{:ok, broker, 1}], [consumer_type: :stream, subscription_name: "orders"], subscriber: subscriber)
+
+    push(controller, broker, update(1, 0, []))
+    segment = %Proto.ScalableAssignedSegment{segment_id: 0, segment_topic: "segment://public/default/orders/0000-ffff-0"}
+
+    push_assignment(controller, broker, 2, 0, [segment])
+    assert_receive {:reconciled, ^controller, %{epoch: 0, desired_segment_count: 1, added_segments: [0]}}
+    [worker] = Topology.workers(root)
+
+    # The segment waits in its old mode until its worker releases it.
+    shared = %{segment | bucket_ranges: [%Proto.IntRange{start: 0, end: 0xFFFF}]}
+    push_assignment(controller, broker, 2, 1, [shared])
+    assert_receive {:reconciled, ^controller, %{epoch: 1, added_segments: [], removed_segments: []}}
+    refute_received {:reconciled, ^controller, _metadata}
+
+    release(controller, worker)
+    assert_received {:reconciled, ^controller, %{added_segments: [], removed_segments: [0]}}
+    assert_received {:reconciled, ^controller, %{epoch: 1, added_segments: [0], removed_segments: []}}
   end
 
   test "tells a restarted stream worker its status, so a revoked segment is never reattached" do
@@ -728,6 +763,45 @@ defmodule Pulsar.Topology.ScalableTest do
       assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [1, 2]
       assert routed(root) == [{1, 1_000}, {2, 1_000}]
       assert :ok = Topology.await_ready(root, 1_000)
+    end
+
+    test "reports each layout it applies and each segment it removes as a reconciliation" do
+      listen_reconciliation()
+      broker = fake_broker()
+      {_root, controller} = start_producer([{:ok, broker, 1}])
+
+      push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)]))
+      assert_receive {:reconciled, ^controller, %{epoch: 0, desired_segment_count: 1, added_segments: [0]}}
+
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 1, split))
+      assert_receive {:reconciled, ^controller, %{epoch: 1, desired_segment_count: 2, added_segments: added}}
+      assert Enum.sort(added) == [1, 2]
+      assert_receive {:reconciled, ^controller, %{removed_segments: [0]}}
+    end
+
+    test "logs that it is ready once, not on each layout" do
+      broker = fake_broker()
+
+      opts = [topic: @topic <> "-ready", send_timeout: 30_000, max_pending_messages: 10]
+      {root, controller} = start_root(SegmentWorker, :producers, [{:ok, broker, 1}], opts, [])
+
+      log = capture_log(fn -> push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)])) end)
+      assert :ok = Topology.await_ready(root, 1_000)
+      assert log =~ "Topology for #{@topic}-ready is ready: {:ready, :scalable}"
+      assert log =~ "Topology reconciliation for #{@topic}-ready changed topology: added_segments=[0]"
+
+      split = [segment(0, 0x0000, 0xFFFF, :SEALED), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+
+      log =
+        capture_log(fn ->
+          push(controller, broker, update(1, 1, split))
+          assert_receive {:sealed, 0, _worker}
+          :sys.get_state(router(root))
+          :sys.get_state(controller)
+        end)
+
+      refute log =~ "is ready"
     end
 
     test "has a segment the layout dropped unseen hand back before removing it" do

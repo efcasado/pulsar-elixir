@@ -23,6 +23,7 @@ defmodule Pulsar.Topology.Controller do
   alias Pulsar.Topology.Controller.QueueLayout
   alias Pulsar.Topology.Controller.StreamAssignment
   alias Pulsar.Topology.Resolver
+  alias Pulsar.Topology.Root
 
   require Logger
 
@@ -32,6 +33,9 @@ defmodule Pulsar.Topology.Controller do
   # How long a new session may go without its first layout before it is given up on. The broker
   # answers a lookup on its own, with no request id, so nothing else would time it out.
   @layout_timeout 30_000
+
+  # The outcome keys of a reconciliation that say what it changed.
+  @changes [:added_partitions, :added_segments, :removed_segments]
 
   @spec start_link({pid(), map(), keyword()}) :: GenServer.on_start()
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
@@ -69,19 +73,19 @@ defmodule Pulsar.Topology.Controller do
   end
 
   @impl true
-  def handle_continue(:discover, state), do: state.protocol.discover(state)
+  def handle_continue(:discover, state), do: dispatch(state, &state.protocol.discover(&1))
 
   @impl true
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
   @impl true
-  def handle_info(:discover, state), do: state.protocol.discover(state)
+  def handle_info(:discover, state), do: dispatch(state, &state.protocol.discover(&1))
 
   def handle_info(
         {:scalable_topic_update, broker, %{session_id: id} = update},
         %{session: %{broker: broker, id: id, kind: :layout}} = state
       ) do
-    apply_update(state, update)
+    dispatch(state, &apply_update(&1, update))
   end
 
   def handle_info({:scalable_topic_session_lost, broker, id}, %{session: %{broker: broker, id: id}} = state) do
@@ -104,7 +108,26 @@ defmodule Pulsar.Topology.Controller do
     {:noreply, state}
   end
 
-  def handle_info(message, state), do: state.protocol.handle_info(message, state)
+  def handle_info(message, state), do: dispatch(state, &state.protocol.handle_info(message, &1))
+
+  # The protocol decides the status. Whichever message makes a resource ready, the controller
+  # reports it, once each time it becomes ready.
+  defp dispatch(state, callback) do
+    result = callback.(state)
+
+    case {state.status, result} do
+      {{:ready, _shape}, _result} ->
+        :ok
+
+      {_status, {:noreply, %{status: {:ready, _shape} = status}}} ->
+        Logger.info("Topology for #{state.topic} is ready: #{inspect(status)}")
+
+      _other ->
+        :ok
+    end
+
+    result
+  end
 
   # A session can deliver its first snapshot after a newer update, as Pulsar 5.0.1's watch does,
   # and a topic created again starts its epochs over. An older layout could be either, so the
@@ -240,13 +263,42 @@ defmodule Pulsar.Topology.Controller do
     %{state | session: nil}
   end
 
+  # Applies a change to the tree as a reconciliation span, and logs what it changed. `fun`
+  # returns {:ok, outcome}, whose added and removed lists say what changed, or {:error, reason}.
   @doc false
-  def log_reconciliation(state, changed?, summary) do
-    cond do
-      state.status == :initializing -> Logger.info("Topology for #{state.topic} is ready: #{summary}")
-      changed? -> Logger.info("Topology reconciliation for #{state.topic} changed topology: #{summary}")
-      true -> Logger.debug("Topology reconciliation for #{state.topic} completed: #{summary}")
+  def reconcile(state, metadata, fun) do
+    with {:ok, outcome} = result <- span(:reconciliation, state, metadata, fun) do
+      summary =
+        metadata |> Map.merge(outcome) |> Enum.sort() |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{inspect(v)}" end)
+
+      if Enum.any?(@changes, &(Map.get(outcome, &1, []) != [])) do
+        Logger.info("Topology reconciliation for #{state.topic} changed topology: #{summary}")
+      else
+        Logger.debug("Topology reconciliation for #{state.topic} completed: #{summary}")
+      end
+
+      result
     end
+  end
+
+  # A producer and a stream consumer keep a segment that leaves their layout or assignment until
+  # its worker is done with it. A pass only adds segments, and each is removed on its own.
+  @doc false
+  def add_segments(state, metadata, segments) do
+    reconcile(state, metadata, fn ->
+      with {:ok, added} <- Root.add_segments(state.topology, segments, state.config),
+           do: {:ok, %{added_segments: added, removed_segments: []}}
+    end)
+  end
+
+  @doc false
+  def remove_segment(state, {:segment, segment, _key} = child_id) do
+    reconcile(state, %{}, fn ->
+      Root.remove_segment(state.topology, child_id)
+      {:ok, %{added_segments: [], removed_segments: [segment]}}
+    end)
+
+    :ok
   end
 
   @doc false

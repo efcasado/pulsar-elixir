@@ -63,27 +63,9 @@ defmodule Pulsar.Topology.Controller.Partitions do
   defp reconcile(state, desired) do
     Logger.debug("Reconciling topology for #{state.topic}: desired_partitions=#{desired}")
 
-    case Controller.span(:reconciliation, state, %{desired_partition_count: desired}, fn ->
-           reconcile_topology(state, desired)
-         end) do
-      {:ok, outcome} = result ->
-        summary = "partitions=#{outcome.partition_count}, added_partitions=#{inspect(outcome.added_partitions)}"
-        Controller.log_reconciliation(state, outcome.added_partitions != [], summary)
-        result
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
-
-  defp reconcile_topology(state, desired) do
-    case Root.reconcile(state.topology, desired, state.config) do
-      {:ok, outcome} ->
-        {:ok, Map.put(outcome, :desired_partition_count, desired)}
-
-      {:error, _reason} = error ->
-        error
-    end
+    Controller.reconcile(state, %{desired_partition_count: desired}, fn ->
+      Root.reconcile(state.topology, desired, state.config)
+    end)
   end
 
   defp ready(state, outcome) do

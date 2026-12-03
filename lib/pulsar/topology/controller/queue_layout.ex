@@ -30,21 +30,8 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
   end
 
   defp reconcile_segments(state, epoch, segments) do
-    metadata = %{epoch: epoch, desired_segment_count: length(segments)}
-
-    case Controller.span(:reconciliation, state, metadata, fn ->
-           Root.reconcile_segments(state.topology, segments, state.config)
-         end) do
-      {:ok, outcome} = result ->
-        summary =
-          "epoch=#{epoch}, segments=#{outcome.segment_count}, added_segments=#{inspect(outcome.added_segments)}, " <>
-            "removed_segments=#{inspect(outcome.removed_segments)}"
-
-        Controller.log_reconciliation(state, outcome.added_segments != [] or outcome.removed_segments != [], summary)
-        result
-
-      {:error, _reason} = error ->
-        error
-    end
+    Controller.reconcile(state, %{epoch: epoch, desired_segment_count: length(segments)}, fn ->
+      Root.reconcile_segments(state.topology, segments, state.config)
+    end)
   end
 end
