@@ -39,7 +39,8 @@ defmodule Pulsar.Consumer do
   `Pulsar.Consumer.Callback`. It decides some options for itself and does not offer others.
   Passing any of them raises an `ArgumentError` saying why:
 
-  #{for type <- [:queue, :stream], into: "", do: "- `:#{type}` decides #{Enum.map_join(Pulsar.Consumer.Options.decided(type), ", ", fn {key, _value} -> "`#{inspect(key)}`" end)}, and does not offer #{Enum.map_join(Pulsar.Consumer.Options.refused(type), ", ", fn {key, _value} -> "`#{inspect(key)}`" end)}.\n"}
+  #{Pulsar.Consumer.Options.type_docs()}
+
   To declare one on a client, list it among the client's `:consumers` like any consumer:
 
       {Pulsar.Client,

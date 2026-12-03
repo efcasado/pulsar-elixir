@@ -314,6 +314,20 @@ defmodule Pulsar.Consumer.Options do
   def docs, do: NimbleOptions.docs(@schema)
 
   @doc """
+  What each scalable consumer type decides for itself and does not offer, as a Markdown list for
+  `Pulsar.Consumer`'s documentation.
+  """
+  @spec type_docs() :: String.t()
+  def type_docs do
+    Enum.map_join([:queue, :stream], "\n", fn type ->
+      "- `#{inspect(type)}` decides #{option_names(decided(type))}, and does not offer " <>
+        "#{option_names(refused(type))}."
+    end)
+  end
+
+  defp option_names(options), do: Enum.map_join(options, ", ", fn {key, _value} -> "`#{inspect(key)}`" end)
+
+  @doc """
   The options a consumer of `type` decides for itself, and their values.
   """
   @spec decided(consumer_type()) :: keyword()
