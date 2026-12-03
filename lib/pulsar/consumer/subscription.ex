@@ -2,7 +2,7 @@ defmodule Pulsar.Consumer.Subscription do
   @moduledoc false
 
   # How a consumer worker subscribes to its topic, partition or segment, acknowledges on it and
-  # reports on it. Pulsar.Consumer.Worker and Pulsar.StreamConsumer.Worker both go through it, so
+  # reports on it. Pulsar.Consumer.Worker and Pulsar.Consumer.StreamWorker both go through it, so
   # the two subscribe, retry and report the same way. attempt/5 registers the calling process
   # with the broker, so it runs in the worker.
 
@@ -15,7 +15,7 @@ defmodule Pulsar.Consumer.Subscription do
 
   require Logger
 
-  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.StreamConsumer.Worker.t()
+  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
   @doc """
   Builds a worker of `module` from its options.

@@ -9,7 +9,7 @@ defmodule Pulsar.Consumer.Flow do
 
   require Logger
 
-  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.StreamConsumer.Worker.t()
+  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
   @doc """
   Lets the broker send `permits` more messages.

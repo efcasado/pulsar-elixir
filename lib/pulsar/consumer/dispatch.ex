@@ -2,7 +2,7 @@ defmodule Pulsar.Consumer.Dispatch do
   @moduledoc false
 
   # Calls a consumer worker's Pulsar.Consumer.Callback and folds the result back into the
-  # worker. Pulsar.Consumer.Worker and Pulsar.StreamConsumer.Worker both go through it, so the
+  # worker. Pulsar.Consumer.Worker and Pulsar.Consumer.StreamWorker both go through it, so the
   # callback contract holds the same way whichever worker runs the callback.
   #
   # A worker keeps its callback in :callback_module, :callback_state and :ready, with the fields its
@@ -12,7 +12,7 @@ defmodule Pulsar.Consumer.Dispatch do
 
   require Logger
 
-  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.StreamConsumer.Worker.t()
+  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
   # What the worker returns once a callback's result is folded back in. A callback may ask for a
   # timeout, hibernation or a continuation, which the worker passes on.

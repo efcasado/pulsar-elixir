@@ -300,7 +300,7 @@ with entry-bucket dispatch. The controller reopens its registration after connec
 with the same name, leaving workers on healthy broker connections in place.
 
 **A stream worker holds its segment only while it is assigned.** A stream consumer runs
-`Pulsar.StreamConsumer.Worker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
+`Pulsar.Consumer.StreamWorker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
 `Pulsar.Consumer.Worker` owns its partition or segment for as long as it exists. A stream
 worker goes through four phases, and owns the transitions between them:
 

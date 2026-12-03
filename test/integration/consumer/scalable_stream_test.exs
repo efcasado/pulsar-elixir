@@ -5,7 +5,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   alias Pulsar.Consumer
   alias Pulsar.Consumer.Callback
-  alias Pulsar.StreamConsumer.Worker
+  alias Pulsar.Consumer.StreamWorker
 
   @drain_event [:pulsar, :consumer, :segment, :draining]
 
@@ -169,7 +169,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     log =
       capture_log(fn ->
-        assert {:noreply, ^contender} = Worker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
+        assert {:noreply, ^contender} = StreamWorker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
       end)
 
     assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"

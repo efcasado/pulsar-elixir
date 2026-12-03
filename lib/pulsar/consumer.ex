@@ -99,9 +99,9 @@ defmodule Pulsar.Consumer do
   alias Pulsar.Client
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Options
+  alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
-  alias Pulsar.StreamConsumer.Worker, as: StreamWorker
   alias Pulsar.Topology
   alias Pulsar.Topology.Root
 

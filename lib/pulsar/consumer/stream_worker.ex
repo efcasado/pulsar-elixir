@@ -1,4 +1,4 @@
-defmodule Pulsar.StreamConsumer.Worker do
+defmodule Pulsar.Consumer.StreamWorker do
   @moduledoc false
 
   # The process behind one segment assigned to a stream consumer. A Pulsar.Consumer.Worker
