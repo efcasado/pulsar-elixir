@@ -5,19 +5,14 @@ defmodule Pulsar.Consumer.Dispatch do
   # worker. Pulsar.Consumer.Worker and Pulsar.StreamConsumer.Worker both go through it, so the
   # callback contract holds the same way whichever worker runs the callback.
   #
-  # A worker is any struct with :callback_module, :callback_state and :ready, and the fields its
+  # A worker keeps its callback in :callback_module, :callback_state and :ready, with the fields its
   # callback context names. Nothing reaches a callback before its init/2 has run: until then
   # messages are dropped and calls answer {:error, :not_ready}. What a delivery's result means is
   # left to the worker, since the two acknowledge differently.
 
   require Logger
 
-  @type worker :: %{
-          :callback_module => module(),
-          :callback_state => term(),
-          :ready => boolean(),
-          optional(atom()) => term()
-        }
+  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.StreamConsumer.Worker.t()
 
   # What the worker returns once a callback's result is folded back in. A callback may ask for a
   # timeout, hibernation or a continuation, which the worker passes on.
