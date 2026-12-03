@@ -432,6 +432,22 @@ defmodule Pulsar.Topology.ScalableTest do
     :sys.get_state(controller)
   end
 
+  test "logs and ignores a message it does not expect, for every scalable protocol" do
+    for {start, kind} <- [
+          {&start_scalable/1, :queue},
+          {&start_producer/1, :producer},
+          {&start_scalable(&1, consumer_type: :stream, subscription_name: "orders"), :stream}
+        ] do
+      broker = fake_broker()
+      {root, controller} = start.([{:ok, broker, 1}])
+
+      log = capture_log(fn -> send(controller, {:unexpected, kind}) && :sys.get_state(controller) end)
+
+      assert log =~ "received an unexpected message: {:unexpected, #{inspect(kind)}}"
+      assert controller(root) == controller
+    end
+  end
+
   test "consumes every segment of the layout, each on the topic backing it" do
     broker = fake_broker()
     {root, controller} = start_scalable([{:ok, broker, 1}])

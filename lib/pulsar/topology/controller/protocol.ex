@@ -26,8 +26,11 @@ defmodule Pulsar.Topology.Controller.Protocol do
   """
   @callback handle_layout(state(), Binary.ScalableTopicDAG.t(), Binary.CommandScalableTopicUpdate.t()) :: result()
 
-  @doc "Handles a message that is the protocol's own, rather than the session's."
+  @doc """
+  Handles a message that is the protocol's own, rather than the session's. One it does not expect
+  goes to Pulsar.Topology.Controller.unexpected/2.
+  """
   @callback handle_info(message :: term(), state()) :: result()
 
-  @optional_callbacks handle_layout: 3, handle_info: 2
+  @optional_callbacks handle_layout: 3
 end

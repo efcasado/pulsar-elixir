@@ -48,6 +48,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   end
 
   def handle_info(:push_layout, state), do: {:noreply, push_layout(state)}
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 
   # Starts a worker for each active segment that has none, then tells the router the layout. In
   # that order, so that the router can route to every active segment once it hears of it.

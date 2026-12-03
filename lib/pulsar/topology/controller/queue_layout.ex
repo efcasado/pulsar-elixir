@@ -34,4 +34,7 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
       Root.reconcile_segments(state.topology, segments, state.config)
     end)
   end
+
+  @impl true
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 end

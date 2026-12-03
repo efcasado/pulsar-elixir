@@ -79,4 +79,7 @@ defmodule Pulsar.Topology.Controller.Partitions do
 
   defp status(0), do: {:ready, :non_partitioned}
   defp status(partitions), do: {:ready, {:partitioned, partitions}}
+
+  @impl true
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 end

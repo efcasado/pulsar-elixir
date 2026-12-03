@@ -98,6 +98,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
 
   def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 
   defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{error: error, message: message})
        when not is_nil(error) do

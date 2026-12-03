@@ -110,6 +110,14 @@ defmodule Pulsar.Topology.Controller do
 
   def handle_info(message, state), do: dispatch(state, &state.protocol.handle_info(message, &1))
 
+  # A protocol's last handle_info/2 clause, for a message it does not expect: logged and ignored,
+  # as a GenServer does.
+  @doc false
+  def unexpected(message, state) do
+    Logger.warning("Topology controller for #{state.topic} received an unexpected message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
   # The protocol decides the status. Whichever message makes a resource ready, the controller
   # reports it, once each time it becomes ready.
   defp dispatch(state, callback) do
