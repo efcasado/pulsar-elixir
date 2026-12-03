@@ -6,12 +6,12 @@ defmodule Pulsar.Topology.Controller.Protocol do
   # Pulsar.Topology.Controller keeps what they share, the discovery loop and the layout watch's
   # session, and hands the rest to the protocol it chose when it started.
   #
-  # A protocol keeps its own state under a key of its own in the controller's state, and changes
+  # A protocol keeps its own state in a field of its own in the controller's state, and changes
   # the tree only from these callbacks, so the controller stays the one process that changes it.
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
-  @type state :: map()
+  @type state :: Pulsar.Topology.Controller.t()
   @type result :: {:noreply, state()} | {:stop, term(), state()}
 
   @doc "Adds the protocol's own state to the controller's."

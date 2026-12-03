@@ -37,6 +37,28 @@ defmodule Pulsar.Topology.Controller do
   # The outcome keys of a reconciliation that say what it changed.
   @changes [:added_partitions, :added_segments, :removed_segments]
 
+  # What every protocol shares, and a field for each protocol's own state, which its init/3 sets.
+  @enforce_keys [:topology, :config, :topic, :client, :protocol, :watcher, :create_if_missing, :layout_timeout]
+  defstruct @enforce_keys ++
+              [session: nil, status: :initializing, discovery_backoff: 0, partitions: nil, producer: nil, stream: nil]
+
+  @type t :: %__MODULE__{
+          topology: pid(),
+          config: map(),
+          topic: String.t(),
+          client: atom(),
+          protocol: module(),
+          watcher: (String.t(), pid(), keyword() -> {:ok, pid(), non_neg_integer()} | {:error, term()}),
+          create_if_missing: boolean(),
+          layout_timeout: timeout(),
+          session: map() | nil,
+          status: :initializing | {:ready, term()},
+          discovery_backoff: non_neg_integer(),
+          partitions: map() | nil,
+          producer: map() | nil,
+          stream: map() | nil
+        }
+
   @spec start_link({pid(), map(), keyword()}) :: GenServer.on_start()
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -46,7 +68,7 @@ defmodule Pulsar.Topology.Controller do
     topic = Keyword.fetch!(opts, :topic)
     protocol = protocol(config, topic)
 
-    state = %{
+    state = %__MODULE__{
       topology: topology,
       config: config,
       topic: topic,
@@ -54,10 +76,7 @@ defmodule Pulsar.Topology.Controller do
       protocol: protocol,
       watcher: Keyword.get(controller_opts, :watcher, &Resolver.watch_scalable_topic/3),
       create_if_missing: Keyword.get(opts, :force_create_topic, true),
-      layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout),
-      session: nil,
-      status: :initializing,
-      discovery_backoff: 0
+      layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout)
     }
 
     {:ok, protocol.init(state, opts, controller_opts), {:continue, :discover}}

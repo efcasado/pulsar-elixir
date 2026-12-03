@@ -19,7 +19,7 @@ defmodule Pulsar.Topology.Controller.Partitions do
       interval: Keyword.fetch!(opts, :partition_discovery_interval_ms)
     }
 
-    Map.put(state, :partitions, partitions)
+    %{state | partitions: partitions}
   end
 
   @impl true

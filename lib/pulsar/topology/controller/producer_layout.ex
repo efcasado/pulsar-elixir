@@ -13,7 +13,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   alias Pulsar.Topology.Root
 
   @impl true
-  def init(state, _opts, _controller_opts), do: Map.put(state, :producer, %{layout: nil, router: nil})
+  def init(state, _opts, _controller_opts), do: %{state | producer: %{layout: nil, router: nil}}
 
   @impl true
   def discover(state), do: Controller.watch_layout(state)

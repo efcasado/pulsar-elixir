@@ -37,7 +37,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
       watched: %{}
     }
 
-    Map.put(state, :stream, stream)
+    %{state | stream: stream}
   end
 
   @impl true

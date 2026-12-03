@@ -551,7 +551,7 @@ behind <code>Pulsar.Topology.Controller.Protocol</code>: <code>Partitions</code>
 metadata, while <code>QueueLayout</code>, <code>StreamAssignment</code>
 and <code>ProducerLayout</code> follow a scalable topic's layout for a queue consumer, a stream
 consumer and a producer. The controller keeps what they share: the discovery loop, its backoff, and
-the layout watch's session. A protocol keeps its own state under a key of its own, and changes the
+the layout watch's session. A protocol keeps its own state in a field of its own, and changes the
 tree only from its callbacks, so the controller stays the one process that changes
 it. <code>Pulsar.Topology</code> is everything asked of a resource from outside it: which level a
 pid is, what a root owns, whether it is ready, and stopping it. It is what the Consumer, Producer
