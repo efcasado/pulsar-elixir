@@ -100,8 +100,6 @@ defmodule Pulsar.Topology.Root do
       {:error, _reason} = error ->
         error
     end
-  catch
-    :exit, reason -> {:error, reason}
   end
 
   defp reconcile_children(root, children, desired, config) do
@@ -178,8 +176,6 @@ defmodule Pulsar.Topology.Root do
            add_segments(root, Enum.reject(segments, &MapSet.member?(existing, {&1.id, &1.created_at})), config) do
       {:ok, %{segment_count: MapSet.size(wanted), added_segments: added, removed_segments: removed}}
     end
-  catch
-    :exit, reason -> {:error, reason}
   end
 
   def stream_segments(root) do

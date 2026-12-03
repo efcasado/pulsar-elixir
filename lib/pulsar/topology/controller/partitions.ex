@@ -16,8 +16,7 @@ defmodule Pulsar.Topology.Controller.Partitions do
   def init(state, opts, controller_opts) do
     partitions = %{
       resolver: Keyword.get(controller_opts, :resolver, &Resolver.partition_count/2),
-      interval: Keyword.fetch!(opts, :partition_discovery_interval_ms),
-      desired: nil
+      interval: Keyword.fetch!(opts, :partition_discovery_interval_ms)
     }
 
     Map.put(state, :partitions, partitions)
@@ -29,8 +28,6 @@ defmodule Pulsar.Topology.Controller.Partitions do
 
     case resolve_metadata(state) do
       {:ok, desired} ->
-        Logger.debug("Topology metadata for #{state.topic} reports #{desired} partitions")
-
         case reconcile(state, desired) do
           {:ok, outcome} -> ready(state, outcome)
           {:error, reason} -> Controller.fail_discovery(state, :reconciliation, reason)
@@ -61,25 +58,18 @@ defmodule Pulsar.Topology.Controller.Partitions do
   end
 
   defp reconcile(state, desired) do
-    Logger.debug("Reconciling topology for #{state.topic}: desired_partitions=#{desired}")
-
     Controller.reconcile(state, %{desired_partition_count: desired}, fn ->
       Root.reconcile(state.topology, desired, state.config)
     end)
   end
 
   defp ready(state, outcome) do
-    state = %{
-      state
-      | status: status(outcome.partition_count),
-        partitions: %{state.partitions | desired: outcome.partition_count},
-        discovery_backoff: 0
-    }
-
+    state = %{state | status: status(outcome.partition_count), discovery_backoff: 0}
     {:noreply, schedule_discovery(state)}
   end
 
-  defp schedule_discovery(%{partitions: %{desired: 0}} = state), do: state
+  # A non-partitioned topic cannot become partitioned, so it is not polled.
+  defp schedule_discovery(%{status: {:ready, :non_partitioned}} = state), do: state
   defp schedule_discovery(%{partitions: %{interval: false}} = state), do: state
 
   defp schedule_discovery(state) do
