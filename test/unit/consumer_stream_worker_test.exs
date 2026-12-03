@@ -1,10 +1,10 @@
-defmodule Pulsar.StreamConsumer.WorkerTest do
+defmodule Pulsar.Consumer.StreamWorkerTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.StreamConsumer.Worker
 
   defmodule Reporting do
     @moduledoc false
@@ -30,7 +30,7 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
   # Acknowledgements go to the broker as casts, so the test process can stand in for one.
   defp worker(fields \\ []) do
     struct(
-      %Worker{
+      %StreamWorker{
         topic: "segment://public/default/orders/0000-ffff-0",
         base_topic: "topic://public/default/orders",
         segment: 0,
@@ -74,7 +74,7 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
     ids |> Enum.with_index() |> Map.new(fn {id, sequence} -> {Ack.cursor_position(id), {sequence, id}} end)
   end
 
-  defp assignment(status, state), do: Worker.handle_info({:segment_assignment, status, self()}, state)
+  defp assignment(status, state), do: StreamWorker.handle_info({:segment_assignment, status, self()}, state)
 
   describe "a waiting worker" do
     test "attaches once its controller confirms the assignment" do
@@ -90,14 +90,14 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
 
     test "is not ready" do
       state = worker(phase: :waiting, broker_pid: nil)
-      assert {:reply, false, ^state} = Worker.handle_call(:ready?, self(), state)
+      assert {:reply, false, ^state} = StreamWorker.handle_call(:ready?, self(), state)
     end
   end
 
   describe "an active worker" do
     test "is ready once its callback is initialized" do
-      assert {:reply, true, _state} = Worker.handle_call(:ready?, self(), worker())
-      assert {:reply, false, _state} = Worker.handle_call(:ready?, self(), worker(ready: false))
+      assert {:reply, true, _state} = StreamWorker.handle_call(:ready?, self(), worker())
+      assert {:reply, false, _state} = StreamWorker.handle_call(:ready?, self(), worker(ready: false))
     end
 
     test "carries on when told again that its segment is assigned" do
@@ -120,7 +120,7 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
         payload = batch_payload(["fail", "second"])
 
         assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} =
-                 Worker.handle_info(delivery(payload, num_messages_in_batch: 2), state)
+                 StreamWorker.handle_info(delivery(payload, num_messages_in_batch: 2), state)
 
         refute_received {:handled, _payload}
         refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _command}}
@@ -138,21 +138,21 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
         worker(bucket_ranges: @shared, acks: Ack.new(ack_type: :individual), pending: pending([second, first, third]))
 
       assert {:noreply, %{phase: :draining} = state, :infinity} = assignment(:revoked, state)
-      assert {:noreply, ^state} = Worker.handle_info(delivery("prefetched"), state)
+      assert {:noreply, ^state} = StreamWorker.handle_info(delivery("prefetched"), state)
       refute_received {:handled, _payload}
 
       # A bucket-shared segment acknowledges in delivery order, one message at a time.
-      assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [first]}, self(), state)
+      assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [first]}, self(), state)
       assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, first_ref}, command}}
       assert command.ack_type == :Individual
       assert Enum.sort(command.message_id) == [first, second]
 
-      assert {:reply, :ok, state, :infinity} = Worker.handle_call({:ack, [third]}, self(), state)
+      assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [third]}, self(), state)
       assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, second_ref}, %{message_id: [^third]}}}
 
       receipt = {:ok, %Binary.CommandAckResponse{}}
-      assert {:noreply, state, :infinity} = Worker.handle_info({first_ref, receipt}, state)
-      assert {:noreply, _state, {:continue, :release}} = Worker.handle_info({second_ref, receipt}, state)
+      assert {:noreply, state, :infinity} = StreamWorker.handle_info({first_ref, receipt}, state)
+      assert {:noreply, _state, {:continue, :release}} = StreamWorker.handle_info({second_ref, receipt}, state)
     end
 
     test "finishes its drain when its segment is assigned again" do
@@ -165,10 +165,10 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
       acknowledged = %{outstanding | entryId: 1}
       state = worker(phase: :draining, pending: pending([outstanding]))
 
-      assert {:reply, :ok, ^state} = Worker.handle_call({:nack, [acknowledged]}, self(), state)
+      assert {:reply, :ok, ^state} = StreamWorker.handle_call({:nack, [acknowledged]}, self(), state)
 
       assert {:stop, {:stream_delivery_failed, :nack}, :ok, ^state} =
-               Worker.handle_call({:nack, [outstanding]}, self(), state)
+               StreamWorker.handle_call({:nack, [outstanding]}, self(), state)
     end
   end
 
@@ -178,9 +178,9 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
       assert_receive {:terminated, {:shutdown, :segment_released}}
 
       # Nothing more reaches the callback, and its removal runs no second cleanup.
-      assert {:noreply, ^state} = Worker.handle_info(:late, state)
+      assert {:noreply, ^state} = StreamWorker.handle_info(:late, state)
       refute_received {:callback_info, :late}
-      assert :ok = Worker.terminate(:shutdown, state)
+      assert :ok = StreamWorker.terminate(:shutdown, state)
       refute_received {:terminated, :shutdown}
     end
   end
@@ -194,13 +194,13 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
         assert_receive {:segment_released, _pid}
       end
 
-      assert {:reply, false, _state} = Worker.handle_call(:ready?, self(), state)
+      assert {:reply, false, _state} = StreamWorker.handle_call(:ready?, self(), state)
     end
 
     test "ignores a subscription retry left over from before its release" do
       state = worker(phase: :released, broker_pid: nil)
-      assert {:noreply, ^state} = Worker.handle_info({:retry_subscribe, 100, :infinity}, state)
-      assert {:noreply, ^state} = Worker.handle_info(:subscribe_now, state)
+      assert {:noreply, ^state} = StreamWorker.handle_info({:retry_subscribe, 100, :infinity}, state)
+      assert {:noreply, ^state} = StreamWorker.handle_info(:subscribe_now, state)
     end
   end
 
@@ -212,6 +212,6 @@ defmodule Pulsar.StreamConsumer.WorkerTest do
       reason: {:stream_delivery_failed, :rejected}
     }
 
-    assert Worker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
+    assert StreamWorker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
   end
 end

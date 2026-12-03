@@ -3,9 +3,9 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   import ExUnit.CaptureLog
 
+  alias Pulsar.Consumer
   alias Pulsar.Consumer.Callback
-  alias Pulsar.StreamConsumer
-  alias Pulsar.StreamConsumer.Worker
+  alias Pulsar.Consumer.StreamWorker
 
   @drain_event [:pulsar, :consumer, :segment, :draining]
 
@@ -56,7 +56,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     first = start_stream(topic, :stream_first)
 
     assert_receive {:started, exclusive, %{segment: 0, subscription_type: :exclusive}}, 15_000
-    on_exit(fn -> StreamConsumer.stop(first, client: @client) end)
+    on_exit(fn -> Consumer.stop(first, client: @client) end)
 
     publish(topic, [{"key", "before-rebalance"}])
     assert_receive {:delivered, ^exclusive, %{payload: "before-rebalance", message_id: id}}, 15_000
@@ -67,14 +67,14 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     monitor = Process.monitor(exclusive)
     second = start_stream(topic, :stream_second)
-    on_exit(fn -> StreamConsumer.stop(second, client: @client) end)
+    on_exit(fn -> Consumer.stop(second, client: @client) end)
     assert_receive {:draining, %{pending: 1}, %{worker: ^exclusive}}, 15_000
 
     # The old owner has an unacked delivery. Neither a replacement nor the other
     # owner's worker can attach to this segment while the Exclusive subscription is open.
     refute_receive {:started, _worker, %{subscription_type: :key_shared}}, 500
 
-    assert :ok = StreamConsumer.ack(exclusive, id)
+    assert :ok = Consumer.ack(exclusive, id)
     # Released, the old owner waits for its controller to take it out of the tree.
     assert_receive {:DOWN, ^monitor, :process, ^exclusive, :shutdown}, 15_000
 
@@ -88,7 +88,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:delivered, ^worker, %{message_id: id} = second}, 15_000
     assert {first.payload, second.payload} == {"first", "second"}
     assert worker in [worker1, worker2]
-    assert :ok = StreamConsumer.ack(worker, id)
+    assert :ok = Consumer.ack(worker, id)
     refute_receive {:delivered, _worker, %{payload: "before-rebalance"}}, 300
   end
 
@@ -96,7 +96,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     topic = base_topic <> "-split"
     :ok = System.create_scalable_topic(topic)
     consumer = start_stream(topic, :stream_split)
-    on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
+    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
 
     assert_receive {:started, predecessor, %{segment: 0, subscription_type: :exclusive}}, 15_000
     publish(topic, [{"key", "before-split"}])
@@ -106,10 +106,10 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     publish(topic, [{"key", "after-split"}])
     refute_receive {:delivered, _worker, %{payload: "after-split"}}, 500
 
-    assert :ok = StreamConsumer.ack(predecessor, id)
+    assert :ok = Consumer.ack(predecessor, id)
     assert_receive {:delivered, successor, %{payload: "after-split", message_id: id}}, 20_000
     refute successor == predecessor
-    assert :ok = StreamConsumer.ack(successor, id)
+    assert :ok = Consumer.ack(successor, id)
   end
 
   test "replays a failed delivery before delivering the next message for its key", %{topic: base_topic} do
@@ -117,13 +117,14 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     :ok = System.create_scalable_topic(topic)
 
     {:ok, consumer} =
-      StreamConsumer.start(topic, "orders", FailOnce,
+      Consumer.start(topic, "orders", FailOnce,
+        consumer_type: :stream,
         client: @client,
         initial_position: :earliest,
         init_args: {self(), :atomics.new(1, [])}
       )
 
-    on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
+    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
     assert_receive {:started, original, %{segment: 0}}, 15_000
     monitor = Process.monitor(original)
     payload = "stream-delivery-with-private-payload"
@@ -152,7 +153,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     topic = base_topic <> "-conflict"
     :ok = System.create_scalable_topic(topic)
     consumer = start_stream(topic, :stream_conflict)
-    on_exit(fn -> StreamConsumer.stop(consumer, client: @client) end)
+    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
 
     assert_receive {:started, holder, %{segment: 0, subscription_type: :exclusive}}, 15_000
     holder_state = :sys.get_state(holder)
@@ -168,7 +169,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     log =
       capture_log(fn ->
-        assert {:noreply, ^contender} = Worker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
+        assert {:noreply, ^contender} = StreamWorker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
       end)
 
     assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"
@@ -180,7 +181,8 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   defp start_stream(topic, name) do
     {:ok, consumer} =
-      StreamConsumer.start(topic, "orders", Deferred,
+      Consumer.start(topic, "orders", Deferred,
+        consumer_type: :stream,
         client: @client,
         name: name,
         initial_position: :earliest,

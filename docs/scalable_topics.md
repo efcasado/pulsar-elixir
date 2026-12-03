@@ -8,8 +8,9 @@ messages, but keep the ones already published until every subscription has read 
 
 Pulsar 5 consumes them through three kinds of consumer, described in its
 [consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model): queue,
-stream and checkpoint consumers. This client provides `Pulsar.QueueConsumer` and
-`Pulsar.StreamConsumer`. `Pulsar.Producer` publishes to them: see [Producing](#producing).
+stream and checkpoint consumers. This client provides queue and stream consumers, as a
+`Pulsar.Consumer` with `consumer_type: :queue` or `consumer_type: :stream`. `Pulsar.Producer`
+publishes to them: see [Producing](#producing).
 
 ## Requirements
 
@@ -67,22 +68,24 @@ hash, so it refuses a `:hashing_scheme`, and it publishes with `:shared` access 
 
 ## Consuming as a Queue
 
-`Pulsar.QueueConsumer` is started, named, stopped and declared like a `Pulsar.Consumer`, and its
-callback is an ordinary `Pulsar.Consumer.Callback`. On a client, declare it as
-`{Pulsar.QueueConsumer, opts}` among the `:consumers`:
+A queue consumer is a `Pulsar.Consumer` with `consumer_type: :queue`. It is started, named,
+stopped and declared like any other, and its callback is an ordinary `Pulsar.Consumer.Callback`.
+On a client, declare it among the `:consumers`:
 
 ```elixir
 {Pulsar.Client,
  host: "pulsar://localhost:6650",
  consumers: [
-   {Pulsar.QueueConsumer,
-    topic: "topic://public/default/orders",
-    subscription_name: "order-service",
-    callback_module: MyApp.OrderHandler}
+   [
+     topic: "topic://public/default/orders",
+     consumer_type: :queue,
+     subscription_name: "order-service",
+     callback_module: MyApp.OrderHandler
+   ]
  ]}
 ```
 
-At runtime, `Pulsar.QueueConsumer.start/1` adds one to a running client.
+At runtime, `Pulsar.Consumer.start/1` adds one to a running client.
 
 Each message is delivered to one consumer on the subscription and is acknowledged individually.
 A negatively acknowledged message is redelivered after `:redelivery_interval`, when it is set; see
@@ -92,24 +95,26 @@ order, not even for one key: use a queue consumer where each message can be hand
 Start several separately named queue consumers with the same subscription to spread the load
 across them.
 
-`Pulsar.Consumer` refuses scalable topics, and both modules refuse the `segment://` topics behind
-them. A queue consumer is still a consumer: it shares one registry with the others on its client,
-so names are unique across both modules, `Pulsar.Client.consumers/1` lists both, and either
-module's `stop/2`, `await_ready/2`, `ack/2` or `nack/2` acts on either kind.
+A scalable topic needs a `:consumer_type`: the default `:classic` refuses it, naming the two
+types that consume one. Every type refuses the `segment://` topics behind a scalable topic.
+Consumers of every type share one registry on their client, so names are unique across them and
+`Pulsar.Client.consumers/1` lists them all.
 
 ## Consuming as a Stream
 
-Use `Pulsar.StreamConsumer` when messages for a key must reach the callback in order. Declare
-it on a client or start it at runtime with the same callback API as a queue consumer.
+Use a stream consumer, `consumer_type: :stream`, when messages for a key must reach the
+callback in order. Declare it on a client or start it at runtime with the same callback API as a
+queue consumer.
 
 ```elixir
 {:ok, consumer} =
-  Pulsar.StreamConsumer.start("topic://public/default/orders", "billing", MyApp.OrderHandler,
+  Pulsar.Consumer.start("topic://public/default/orders", "billing", MyApp.OrderHandler,
+    consumer_type: :stream,
     name: :billing,
     initial_position: :earliest
   )
 
-:ok = Pulsar.StreamConsumer.await_ready(consumer)
+:ok = Pulsar.Consumer.await_ready(consumer)
 ```
 
 Start separately named stream consumers on the same subscription to distribute work. The broker
@@ -121,13 +126,13 @@ drain of any revoked workers. Once those drains finish, an assignment with zero 
 
 Acknowledgements are cumulative **within the worker that delivered the message**. A callback's
 `{:ok, state}` acknowledges all preceding deliveries on that worker. To defer acknowledgement,
-return `{:noreply, state}` and call `Pulsar.StreamConsumer.ack/2` with the delivering worker's PID
+return `{:noreply, state}` and call `Pulsar.Consumer.ack/2` with the delivering worker's PID
 and the message ID when processing is complete. Work finished on one callback worker leaves the
 other workers' cursors alone. When a worker shares a segment by key bucket, it sends individual
 acknowledgements for the messages it received, in callback delivery order.
 
 A callback that returns `{:error, reason, state}` stops its worker before another message can
-reach that callback. `Pulsar.StreamConsumer.nack/2` does the same for a deferred delivery that is still
+reach that callback. `Pulsar.Consumer.nack/2` does the same for a deferred delivery that is still
 pending. When the segment reattaches, the broker can replay outstanding messages, including an
 earlier part of the failed message's batch if batch-index acknowledgements are disabled.
 A delivery that fails on every replay can exhaust the segment's restart budget and eventually
@@ -159,8 +164,8 @@ A callback can see which segment its process consumes in the context `init/2` re
 `topic://` name the consumer was configured with. Segment ids are not stable the way partition
 indexes are, since every split and merge creates new ones.
 
-`Pulsar.QueueConsumer.await_ready/2` waits for the processes of every segment in the current
-layout.
+`Pulsar.Consumer.await_ready/2` waits for a queue consumer's processes of every segment in the
+current layout.
 
 ## Initial Position
 
@@ -187,9 +192,12 @@ run: see [Error Propagation](architecture.md#error-propagation).
 
 ## Options
 
-A queue consumer takes the `Pulsar.Consumer` options that mean the same for it, listed in
-`Pulsar.QueueConsumer`. It decides the others itself: it always reads on a shared, durable
-subscription and acknowledges each message individually. It has no dead letter policy yet, and
-no `:start_message_id`, since a message id names a position in one segment only.
+Queue and stream consumers take the `Pulsar.Consumer` options that mean the same for them, and
+decide the others themselves: see [Consumer types](Pulsar.Consumer.html#module-consumer-types). A
+queue consumer always reads on a shared, durable subscription and acknowledges each message
+individually. It has no dead letter policy yet, and no `:start_message_id`, since a message id
+names a position in one segment only. A stream consumer reads its assignment and acknowledges
+cumulatively, and also refuses `:start_timestamp` and `:redelivery_interval`, which could rewind
+or reorder an ordered stream.
 
 `Pulsar.Reader` does not support scalable topics yet.

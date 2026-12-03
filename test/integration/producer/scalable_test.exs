@@ -95,7 +95,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
     first = start_stream(topic, :batched_first)
     assert_receive {:consumer_started, _exclusive, %{subscription_type: :exclusive}}, 15_000
     second = start_stream(topic, :batched_second)
-    on_exit(fn -> Enum.each([first, second], &Pulsar.StreamConsumer.stop(&1, client: @client)) end)
+    on_exit(fn -> Enum.each([first, second], &Pulsar.Consumer.stop(&1, client: @client)) end)
 
     assert_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 15_000
     assert_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 15_000
@@ -152,7 +152,8 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
   defp start_stream(topic, name) do
     {:ok, consumer} =
-      Pulsar.StreamConsumer.start(topic, "scalable-batched", DummyConsumer,
+      Pulsar.Consumer.start(topic, "scalable-batched", DummyConsumer,
+        consumer_type: :stream,
         client: @client,
         name: name,
         initial_position: :earliest,
@@ -181,13 +182,14 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   # Every payload, with the topic of the segment it was read from.
   defp consume(topic, subscription, count) do
     {:ok, consumer} =
-      Pulsar.QueueConsumer.start(topic, subscription, DummyConsumer,
+      Pulsar.Consumer.start(topic, subscription, DummyConsumer,
+        consumer_type: :queue,
         client: @client,
         initial_position: :earliest,
         init_args: [forward_to: self()]
       )
 
-    on_exit(fn -> Pulsar.QueueConsumer.stop(consumer, client: @client) end)
+    on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
 
     Enum.reduce(1..count, %{}, fn _message, received ->
       assert_receive {:consumer, worker, message}, 15_000
@@ -207,13 +209,14 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   # sealed segment before the segments that replace it.
   defp assert_in_order(topic, subscription, sends) do
     {:ok, consumer} =
-      Pulsar.StreamConsumer.start(topic, subscription, DummyConsumer,
+      Pulsar.Consumer.start(topic, subscription, DummyConsumer,
+        consumer_type: :stream,
         client: @client,
         initial_position: :earliest,
         init_args: [forward_to: self()]
       )
 
-    on_exit(fn -> Pulsar.StreamConsumer.stop(consumer, client: @client) end)
+    on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
 
     received =
       for _message <- sends do

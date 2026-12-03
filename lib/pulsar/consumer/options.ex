@@ -1,12 +1,60 @@
 defmodule Pulsar.Consumer.Options do
   @moduledoc false
 
+  # What a queue or stream consumer decides for itself, and the consumer options it does not
+  # offer. A queue consumer reads every segment on a shared, durable subscription and
+  # acknowledges each message on its own, and it follows the layout over a session, so there is
+  # nothing to poll. A stream consumer reads its assigned segments in order and acknowledges
+  # cumulatively.
+  @queue_decided [
+    subscription_type: :shared,
+    ack_type: :individual,
+    durable: true,
+    read_compacted: false,
+    partition_discovery_interval_ms: false
+  ]
+
+  @queue_refused [
+    dead_letter_policy:
+      "the dead letter topic would have to be a scalable topic, which this client cannot produce to yet",
+    start_message_id: "a message id names a position in one segment only; use :start_timestamp or :initial_position"
+  ]
+
+  @decided %{
+    classic: [],
+    queue: @queue_decided,
+    stream: Keyword.merge(@queue_decided, subscription_type: :assigned, ack_type: :cumulative)
+  }
+
+  @refused %{
+    classic: [],
+    queue: @queue_refused,
+    stream:
+      Keyword.merge(@queue_refused,
+        start_message_id: "a message id names a position in one segment only; use :initial_position",
+        start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
+        redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
+      )
+  }
+
   @schema [
     topic: [
       type: :string,
       required: true,
-      doc:
-        "Topic to subscribe to. A Pulsar 5 scalable topic (`topic://`) is consumed with `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`."
+      doc: """
+      Topic to subscribe to: a `persistent://` or `non-persistent://` topic for a `:classic`
+      consumer, a Pulsar 5 scalable topic (`topic://`) for a `:queue` or `:stream` one.
+      """
+    ],
+    consumer_type: [
+      type: {:in, [:classic, :queue, :stream]},
+      default: :classic,
+      doc: """
+      How the consumer subscribes. `:classic` subscribes to each partition of a topic, or to a
+      non-partitioned topic. `:queue` and `:stream` consume a scalable topic: a queue consumer
+      reads every segment in no particular order, and a stream consumer reads the segments the
+      broker assigns it in key order. See [Consumer types](#module-consumer-types).
+      """
     ],
     subscription_name: [
       type: :string,
@@ -28,13 +76,14 @@ defmodule Pulsar.Consumer.Options do
       doc: """
       Name the logical consumer is registered under. Defaults to
       `"<topic>-<subscription_name>"`. Its worker keeps the broker-visible `-1` suffix;
-      partition workers put their partition suffix before it.
+      partition workers put their partition suffix before it. Each segment's worker of a queue
+      or stream consumer is named after it.
       """
     ],
     subscription_type: [
       type: {:in, [:exclusive, :shared, :failover, :key_shared]},
       default: :shared,
-      doc: "How the subscription is shared between consumers."
+      doc: "How the subscription is shared between `:classic` consumers."
     ],
     init_args: [
       type: :any,
@@ -106,7 +155,10 @@ defmodule Pulsar.Consumer.Options do
     force_create_topic: [
       type: :boolean,
       default: true,
-      doc: "Create the topic if it does not exist."
+      doc: """
+      Create the topic if it does not exist, subject to the broker's auto-creation policy. A
+      queue or stream consumer never creates segment topics.
+      """
     ],
     ack_type: [
       type: {:in, [:individual, :cumulative]},
@@ -244,38 +296,129 @@ defmodule Pulsar.Consumer.Options do
     ]
   ]
 
-  @spec schema() :: keyword()
-  def schema, do: @schema
+  # Each type validates against the options it offers, so validated options validate to
+  # themselves again: what a type decides is added only when it starts.
+  @schemas Map.new(@decided, fn {type, decided} ->
+             {type, Keyword.drop(@schema, Keyword.keys(decided) ++ Keyword.keys(@refused[type]))}
+           end)
+
+  @type consumer_type :: :classic | :queue | :stream
 
   @spec docs() :: String.t()
   def docs, do: NimbleOptions.docs(@schema)
+
+  @doc """
+  What each scalable consumer type decides for itself and does not offer, as a Markdown list for
+  `Pulsar.Consumer`'s documentation.
+  """
+  @spec type_docs() :: String.t()
+  def type_docs do
+    Enum.map_join([:queue, :stream], "\n", fn type ->
+      "- `#{inspect(type)}` decides #{option_names(decided(type))}, and does not offer " <>
+        "#{option_names(refused(type))}."
+    end)
+  end
+
+  defp option_names(options), do: Enum.map_join(options, ", ", fn {key, _value} -> "`#{inspect(key)}`" end)
+
+  @doc """
+  The options a consumer of `type` decides for itself, and their values.
+  """
+  @spec decided(consumer_type()) :: keyword()
+  def decided(type), do: Map.fetch!(@decided, type)
+
+  @doc """
+  The options a consumer of `type` does not offer, and why.
+  """
+  @spec refused(consumer_type()) :: keyword()
+  def refused(type), do: Map.fetch!(@refused, type)
 
   @doc """
   Validates consumer options.
   """
   @spec validate!(keyword()) :: keyword()
   def validate!(opts) do
-    opts =
-      opts
-      |> NimbleOptions.validate!(@schema)
-      |> validate_flow!()
-      |> validate_ack_type!()
+    # Read before validation, to refuse what the type decides or does not offer with a reason.
+    # A list that is not keyword options, or an unknown type, is left to NimbleOptions to report.
+    type = Keyword.keyword?(opts) && Keyword.get(opts, :consumer_type, :classic)
+    if Map.has_key?(@schemas, type), do: refuse_options!(opts, type)
 
-    topic = Keyword.fetch!(opts, :topic)
-    refuse_segment_topic!(topic)
+    opts = NimbleOptions.validate!(opts, Map.get(@schemas, type, @schema))
+    validate_type!(opts, Keyword.fetch!(opts, :consumer_type))
+  end
 
-    if Pulsar.Topic.scalable?(topic) do
-      raise ArgumentError,
-            "a scalable topic (topic://) is consumed with Pulsar.QueueConsumer or Pulsar.StreamConsumer, " <>
-              "got: #{inspect(topic)}"
-    end
-
+  # In the order each type checked them before they shared a module, so the same mistakes are
+  # reported first.
+  defp validate_type!(opts, :classic) do
+    opts = opts |> validate_flow!() |> validate_ack_type!()
+    validate_topic!(Keyword.fetch!(opts, :topic), :classic)
     refuse_scalable_dead_letter_topic!(opts)
   end
 
-  @doc false
-  @spec validate_flow!(keyword()) :: keyword()
-  def validate_flow!(opts) do
+  defp validate_type!(opts, type) do
+    validate_topic!(Keyword.fetch!(opts, :topic), type)
+    validate_flow!(opts)
+  end
+
+  @doc """
+  The options a validated consumer starts with: its own, and what its type decides.
+  """
+  @spec to_worker_options(keyword()) :: keyword()
+  def to_worker_options(opts), do: Keyword.merge(opts, decided(Keyword.fetch!(opts, :consumer_type)))
+
+  defp refuse_options!(opts, type) do
+    decided = decided(type)
+    refused = refused(type)
+
+    Enum.each(opts, fn {key, _value} ->
+      cond do
+        Keyword.has_key?(decided, key) ->
+          raise ArgumentError, decided_message(type, key, decided[key])
+
+        Keyword.has_key?(refused, key) ->
+          raise ArgumentError, "#{inspect(key)} is not supported by a #{type} consumer: #{refused[key]}"
+
+        true ->
+          :ok
+      end
+    end)
+  end
+
+  defp decided_message(:stream, :subscription_type, :assigned) do
+    ":subscription_type is decided by a stream consumer from the broker's segment assignment"
+  end
+
+  defp decided_message(type, key, value) do
+    "#{inspect(key)} is decided by a #{type} consumer, which always uses #{inspect(value)}"
+  end
+
+  # A segment topic is the broker's to create and delete, and is consumed through the scalable
+  # topic it belongs to.
+  defp validate_topic!(topic, type) do
+    scalable? = Pulsar.Topic.scalable?(topic)
+
+    cond do
+      Pulsar.Topic.segment?(topic) ->
+        raise ArgumentError,
+              "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
+                "with consumer_type: :queue or :stream, got: #{inspect(topic)}"
+
+      type == :classic and scalable? ->
+        raise ArgumentError,
+              "a scalable topic (topic://) is consumed with consumer_type: :queue or :stream, " <>
+                "got: #{inspect(topic)}"
+
+      type != :classic and not scalable? ->
+        raise ArgumentError,
+              "a #{type} consumer consumes scalable topics (topic://), got: #{inspect(topic)}. " <>
+                "Leave out :consumer_type for other topics."
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_flow!(opts) do
     if Keyword.fetch!(opts, :flow_policy) == :auto and Keyword.fetch!(opts, :flow_initial) == 0 do
       raise ArgumentError,
             "flow_policy: :auto with flow_initial: 0 never receives a message: the broker is " <>
@@ -300,20 +443,6 @@ defmodule Pulsar.Consumer.Options do
     end
 
     opts
-  end
-
-  # A segment topic is the broker's to create and delete, and is consumed through the scalable
-  # topic it belongs to. Shared by scalable consumers.
-  @doc false
-  @spec refuse_segment_topic!(String.t()) :: :ok
-  def refuse_segment_topic!(topic) do
-    if Pulsar.Topic.segment?(topic) do
-      raise ArgumentError,
-            "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
-              "with Pulsar.QueueConsumer or Pulsar.StreamConsumer, got: #{inspect(topic)}"
-    end
-
-    :ok
   end
 
   # The dead letter producer could not publish to one, so the consumer would fail as it starts.

@@ -89,9 +89,13 @@ that work:
 - `message.message_id`, the broker message id
 
 The process doing the work calls `Pulsar.Consumer.ack/2` or `Pulsar.Consumer.nack/2` when it knows
-the outcome. With `Pulsar.StreamConsumer`, use `Pulsar.StreamConsumer.ack/2` and
-`Pulsar.StreamConsumer.nack/2`. A NACK for a pending stream delivery stops the worker so the
-broker can replay outstanding messages.
+the outcome, whatever the consumer's type.
+
+A stream consumer (`consumer_type: :stream`) acknowledges cumulatively: an ACK also covers every
+earlier delivery on the same worker. Work that finishes out of order, as in the example below, can
+then acknowledge a message whose work later fails. Finish a stream consumer's work in delivery
+order. A NACK for a pending stream delivery stops the worker so the broker can replay outstanding
+messages.
 
 ```elixir
 defmodule AsyncBilling do

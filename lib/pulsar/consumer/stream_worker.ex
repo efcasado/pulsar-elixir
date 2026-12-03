@@ -1,7 +1,7 @@
-defmodule Pulsar.StreamConsumer.Worker do
+defmodule Pulsar.Consumer.StreamWorker do
   @moduledoc false
 
-  # The process behind one segment assigned to a Pulsar.StreamConsumer. A Pulsar.Consumer.Worker
+  # The process behind one segment assigned to a stream consumer. A Pulsar.Consumer.Worker
   # owns its partition or segment for as long as it exists. A stream worker holds its segment
   # only while the broker assigns it, and hands it over when the assignment moves:
   #
