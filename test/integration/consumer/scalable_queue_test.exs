@@ -202,15 +202,15 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = System.create_scalable_topic(topic, 2)
     client = :"#{@client}.Declared"
 
-    declared =
-      {Consumer,
-       topic: topic,
-       consumer_type: :queue,
-       subscription_name: "declared-sub",
-       callback_module: DummyConsumer,
-       name: :declared_queue,
-       initial_position: :earliest,
-       init_args: [forward_to: self()]}
+    declared = [
+      topic: topic,
+      consumer_type: :queue,
+      subscription_name: "declared-sub",
+      callback_module: DummyConsumer,
+      name: :declared_queue,
+      initial_position: :earliest,
+      init_args: [forward_to: self()]
+    ]
 
     start_supervised!(
       Supervisor.child_spec(

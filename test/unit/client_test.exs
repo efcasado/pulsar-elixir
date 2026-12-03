@@ -183,7 +183,7 @@ defmodule Pulsar.ClientTest do
          host: "pulsar://127.0.0.1:1",
          consumers: [
            [consumer_type: :queue, name: :queue] ++ scalable,
-           {Pulsar.Consumer, [consumer_type: :stream, name: :stream] ++ scalable}
+           [consumer_type: :stream, name: :stream] ++ scalable
          ]}
       )
 
@@ -191,17 +191,6 @@ defmodule Pulsar.ClientTest do
       assert {:ok, queue} = Client.lookup(:consumers, :queue, :scalable_declared)
       assert {:ok, stream} = Client.lookup(:consumers, :stream, :scalable_declared)
       assert Enum.sort(Client.consumers(:scalable_declared)) == Enum.sort([queue, stream])
-    end
-
-    test "takes a consumer declared with its module, like one given as options" do
-      consumer = [topic: "persistent://public/default/t", subscription_name: "s", callback_module: MyApp.H, name: :plain]
-
-      start_supervised!(
-        {Client, name: :consumer_declared, host: "pulsar://127.0.0.1:1", consumers: [{Pulsar.Consumer, consumer}]}
-      )
-
-      assert {:ok, root} = Client.lookup(:consumers, :plain, :consumer_declared)
-      assert Client.consumers(:consumer_declared) == [root]
     end
 
     test "validates a declared queue consumer by the rules of its type" do
@@ -218,12 +207,6 @@ defmodule Pulsar.ClientTest do
             ]
           ]
         )
-      end
-    end
-
-    test "rejects a consumer declared with a module that is not a consumer" do
-      assert_raise ArgumentError, ~r/declares a consumer of Pulsar.Producer/, fn ->
-        Client.start_link(name: :bad_module, host: "pulsar://127.0.0.1:1", consumers: [{Pulsar.Producer, topic: "t"}])
       end
     end
 

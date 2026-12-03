@@ -79,12 +79,12 @@ defmodule Pulsar.Client do
               """
             ],
             consumers: [
-              type: {:list, {:or, [:keyword_list, {:tuple, [:atom, :keyword_list]}]}},
+              type: {:list, :keyword_list},
               default: [],
               doc: """
               Consumers declared under this client, each a keyword list of `Pulsar.Consumer`
-              options or `{Pulsar.Consumer, opts}`. Their `:client` is set to this one. See the
-              module documentation for the lifecycle of declared resources.
+              options. Their `:client` is set to this one. See the module documentation for
+              the lifecycle of declared resources.
               """
             ],
             worker_restart_intensity: [
@@ -300,9 +300,9 @@ defmodule Pulsar.Client do
   @doc """
   Returns the consumer resources currently running under a client.
 
-  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1`, regardless of how many partitions, segments or workers that
-  consumer has. Returns an empty list while the
-  client or its consumer branch is unavailable. The order is unspecified.
+  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1`, regardless
+  of how many partitions, segments or workers that consumer has. Returns an empty list while
+  the client or its consumer branch is unavailable. The order is unspecified.
   """
   @spec consumers(atom()) :: [pid()]
   def consumers(client_name \\ :default) do
@@ -652,17 +652,9 @@ defmodule Pulsar.Client do
     {Pulsar.Producer, Pulsar.Producer.Options.validate!(Keyword.put(opts, :client, client))}
   end
 
-  defp declaration!(:consumers, {Pulsar.Consumer, opts}, client) do
+  defp declaration!(:consumers, opts, client) do
     {Pulsar.Consumer, Pulsar.Consumer.Options.validate!(Keyword.put(opts, :client, client))}
   end
-
-  defp declaration!(:consumers, {module, _opts}, client) do
-    raise ArgumentError,
-          "Pulsar client #{inspect(client)} declares a consumer of #{inspect(module)}, which is not " <>
-            "Pulsar.Consumer. Pick a consumer's type with :consumer_type."
-  end
-
-  defp declaration!(:consumers, opts, client), do: declaration!(:consumers, {Pulsar.Consumer, opts}, client)
 
   # Two declarations resolving to one registry name would leave the second silently
   # discarded, since starting it reports the first as already started. Consumers of every type

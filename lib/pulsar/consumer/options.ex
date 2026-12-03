@@ -6,36 +6,35 @@ defmodule Pulsar.Consumer.Options do
   # acknowledges each message on its own, and it follows the layout over a session, so there is
   # nothing to poll. A stream consumer reads its assigned segments in order and acknowledges
   # cumulatively.
+  @queue_decided [
+    subscription_type: :shared,
+    ack_type: :individual,
+    durable: true,
+    read_compacted: false,
+    partition_discovery_interval_ms: false
+  ]
+
+  @queue_refused [
+    dead_letter_policy:
+      "the dead letter topic would have to be a scalable topic, which this client cannot produce to yet",
+    start_message_id: "a message id names a position in one segment only; use :start_timestamp or :initial_position"
+  ]
+
   @decided %{
-    queue: [
-      subscription_type: :shared,
-      ack_type: :individual,
-      durable: true,
-      read_compacted: false,
-      partition_discovery_interval_ms: false
-    ],
-    stream: [
-      subscription_type: :assigned,
-      ack_type: :cumulative,
-      durable: true,
-      read_compacted: false,
-      partition_discovery_interval_ms: false
-    ]
+    classic: [],
+    queue: @queue_decided,
+    stream: Keyword.merge(@queue_decided, subscription_type: :assigned, ack_type: :cumulative)
   }
 
   @refused %{
-    queue: [
-      dead_letter_policy:
-        "the dead letter topic would have to be a scalable topic, which this client cannot produce to yet",
-      start_message_id: "a message id names a position in one segment only; use :start_timestamp or :initial_position"
-    ],
-    stream: [
-      dead_letter_policy:
-        "the dead letter topic would have to be a scalable topic, which this client cannot produce to yet",
-      start_message_id: "a message id names a position in one segment only; use :initial_position",
-      start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
-      redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
-    ]
+    classic: [],
+    queue: @queue_refused,
+    stream:
+      Keyword.merge(@queue_refused,
+        start_message_id: "a message id names a position in one segment only; use :initial_position",
+        start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
+        redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
+      )
   }
 
   @schema [
@@ -297,18 +296,13 @@ defmodule Pulsar.Consumer.Options do
     ]
   ]
 
-  # A queue or stream consumer validates against the options it offers, so validated options
-  # validate to themselves again: what it decides is added only when it starts.
-  @schemas %{
-    classic: @schema,
-    queue: Keyword.drop(@schema, Keyword.keys(@decided.queue) ++ Keyword.keys(@refused.queue)),
-    stream: Keyword.drop(@schema, Keyword.keys(@decided.stream) ++ Keyword.keys(@refused.stream))
-  }
+  # Each type validates against the options it offers, so validated options validate to
+  # themselves again: what a type decides is added only when it starts.
+  @schemas Map.new(@decided, fn {type, decided} ->
+             {type, Keyword.drop(@schema, Keyword.keys(decided) ++ Keyword.keys(@refused[type]))}
+           end)
 
   @type consumer_type :: :classic | :queue | :stream
-
-  @spec schema() :: keyword()
-  def schema, do: @schema
 
   @spec docs() :: String.t()
   def docs, do: NimbleOptions.docs(@schema)
@@ -331,14 +325,12 @@ defmodule Pulsar.Consumer.Options do
   The options a consumer of `type` decides for itself, and their values.
   """
   @spec decided(consumer_type()) :: keyword()
-  def decided(:classic), do: []
   def decided(type), do: Map.fetch!(@decided, type)
 
   @doc """
   The options a consumer of `type` does not offer, and why.
   """
   @spec refused(consumer_type()) :: keyword()
-  def refused(:classic), do: []
   def refused(type), do: Map.fetch!(@refused, type)
 
   @doc """
@@ -346,12 +338,13 @@ defmodule Pulsar.Consumer.Options do
   """
   @spec validate!(keyword()) :: keyword()
   def validate!(opts) do
-    type = consumer_type(opts)
-    if Keyword.keyword?(opts), do: refuse_options!(opts, type)
+    # Read before validation, to refuse what the type decides or does not offer with a reason.
+    # A list that is not keyword options, or an unknown type, is left to NimbleOptions to report.
+    type = Keyword.keyword?(opts) && Keyword.get(opts, :consumer_type, :classic)
+    if Map.has_key?(@schemas, type), do: refuse_options!(opts, type)
 
-    opts
-    |> NimbleOptions.validate!(Map.fetch!(@schemas, type))
-    |> validate_type!(type)
+    opts = NimbleOptions.validate!(opts, Map.get(@schemas, type, @schema))
+    validate_type!(opts, Keyword.fetch!(opts, :consumer_type))
   end
 
   # In the order each type checked them before they shared a module, so the same mistakes are
@@ -372,17 +365,6 @@ defmodule Pulsar.Consumer.Options do
   """
   @spec to_worker_options(keyword()) :: keyword()
   def to_worker_options(opts), do: Keyword.merge(opts, decided(Keyword.fetch!(opts, :consumer_type)))
-
-  # Read before validation, to refuse what the type decides or does not offer with a reason. An
-  # invalid type is left to NimbleOptions to report.
-  defp consumer_type(opts) do
-    with true <- Keyword.keyword?(opts),
-         type when type in [:classic, :queue, :stream] <- Keyword.get(opts, :consumer_type, :classic) do
-      type
-    else
-      _invalid -> :classic
-    end
-  end
 
   defp refuse_options!(opts, type) do
     decided = decided(type)
