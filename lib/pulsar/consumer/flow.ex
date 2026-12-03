@@ -9,15 +9,7 @@ defmodule Pulsar.Consumer.Flow do
 
   require Logger
 
-  @type worker :: %{
-          :flow_policy => :auto | {module(), atom(), [term()]},
-          :flow_threshold => non_neg_integer(),
-          :flow_refill => non_neg_integer(),
-          :flow_outstanding_permits => non_neg_integer(),
-          :consumer_id => integer(),
-          :broker_pid => pid(),
-          optional(atom()) => term()
-        }
+  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.StreamConsumer.Worker.t()
 
   @doc """
   Lets the broker send `permits` more messages.
