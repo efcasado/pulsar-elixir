@@ -153,12 +153,10 @@ defmodule Pulsar.Topology.Controller do
 
   ## Shared by the protocols
 
-  @doc false
   def retry_or_fail(state, stage, reason) do
     if Backoff.retryable?(reason), do: retry_discovery(state, stage, reason), else: fail_discovery(state, stage, reason)
   end
 
-  @doc false
   def retry_discovery(state, stage, reason) do
     wait = Backoff.next(state.discovery_backoff)
 
@@ -168,7 +166,6 @@ defmodule Pulsar.Topology.Controller do
     {:noreply, %{state | discovery_backoff: wait}}
   end
 
-  @doc false
   def fail_discovery(state, stage, reason) do
     Logger.error("Topology #{stage_label(stage)} for #{state.topic} failed terminally: #{inspect(reason)}")
     {:stop, reason, state}
@@ -181,7 +178,6 @@ defmodule Pulsar.Topology.Controller do
 
   # Every segment of a layout, sealed ones included. A segment is known by its id and creation
   # time, since a topic deleted and created again numbers its segments from zero.
-  @doc false
   def segments(state, dag, update) do
     parent = update.resolved_topic_name || state.topic
 
@@ -207,18 +203,15 @@ defmodule Pulsar.Topology.Controller do
 
   # A layout or assignment has been applied: the session has answered, and its epoch is the one a
   # later one must not be older than.
-  @doc false
   def layout_applied(%{session: session} = state, epoch) do
     Process.cancel_timer(session.timer)
     %{state | session: %{session | epoch: epoch}, discovery_backoff: 0}
   end
 
   # Sends `message` to this controller once a worker its supervisor is restarting may be running.
-  @doc false
   def recheck(message), do: Process.send_after(self(), message, @restart_recheck)
 
   # How every scalable protocol starts: by watching the topic's segment layout.
-  @doc false
   def watch_layout(state) do
     Logger.debug("Watching the segment layout of #{state.topic}")
 
@@ -240,7 +233,6 @@ defmodule Pulsar.Topology.Controller do
     end
   end
 
-  @doc false
   def session(state, broker, id, kind) do
     timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
     %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil, kind: kind}
@@ -255,7 +247,6 @@ defmodule Pulsar.Topology.Controller do
     kind, reason -> {:error, {:resolver_failed, kind, reason}}
   end
 
-  @doc false
   def drop_session(%{session: %{broker: broker, id: id, monitor: monitor, timer: timer}} = state) do
     Process.cancel_timer(timer)
     Process.demonitor(monitor, [:flush])
@@ -265,7 +256,6 @@ defmodule Pulsar.Topology.Controller do
 
   # Applies a change to the tree as a reconciliation span, and logs what it changed. `fun`
   # returns {:ok, outcome}, whose added and removed lists say what changed, or {:error, reason}.
-  @doc false
   def reconcile(state, metadata, fun) do
     with {:ok, outcome} = result <- span(:reconciliation, state, metadata, fun) do
       summary =
@@ -283,7 +273,6 @@ defmodule Pulsar.Topology.Controller do
 
   # A producer and a stream consumer keep a segment that leaves their layout or assignment until
   # its worker is done with it. A pass only adds segments, and each is removed on its own.
-  @doc false
   def add_segments(state, metadata, segments) do
     reconcile(state, metadata, fn ->
       with {:ok, added} <- Root.add_segments(state.topology, segments, state.config),
@@ -291,7 +280,6 @@ defmodule Pulsar.Topology.Controller do
     end)
   end
 
-  @doc false
   def remove_segment(state, {:segment, segment, _key} = child_id) do
     reconcile(state, %{}, fn ->
       Root.remove_segment(state.topology, child_id)
@@ -301,7 +289,6 @@ defmodule Pulsar.Topology.Controller do
     :ok
   end
 
-  @doc false
   def span(event, state, metadata, fun) do
     metadata = Map.merge(%{topic: state.topic, client: state.client, status: state.status}, metadata)
 

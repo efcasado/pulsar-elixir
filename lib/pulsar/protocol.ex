@@ -115,7 +115,6 @@ defmodule Pulsar.Protocol do
   @spec encode(struct(), struct(), binary()) :: binary()
   def encode(command_send, message_metadata, payload), do: encode_message(command_send, message_metadata, payload, false)
 
-  @doc false
   @spec encode_batch(struct(), struct(), binary()) :: binary()
   def encode_batch(command_send, message_metadata, payload),
     do: encode_message(command_send, message_metadata, payload, true)

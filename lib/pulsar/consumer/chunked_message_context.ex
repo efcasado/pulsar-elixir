@@ -186,7 +186,6 @@ defmodule Pulsar.Consumer.ChunkedMessageContext do
     Map.values(ctx.chunk_message_ids)
   end
 
-  @doc false
   def metadata(ctx, chunk_id) do
     Enum.find(ctx.metadatas, &(&1.chunk_id == chunk_id))
   end

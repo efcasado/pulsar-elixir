@@ -255,7 +255,6 @@ defmodule Pulsar.Producer.Options do
     {:error, %NimbleOptions.ValidationError{key: key, value: value, message: message}}
   end
 
-  @doc false
   @spec validate_compression(term()) :: {:ok, term()} | {:error, String.t()}
   def validate_compression(:zstd), do: validate_compression({:zstd, []})
   def validate_compression(codec) when codec in @codecs, do: {:ok, codec}

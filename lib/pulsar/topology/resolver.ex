@@ -146,7 +146,6 @@ defmodule Pulsar.Topology.Resolver do
     )
   end
 
-  @doc false
   @spec subscribe_scalable_topic(String.t() | nil, pid(), Binary.CommandScalableTopicSubscribe.t(), atom() | pid()) ::
           {:ok, pid(), non_neg_integer()} | {:error, term()}
   def subscribe_scalable_topic(url, lookup_broker, command, client) do

@@ -7,7 +7,6 @@ defmodule Pulsar.Broker.Pool do
 
   use Supervisor
 
-  @doc false
   def child_spec({broker_url, opts}) do
     %{
       id: {:broker_pool, broker_url},
@@ -49,7 +48,6 @@ defmodule Pulsar.Broker.Pool do
     end
   end
 
-  @doc false
   @spec connections(Supervisor.supervisor()) :: [pid()]
   def connections(pool) do
     pool
