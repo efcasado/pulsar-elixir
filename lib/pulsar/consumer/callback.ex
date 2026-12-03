@@ -145,9 +145,9 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
-  On a `Pulsar.StreamConsumer`, `{:error, reason, new_state}` exits the worker so the broker
-  can replay the unacknowledged delivery when the segment reattaches. For manual acknowledgement,
-  use `Pulsar.StreamConsumer.ack/2` and `Pulsar.StreamConsumer.nack/2`.
+  On a stream consumer, `{:error, reason, new_state}` exits the worker so the broker can replay
+  the unacknowledged delivery when the segment reattaches. Manual acknowledgement uses
+  `Pulsar.Consumer.ack/2` and `Pulsar.Consumer.nack/2`, as for any consumer.
 
   A worker is transient: `:normal`, `:shutdown`, and `{:shutdown, term}` finish it without a
   restart. Any other stop reason is a failure and supervision restarts it. Stopping one worker
@@ -199,7 +199,7 @@ defmodule Pulsar.Consumer.Callback do
   as a per-partition key for metrics or flow accounting, and `:base_topic` where business
   logic cares about the logical topic.
 
-  In a `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`, each process consumes one segment:
+  In a queue or stream consumer, each process consumes one segment:
   `:topic` is the `segment://` topic backing it, `:segment` its id, and `:partition` is `nil`.
   Segments come and go as the topic is split and merged, so a segment id is not a stable key the
   way a partition index is. See the [Scalable Topics](scalable_topics.md) guide.

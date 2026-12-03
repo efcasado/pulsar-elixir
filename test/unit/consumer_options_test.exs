@@ -214,16 +214,14 @@ defmodule Pulsar.Consumer.OptionsTest do
     end
   end
 
-  describe "validate!/1 on a scalable topic" do
-    test "points to Pulsar.QueueConsumer" do
-      assert_raise ArgumentError, ~r/consumed with Pulsar.QueueConsumer/, fn ->
-        validate!(topic: "topic://public/default/t")
-      end
+  describe "validate!/1 on a classic consumer" do
+    test "is the default type" do
+      assert validate!([])[:consumer_type] == :classic
     end
 
-    test "refuses a segment topic, which the broker manages" do
-      assert_raise ArgumentError, ~r/segment topic \(segment:\/\/\) belongs to a scalable topic/, fn ->
-        validate!(topic: "segment://public/default/t/0000-ffff-0")
+    test "refuses a scalable topic, naming the types that consume one" do
+      assert_raise ArgumentError, ~r/consumed with consumer_type: :queue or :stream/, fn ->
+        validate!(topic: "topic://public/default/t")
       end
     end
 
@@ -233,6 +231,103 @@ defmodule Pulsar.Consumer.OptionsTest do
           validate!(dead_letter_policy: [max_redelivery: 3, topic: topic])
         end
       end
+    end
+  end
+
+  test "validate!/1 refuses a segment topic for every type, pointing to the scalable topic it belongs to" do
+    for type <- [:classic, :queue, :stream] do
+      assert_raise ArgumentError, ~r/consume that topic:\/\/ topic with consumer_type: :queue or :stream/, fn ->
+        validate!(topic: "segment://public/default/t/0000-ffff-0", consumer_type: type)
+      end
+    end
+  end
+
+  test "validate!/1 refuses a list that is not keyword options before looking at its type" do
+    assert_raise ArgumentError, ~r/expected a keyword list/, fn -> Options.validate!([:oops]) end
+  end
+
+  test "validate!/1 refuses an unknown type" do
+    assert_raise NimbleOptions.ValidationError, ~r/:consumer_type/, fn -> validate!(consumer_type: :checkpoint) end
+  end
+
+  for type <- [:queue, :stream] do
+    describe "validate!/1 on a #{type} consumer" do
+      @scalable [topic: "topic://public/default/t", consumer_type: type]
+
+      test "refuses a topic that is not scalable" do
+        assert_raise ArgumentError, ~r/consumes scalable topics \(topic:\/\/\)/, fn ->
+          validate!(Keyword.put(@scalable, :topic, "persistent://public/default/t"))
+        end
+      end
+
+      test "refuses what it decides for itself, whatever the value" do
+        for {key, value} <- Options.decided(unquote(type)) do
+          assert_raise ArgumentError, ~r/#{inspect(key)} is decided by a #{unquote(type)} consumer/, fn ->
+            validate!(@scalable ++ [{key, value}])
+          end
+        end
+      end
+
+      test "refuses the options it does not offer, saying why" do
+        for {key, reason} <- Options.refused(unquote(type)) do
+          assert_raise ArgumentError,
+                       ~r/#{inspect(key)} is not supported by a #{unquote(type)} consumer: #{Regex.escape(reason)}/,
+                       fn -> validate!(@scalable ++ [{key, nil}]) end
+        end
+      end
+
+      test "validates its options to themselves again, without what it decides" do
+        # The queue consumer offers seeking to a time and redelivery; the stream consumer does not.
+        offered =
+          Keyword.drop(
+            [start_timestamp: 1_000, redelivery_interval: 1_000, chunk_cleanup_interval: nil, startup_jitter_ms: 10],
+            Keyword.keys(Options.refused(unquote(type)))
+          )
+
+        opts =
+          validate!(
+            @scalable ++
+              [name: :orders, flow_policy: {Flow, :grant_fixed, [self(), 10]}, schema: [type: :String]] ++ offered
+          )
+
+        for {key, _value} <- Options.decided(unquote(type)), do: refute(Keyword.has_key?(opts, key))
+        assert Options.validate!(opts) == opts
+      end
+
+      test "starts with what it decides" do
+        opts = @scalable |> validate!() |> Options.to_worker_options()
+
+        for {key, value} <- Options.decided(unquote(type)), do: assert(opts[key] == value)
+        assert opts[:consumer_type] == unquote(type)
+      end
+
+      test "checks across options as any consumer does" do
+        assert_raise ArgumentError, ~r/never receives a message/, fn -> validate!(@scalable ++ [flow_initial: 0]) end
+      end
+    end
+  end
+
+  test "a queue consumer reads a shared, durable subscription and acknowledges each message, a stream consumer its assignment, cumulatively" do
+    scalable = [durable: true, read_compacted: false, partition_discovery_interval_ms: false]
+
+    assert Enum.sort(Options.decided(:queue)) ==
+             Enum.sort([subscription_type: :shared, ack_type: :individual] ++ scalable)
+
+    assert Enum.sort(Options.decided(:stream)) ==
+             Enum.sort([subscription_type: :assigned, ack_type: :cumulative] ++ scalable)
+
+    assert Options.decided(:classic) == []
+  end
+
+  test "validate!/1 reports a classic consumer's acknowledgement mistake before its topic" do
+    assert_raise ArgumentError, ~r/ack_type: :cumulative is not supported/, fn ->
+      validate!(topic: "topic://public/default/t", ack_type: :cumulative)
+    end
+  end
+
+  test "validate!/1 reports a scalable consumer's topic before its flow mistake" do
+    assert_raise ArgumentError, ~r/consumes scalable topics/, fn ->
+      validate!(topic: "persistent://public/default/t", consumer_type: :queue, flow_initial: 0)
     end
   end
 end

@@ -138,7 +138,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, broker, 1}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 
@@ -196,7 +196,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {_root, controller} =
       start_scalable(
         [{:ok, broker, 1}, {:ok, broker, 2}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber,
         layout_timeout: 50
       )
@@ -224,7 +224,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, old_broker, 1}, {:ok, new_broker, 2}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 
@@ -255,7 +255,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, broker, 1}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 
@@ -285,7 +285,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, broker, 1}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 
@@ -326,7 +326,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, broker, 1}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 
@@ -359,7 +359,7 @@ defmodule Pulsar.Topology.ScalableTest do
     {root, controller} =
       start_scalable(
         [{:ok, broker, 1}],
-        [scalable_consumer_type: :stream, subscription_name: "orders"],
+        [consumer_type: :stream, subscription_name: "orders"],
         subscriber: subscriber
       )
 

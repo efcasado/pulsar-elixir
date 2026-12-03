@@ -23,8 +23,8 @@ defmodule Pulsar.Client do
 
   ## Declared and runtime resources
 
-  For sets only known at runtime — a consumer per tenant, say — `Pulsar.Consumer.start/1`,
-  `Pulsar.QueueConsumer.start/1`, `Pulsar.StreamConsumer.start/1` and `Pulsar.Producer.start/1` add to a running client:
+  For sets only known at runtime — a consumer per tenant, say — `Pulsar.Consumer.start/1` and
+  `Pulsar.Producer.start/1` add to a running client:
 
       Pulsar.Consumer.start(
         topic: topic,
@@ -36,9 +36,8 @@ defmodule Pulsar.Client do
   Declared resources are recreated after their client or resource branch restarts. Runtime
   resources are not; their caller must restore them.
 
-  Both forms initialize asynchronously. The `await_ready/2` of `Pulsar.Consumer`,
-  `Pulsar.QueueConsumer`, `Pulsar.StreamConsumer` and `Pulsar.Producer` provides a bounded topology-and-worker readiness
-  barrier when one is needed.
+  Both forms initialize asynchronously. The `await_ready/2` of `Pulsar.Consumer` and
+  `Pulsar.Producer` provides a bounded topology-and-worker readiness barrier when one is needed.
 
   `consumers/1` and `producers/1` list the logical resources currently running under a
   client. Partitioned resources still appear once: the returned pid is their stable root,
@@ -54,12 +53,6 @@ defmodule Pulsar.Client do
   alias Pulsar.Broker.Pool, as: BrokerPool
   alias Pulsar.Client.Bootstrap
   alias Pulsar.Producer.EpochStore
-
-  @consumer_modules %{
-    Pulsar.Consumer => Pulsar.Consumer.Options,
-    Pulsar.QueueConsumer => Pulsar.QueueConsumer.Options,
-    Pulsar.StreamConsumer => Pulsar.StreamConsumer.Options
-  }
 
   @schema [
             name: [
@@ -89,10 +82,9 @@ defmodule Pulsar.Client do
               type: {:list, {:or, [:keyword_list, {:tuple, [:atom, :keyword_list]}]}},
               default: [],
               doc: """
-              Consumers declared under this client, each `{module, opts}` with `module` one of
-              `Pulsar.Consumer`, `Pulsar.QueueConsumer` or `Pulsar.StreamConsumer`, or a keyword list of `Pulsar.Consumer`
-              options. Their `:client` is set to this one. See the module documentation for the
-              lifecycle of declared resources.
+              Consumers declared under this client, each a keyword list of `Pulsar.Consumer`
+              options or `{Pulsar.Consumer, opts}`. Their `:client` is set to this one. See the
+              module documentation for the lifecycle of declared resources.
               """
             ],
             worker_restart_intensity: [
@@ -308,8 +300,7 @@ defmodule Pulsar.Client do
   @doc """
   Returns the consumer resources currently running under a client.
 
-  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1` or
-  `Pulsar.QueueConsumer.start/1` or `Pulsar.StreamConsumer.start/1`, regardless of how many partitions, segments or workers that
+  Each pid is the stable topology root returned by `Pulsar.Consumer.start/1`, regardless of how many partitions, segments or workers that
   consumer has. Returns an empty list while the
   client or its consumer branch is unavailable. The order is unspecified.
   """
@@ -661,23 +652,21 @@ defmodule Pulsar.Client do
     {Pulsar.Producer, Pulsar.Producer.Options.validate!(Keyword.put(opts, :client, client))}
   end
 
-  defp declaration!(:consumers, {module, opts}, client) do
-    case Map.fetch(@consumer_modules, module) do
-      {:ok, options} ->
-        {module, options.validate!(Keyword.put(opts, :client, client))}
+  defp declaration!(:consumers, {Pulsar.Consumer, opts}, client) do
+    {Pulsar.Consumer, Pulsar.Consumer.Options.validate!(Keyword.put(opts, :client, client))}
+  end
 
-      :error ->
-        raise ArgumentError,
-              "Pulsar client #{inspect(client)} declares a consumer of #{inspect(module)}, which is not " <>
-                "one of #{@consumer_modules |> Map.keys() |> Enum.map_join(", ", &inspect/1)}"
-    end
+  defp declaration!(:consumers, {module, _opts}, client) do
+    raise ArgumentError,
+          "Pulsar client #{inspect(client)} declares a consumer of #{inspect(module)}, which is not " <>
+            "Pulsar.Consumer. Pick a consumer's type with :consumer_type."
   end
 
   defp declaration!(:consumers, opts, client), do: declaration!(:consumers, {Pulsar.Consumer, opts}, client)
 
   # Two declarations resolving to one registry name would leave the second silently
-  # discarded, since starting it reports the first as already started. Queue consumers and
-  # consumers share one registry, so they are checked together.
+  # discarded, since starting it reports the first as already started. Consumers of every type
+  # share one registry, so they are checked together.
   defp reject_duplicate_names!(entries, kind, client) do
     duplicates =
       entries

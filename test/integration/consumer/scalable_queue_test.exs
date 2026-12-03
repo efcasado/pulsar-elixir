@@ -3,9 +3,9 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
   import ExUnit.CaptureLog
 
+  alias Pulsar.Consumer
+  alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.Worker
-  alias Pulsar.QueueConsumer
-  alias Pulsar.QueueConsumer.Options
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology.Controller
 
@@ -60,7 +60,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = System.split_scalable_segment(topic, 0)
 
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [1, 2]
-    :ok = QueueConsumer.await_ready(consumer, client: @client)
+    :ok = Consumer.await_ready(consumer, client: @client)
     assert consumer |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [0, 1, 2]
 
     publish_keyed(topic, @payloads)
@@ -99,7 +99,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :ok = System.create_scalable_topic(topic)
     consumer = start_consumer(topic, "split-stopped-sub", initial_position: :latest)
     started_segments(1)
-    :ok = QueueConsumer.stop(consumer, client: @client)
+    :ok = Consumer.stop(consumer, client: @client)
 
     :ok = System.split_scalable_segment(topic, 0)
     publish(topic, @payloads)
@@ -163,7 +163,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
     publish_keyed(topic, @payloads)
     assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [0, 1]
-    :ok = QueueConsumer.stop(consumer, client: @client)
+    :ok = Consumer.stop(consumer, client: @client)
 
     start_consumer(topic, "ack-sub")
     started_segments(2)
@@ -203,8 +203,9 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     client = :"#{@client}.Declared"
 
     declared =
-      {QueueConsumer,
+      {Consumer,
        topic: topic,
+       consumer_type: :queue,
        subscription_name: "declared-sub",
        callback_module: DummyConsumer,
        name: :declared_queue,
@@ -218,7 +219,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       )
     )
 
-    :ok = QueueConsumer.await_ready(:declared_queue, client: client, timeout: 30_000)
+    :ok = Consumer.await_ready(:declared_queue, client: client, timeout: 30_000)
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1]
 
     publish(topic, @payloads)
@@ -231,7 +232,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     :consumers |> Pulsar.Client.registry(client) |> Process.whereis() |> Process.exit(:kill)
     assert_receive {:DOWN, ^root_ref, :process, ^root, _reason}, 10_000
 
-    :ok = QueueConsumer.await_ready(:declared_queue, client: client, timeout: 30_000)
+    :ok = Consumer.await_ready(:declared_queue, client: client, timeout: 30_000)
     assert {:ok, restored} = Pulsar.Client.lookup(:consumers, :declared_queue, client)
     refute restored == root
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1]
@@ -241,9 +242,15 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     topic = base_topic <> "-gone"
 
     opts =
-      [topic: topic, subscription_name: "gone-sub", callback_module: DummyConsumer, client: @client]
+      [
+        topic: topic,
+        consumer_type: :queue,
+        subscription_name: "gone-sub",
+        callback_module: DummyConsumer,
+        client: @client
+      ]
       |> Options.validate!()
-      |> Options.to_consumer_options()
+      |> Options.to_worker_options()
       |> Keyword.merge(
         topic: Pulsar.Topic.segment(topic, 0x0000, 0xFFFF, 0),
         base_topic: topic,
@@ -269,9 +276,14 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   defp publish_keyed(topic, payloads), do: Utils.seed_topic(topic, Enum.map(payloads, &{&1, &1}), client: @client)
 
   defp start_consumer(topic, subscription, opts \\ []) do
-    opts = Keyword.merge([client: @client, initial_position: :earliest, init_args: [forward_to: self()]], opts)
-    {:ok, consumer} = QueueConsumer.start(topic, subscription, DummyConsumer, opts)
-    :ok = QueueConsumer.await_ready(consumer, client: @client, timeout: 30_000)
+    opts =
+      Keyword.merge(
+        [consumer_type: :queue, client: @client, initial_position: :earliest, init_args: [forward_to: self()]],
+        opts
+      )
+
+    {:ok, consumer} = Consumer.start(topic, subscription, DummyConsumer, opts)
+    :ok = Consumer.await_ready(consumer, client: @client, timeout: 30_000)
 
     consumer
   end

@@ -63,7 +63,7 @@ defmodule Pulsar.Topology.Controller do
     cond do
       not Topic.scalable?(topic) -> Partitions
       kind == :producers -> ProducerLayout
-      opts[:scalable_consumer_type] == :stream -> StreamAssignment
+      opts[:consumer_type] == :stream -> StreamAssignment
       true -> QueueLayout
     end
   end

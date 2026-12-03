@@ -16,6 +16,45 @@ defmodule Pulsar.Consumer do
   the consumer root. See the [acknowledgement and redelivery guide](acknowledgements.html) for
   callback outcomes, manual acknowledgement, ACK scope, and retries.
 
+  ## Consumer types
+
+  `:consumer_type` says how a consumer subscribes.
+
+  - `:classic`, the default, subscribes to each partition of a `persistent://` or
+    `non-persistent://` topic, or to a non-partitioned one, and shares the subscription as
+    `:subscription_type` says.
+  - `:queue` consumes a Pulsar 5 scalable topic (`topic://`) as a queue. Each message goes to
+    one consumer on the subscription and is acknowledged on its own. Messages are not delivered
+    in order, not even for one key. A queue consumer reads every segment of the topic and
+    follows the topic as the broker splits and merges them. Start several separately named
+    queue consumers on one subscription to spread its load.
+  - `:stream` consumes a scalable topic in key order. Separately named stream consumers can use
+    the same subscription: the broker assigns segments to them and can share a segment by key
+    buckets, and a stream consumer can be ready with an empty assignment. Each segment runs its
+    own callback and advances its own cursor. Acknowledgements are cumulative within the worker
+    that delivered the message, except on a segment shared by key buckets, where the worker
+    acknowledges each message it received.
+
+  A queue or stream consumer runs one worker per segment, and its callback is an ordinary
+  `Pulsar.Consumer.Callback`. It decides some options for itself and does not offer others.
+  Passing any of them raises an `ArgumentError` saying why:
+
+  #{for type <- [:queue, :stream], into: "", do: "- `:#{type}` decides #{Enum.map_join(Pulsar.Consumer.Options.decided(type), ", ", fn {key, _value} -> "`#{inspect(key)}`" end)}, and does not offer #{Enum.map_join(Pulsar.Consumer.Options.refused(type), ", ", fn {key, _value} -> "`#{inspect(key)}`" end)}.\n"}
+  To declare one on a client, list it among the client's `:consumers` like any consumer:
+
+      {Pulsar.Client,
+       host: "pulsar://localhost:6650",
+       consumers: [
+         [
+           topic: "topic://public/default/orders",
+           consumer_type: :queue,
+           subscription_name: "order-service",
+           callback_module: MyApp.OrderHandler
+         ]
+       ]}
+
+  See the [Scalable Topics](scalable_topics.md) guide.
+
   ## Flow Control
 
   A consumer grants `:flow_initial` permits when it subscribes, and `:flow_policy` refills
@@ -62,6 +101,7 @@ defmodule Pulsar.Consumer do
   alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
+  alias Pulsar.StreamConsumer.Worker, as: StreamWorker
   alias Pulsar.Topology
   alias Pulsar.Topology.Root
 
@@ -74,26 +114,26 @@ defmodule Pulsar.Consumer do
   Returns the stable consumer root. See the module documentation for the options.
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
-  def start_link(opts), do: opts |> Options.validate!() |> start_root()
-
-  # Scalable consumers use the same tree with their own validated options, and a stream consumer
-  # with workers of its own.
-  @doc false
-  @spec start_root(keyword(), module()) :: Supervisor.on_start()
-  def start_root(opts, worker \\ Worker) do
+  def start_link(opts) do
+    opts = Options.validate!(opts)
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
 
     opts =
       opts
+      |> Options.to_worker_options()
       |> Keyword.put_new_lazy(:name, fn ->
         default_name(topic, Keyword.fetch!(opts, :subscription_name))
       end)
       |> Keyword.put(:companions, &DeadLetter.attach/2)
 
     registration = {:via, Registry, {Client.registry(:consumers, client), Keyword.fetch!(opts, :name)}}
-    Root.start_link(worker, [name: registration], :consumers, opts)
+    Root.start_link(worker(Keyword.fetch!(opts, :consumer_type)), [name: registration], :consumers, opts)
   end
+
+  # A stream consumer's workers attach to the segments the broker assigns them.
+  defp worker(:stream), do: StreamWorker
+  defp worker(_type), do: Worker
 
   @doc """
   Adds a consumer to a running client.
@@ -106,14 +146,9 @@ defmodule Pulsar.Consumer do
   `{:error, :not_ready}` until discovery completes.
   """
   @spec start(keyword()) :: DynamicSupervisor.on_start_child()
-  def start(opts) when is_list(opts), do: opts |> Options.validate!() |> start_under_client(__MODULE__)
-
-  # Adds a consumer of `module` with validated options to its client's consumer branch, for this
-  # module and its scalable counterparts.
-  @doc false
-  @spec start_under_client(keyword(), module()) :: DynamicSupervisor.on_start_child()
-  def start_under_client(opts, module) do
-    Client.start_resource(Client.resource_supervisor(:consumers, Keyword.fetch!(opts, :client)), {module, opts})
+  def start(opts) when is_list(opts) do
+    opts = Options.validate!(opts)
+    Client.start_resource(Client.resource_supervisor(:consumers, Keyword.fetch!(opts, :client)), {__MODULE__, opts})
   end
 
   @doc """
@@ -142,6 +177,13 @@ defmodule Pulsar.Consumer do
   fails initialization causes the wait to time out. Readiness is a snapshot: it does not
   guarantee continued broker availability or prevent a worker from restarting immediately
   afterward.
+
+  A queue consumer waits for the workers of every segment in its current layout. A segment
+  whose topic the broker has deleted before the layout dropping it arrives has no worker until
+  then, so the wait times out in that window. A stream consumer waits for the workers of its
+  assigned segments. An empty assignment is ready once the broker confirms it and any previous
+  workers finish draining, and while a revoked worker drains, the wait goes on even if other
+  workers can deliver.
 
   Options:
 
@@ -233,8 +275,10 @@ defmodule Pulsar.Consumer do
   its ack set covers the prefix through the target and retains the suffix for redelivery. With
   the flag off, the cursor moves only to the previous entry and the batch is redelivered whole.
 
-  It is only available on `:exclusive` and `:failover` subscriptions. See the `:ack_type`
-  option for what it covers. The [acknowledgement and redelivery guide](acknowledgements.html)
+  It is only available on `:exclusive` and `:failover` subscriptions. A stream consumer
+  acknowledges this way within the worker that delivered the message, unless it shares the
+  segment by key buckets: see the [Scalable Topics](scalable_topics.md) guide. See the
+  `:ack_type` option for what it covers. The [acknowledgement and redelivery guide](acknowledgements.html)
   puts automatic and manual ACKs, NACKs, cumulative scope, batches, and retries together.
   """
   @spec ack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
@@ -251,6 +295,10 @@ defmodule Pulsar.Consumer do
 
   Redelivered messages that exceed `:max_redelivery` go to the dead letter topic when
   `:dead_letter_policy` is configured, whether they were acknowledged manually or not.
+
+  A stream consumer has no `:redelivery_interval`. If any of the given messages are still
+  pending, its worker stops so the broker can replay outstanding deliveries when the segment
+  reattaches.
   """
   @spec nack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
   def nack(consumer, message_ids) when is_pid(consumer) do
@@ -270,7 +318,8 @@ defmodule Pulsar.Consumer do
   since a worker that already holds permits is only over-credited, and a worker that refused
   has usually been replaced by one with a different pid. If a configured partition has no live
   worker, the other partitions are granted permits before `{:error, :no_consumers_available}`
-  is returned.
+  is returned. A queue consumer's segment whose topic the broker has deleted before the layout
+  dropping it arrives has no worker until then, and reads as unavailable.
 
   A root that belongs to a producer returns `{:error, :not_found}`.
 
@@ -341,7 +390,7 @@ defmodule Pulsar.Consumer do
   a partitioned base topic returns that base topic.
 
   A worker returns its resolved topic, which is the concrete partition for a partitioned
-  consumer.
+  consumer, and the `segment://` topic of its segment for a queue or stream consumer.
   """
   @spec topic(pid()) :: String.t() | {:error, :not_found}
   def topic(consumer) do
