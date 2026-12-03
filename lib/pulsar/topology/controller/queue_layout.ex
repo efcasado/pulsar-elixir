@@ -6,7 +6,7 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
   # from the layout, once its retention has passed and no subscription has anything left in it,
   # is removed.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root

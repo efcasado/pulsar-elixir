@@ -6,7 +6,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   # there decide which segments it holds and in which mode. It tells each segment's worker whether
   # its segment is assigned, and removes a worker once it reports its segment released.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topology

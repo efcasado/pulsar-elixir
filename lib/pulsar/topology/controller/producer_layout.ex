@@ -6,7 +6,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   # that its worker has handed back what it held. The router is monitored, so that one restarting
   # is told the layout again.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Topology
   alias Pulsar.Topology.Controller

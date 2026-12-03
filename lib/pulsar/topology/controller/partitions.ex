@@ -4,7 +4,7 @@ defmodule Pulsar.Topology.Controller.Partitions do
   # A partitioned or non-partitioned topic, discovered by polling its partition metadata. The
   # tree grows with the topic's partitions and never shrinks.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Resolver

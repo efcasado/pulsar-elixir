@@ -432,7 +432,7 @@ defmodule Pulsar.Topology.ScalableTest do
     :sys.get_state(controller)
   end
 
-  test "logs and ignores a message it does not expect, for every scalable protocol" do
+  test "logs and ignores a message it does not expect, for every scalable strategy" do
     for {start, kind} <- [
           {&start_scalable/1, :queue},
           {&start_producer/1, :producer},
