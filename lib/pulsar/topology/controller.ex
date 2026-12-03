@@ -42,22 +42,7 @@ defmodule Pulsar.Topology.Controller do
   defstruct @enforce_keys ++
               [session: nil, status: :initializing, discovery_backoff: 0, partitions: nil, producer: nil, stream: nil]
 
-  @type t :: %__MODULE__{
-          topology: pid(),
-          config: map(),
-          topic: String.t(),
-          client: atom(),
-          strategy: module(),
-          watcher: (String.t(), pid(), keyword() -> {:ok, pid(), non_neg_integer()} | {:error, term()}),
-          create_if_missing: boolean(),
-          layout_timeout: timeout(),
-          session: map() | nil,
-          status: :initializing | {:ready, term()},
-          discovery_backoff: non_neg_integer(),
-          partitions: map() | nil,
-          producer: map() | nil,
-          stream: map() | nil
-        }
+  @type t :: %__MODULE__{}
 
   @spec start_link({pid(), map(), keyword()}) :: GenServer.on_start()
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
