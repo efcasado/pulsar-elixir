@@ -6,7 +6,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   # there decide which segments it holds and in which mode. It tells each segment's worker whether
   # its segment is assigned, and removes a worker once it reports its segment released.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topology
@@ -37,7 +37,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
       watched: %{}
     }
 
-    Map.put(state, :stream, stream)
+    %{state | stream: stream}
   end
 
   @impl true
@@ -98,6 +98,7 @@ defmodule Pulsar.Topology.Controller.StreamAssignment do
   def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
 
   def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 
   defp apply_assignment(state, %Binary.CommandScalableTopicSubscribeResponse{error: error, message: message})
        when not is_nil(error) do

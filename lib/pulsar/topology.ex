@@ -21,13 +21,11 @@ defmodule Pulsar.Topology do
           :initializing
           | {:ready, :non_partitioned | {:partitioned, pos_integer()} | :scalable | :stream}
 
-  @doc false
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
   def await_ready(root, timeout) when is_pid(root) do
     await(fn -> {:ok, root} end, nil, timeout, &(&1 == :not_ready))
   end
 
-  @doc false
   @spec await_ready(pid() | String.t() | atom(), :consumers | :producers, keyword()) ::
           :ok | {:error, :not_found | :timeout}
   def await_ready(resource, kind, opts) when kind in [:consumers, :producers] do
@@ -155,7 +153,6 @@ defmodule Pulsar.Topology do
     end)
   end
 
-  @doc false
   @spec topic(pid()) :: String.t() | {:error, :not_found}
   def topic(root) do
     case controller_child(supervisor_children(root)) do
@@ -164,7 +161,6 @@ defmodule Pulsar.Topology do
     end
   end
 
-  @doc false
   @spec resource?(pid(), :consumers | :producers) :: boolean()
   def resource?(root, expected_kind) when expected_kind in [:consumers, :producers] do
     kind(root) == :root and resource_kind(root) == expected_kind
@@ -218,7 +214,6 @@ defmodule Pulsar.Topology do
   # root this is, so a consumer's is refused for free.
   #
   # Unlike partitions/1 this does not dispatch on kind/1: it assumes a topology root.
-  @doc false
   @spec routing(pid()) ::
           {:partitions, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
           | {:router, pid() | :restarting | :undefined}
@@ -237,7 +232,6 @@ defmodule Pulsar.Topology do
     end
   end
 
-  @doc false
   @spec router(pid()) :: pid() | :restarting | :undefined | :none
   def router(root), do: root |> supervisor_children() |> router_from()
 
@@ -250,7 +244,6 @@ defmodule Pulsar.Topology do
     end)
   end
 
-  @doc false
   @spec partition_worker(pid() | :restarting | :undefined) :: pid() | :restarting | :undefined
   def partition_worker(partition), do: partition_worker(partition, :infinity)
 
@@ -272,7 +265,6 @@ defmodule Pulsar.Topology do
     end)
   end
 
-  @doc false
   def supervisor_children(supervisor), do: supervisor_children(supervisor, :infinity)
 
   defp supervisor_children(supervisor, timeout) do
@@ -361,7 +353,6 @@ defmodule Pulsar.Topology do
     :exit, _reason -> :ok
   end
 
-  @doc false
   def owning_supervisor(pid) do
     with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
          [ancestor | _rest] <- Keyword.get(dictionary, :"$ancestors", []),

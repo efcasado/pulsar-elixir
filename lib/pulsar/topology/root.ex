@@ -13,7 +13,6 @@ defmodule Pulsar.Topology.Root do
 
   require Logger
 
-  @doc false
   def child_spec(module, id, opts) do
     %{
       id: {module, id},
@@ -30,7 +29,6 @@ defmodule Pulsar.Topology.Root do
   end
 
   # The fifth argument is an internal seam for exercising discovery without a broker.
-  @doc false
   @spec start_link(module(), keyword(), :consumers | :producers, keyword(), keyword()) ::
           Supervisor.on_start()
   def start_link(worker, start_opts, kind, opts, controller_opts) when kind in [:consumers, :producers] do
@@ -89,7 +87,6 @@ defmodule Pulsar.Topology.Root do
 
   defp hashing_scheme_for_config(_config), do: nil
 
-  @doc false
   @spec reconcile(pid(), non_neg_integer(), map()) ::
           {:ok, %{partition_count: non_neg_integer(), added_partitions: [non_neg_integer()]}}
           | {:error, term()}
@@ -103,8 +100,6 @@ defmodule Pulsar.Topology.Root do
       {:error, _reason} = error ->
         error
     end
-  catch
-    :exit, reason -> {:error, reason}
   end
 
   defp reconcile_children(root, children, desired, config) do
@@ -163,7 +158,6 @@ defmodule Pulsar.Topology.Root do
            removed_segments: [non_neg_integer()]
          }
 
-  @doc false
   @spec reconcile_segments(
           pid(),
           [%{id: non_neg_integer(), created_at: non_neg_integer(), topic: String.t()}],
@@ -182,11 +176,8 @@ defmodule Pulsar.Topology.Root do
            add_segments(root, Enum.reject(segments, &MapSet.member?(existing, {&1.id, &1.created_at})), config) do
       {:ok, %{segment_count: MapSet.size(wanted), added_segments: added, removed_segments: removed}}
     end
-  catch
-    :exit, reason -> {:error, reason}
   end
 
-  @doc false
   def stream_segments(root) do
     for {{:segment, id, {:stream, topic, ranges}} = child_id, supervisor, :supervisor, _} <-
           Supervisor.which_children(root),
@@ -197,7 +188,6 @@ defmodule Pulsar.Topology.Root do
 
   # The segments of a queue consumer or a producer, by id and creation time, which follow the
   # topic's layout. A stream consumer's follow its assignment instead: see stream_segments/1.
-  @doc false
   def layout_segments(root) do
     for {{:segment, id, created_at} = child_id, supervisor, :supervisor, _} when is_integer(created_at) <-
           Supervisor.which_children(root),
@@ -206,7 +196,6 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  @doc false
   def remove_segment(root, child_id) do
     :ok = Supervisor.terminate_child(root, child_id)
     :ok = Supervisor.delete_child(root, child_id)
@@ -223,7 +212,6 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  @doc false
   def add_segments(root, segments, config) do
     Enum.reduce_while(segments, {:ok, []}, fn segment, {:ok, added} ->
       case start_partition(root, segment_child_spec(segment, config)) do

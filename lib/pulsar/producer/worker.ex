@@ -142,7 +142,6 @@ defmodule Pulsar.Producer.Worker do
   """
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  @doc false
   @spec ready?(pid(), timeout()) :: boolean()
   def ready?(producer, timeout), do: GenServer.call(producer, :ready?, timeout)
 

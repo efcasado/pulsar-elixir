@@ -8,7 +8,7 @@ spans several partitions and workers.
 This guide explains those boundaries, what starts asynchronously, and what applications
 can expect when part of the tree restarts.
 
-<!-- Internal modules use <code> tags and are excluded from ExDoc autolinking in mix.exs. -->
+<!-- Internal modules are excluded from ExDoc autolinking in mix.exs (skip_code_autolink_to). -->
 
 ## Why Does Ownership Matter?
 
@@ -99,7 +99,7 @@ infrastructure itself must be rebuilt, the resource subtree is later in the depe
 chain and is rebuilt as well. An individual broker connection loss normally affects the
 workers using that connection rather than restarting every resource branch.
 
-Each branch also has a <code>Pulsar.Client.Bootstrap</code> process. It registers declared resource
+Each branch also has a `Pulsar.Client.Bootstrap` process. It registers declared resource
 roots before branch startup completes and recreates those declarations when the branch starts
 again. Topic discovery and worker initialization remain asynchronous.
 
@@ -151,7 +151,7 @@ such as `"localhost:6650#2"`) and `:connection_slot` in metadata:
 
 ## Logical Resources and Stable Roots
 
-Starting a consumer or producer creates one <code>Pulsar.Topology.Root</code> for its logical topic.
+Starting a consumer or producer creates one `Pulsar.Topology.Root` for its logical topic.
 That is the pid returned to the caller, registered under its public name, and returned by
 `Pulsar.Client.consumers/1` or `Pulsar.Client.producers/1`.
 
@@ -216,7 +216,7 @@ that partition's worker. Consumer workers receive broker messages and invoke the
 
 Both shapes are the same resource to a caller. There is one stable root either way, and it is what
 names, listings, `stop`, `await_ready` and publishing address. Each unit of work is one partition
-worker, and stopping cascades identically. Internally, <code>Pulsar.Topology.partitions/1</code>
+worker, and stopping cascades identically. Internally, `Pulsar.Topology.partitions/1`
 answers `{index, worker}` for both, with a non-partitioned topology reporting its worker at index
 zero, so code routing over either shape needs no special case.
 
@@ -256,7 +256,7 @@ partition. Each segment's supervisor has the child id `{:segment, id, created_at
 worker subscribes to the `segment://` topic backing it, with `:segment` set to the id and
 `:base_topic` to the configured topic. The creation time is part of the id because a scalable
 topic deleted and created again numbers its segments from zero: the same id is then another
-segment. <code>Pulsar.Topology.partitions/1</code> answers each segment's worker at its id, so
+segment. `Pulsar.Topology.partitions/1` answers each segment's worker at its id, so
 readiness, listings and stopping need no special case.
 
 What differs is how the controller learns the shape, and that the shape can shrink.
@@ -299,8 +299,8 @@ unchanged. An assignment can prescribe an Exclusive subscription or a Key_Shared
 with entry-bucket dispatch. The controller reopens its registration after connection loss
 with the same name, leaving workers on healthy broker connections in place.
 
-**A stream worker holds its segment only while it is assigned.** A stream consumer runs
-`Pulsar.Consumer.StreamWorker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
+**A stream worker holds its segment only while it is assigned.** A stream consumer's workers
+are `Pulsar.Consumer.StreamWorker`s, not the `Pulsar.Consumer.Worker`s other consumers use. A
 `Pulsar.Consumer.Worker` owns its partition or segment for as long as it exists. A stream
 worker goes through four phases, and owns the transitions between them:
 
@@ -388,7 +388,7 @@ startup proceeds in stages:
 
 1. The client starts its registries and supervisors.
 2. A consumer or producer registers its stable topology root.
-3. <code>Pulsar.Topology.Controller</code> asks <code>Pulsar.Topology.Resolver</code> for partition metadata,
+3. `Pulsar.Topology.Controller` asks `Pulsar.Topology.Resolver` for partition metadata,
    or for a scalable topic opens a session for its segment layout.
 4. The topology creates the required partitions or segments and their workers.
 5. Workers resolve the topic broker and register or subscribe.
@@ -495,7 +495,7 @@ arrives at whatever supervises the client.
 
 Two things keep that from firing on ordinary trouble.
 
-A broker being away cannot spend the worker budget. <code>Pulsar.Backoff</code> holds a starting
+A broker being away cannot spend the worker budget. `Pulsar.Backoff` holds a starting
 worker for its retry budget before giving up, so a start against an unreachable broker costs seconds
 rather than microseconds and an outage produces far fewer restarts than the window allows. A
 partition that gives up has hit something retrying cannot fix.
@@ -505,8 +505,8 @@ budget of its own, so losing a connection costs each partition one restart howev
 the resource has, and only partitions that genuinely gave up reach the root's budget.
 
 Both budgets are OTP's own by default, and both are configured on `Pulsar.Client`. The two
-numbers go together rather than being chosen separately: a worker held by
-<code>Pulsar.Backoff</code> restarts about once per window, so the window has to stay small
+numbers go together rather than being chosen separately: a worker held
+by `Pulsar.Backoff` restarts about once per window, so the window has to stay small
 relative to that retry budget. At 3 in 5 seconds that is one restart against three, which holds;
 at 3 in 60 seconds it would be twenty against three, which does not.
 
@@ -542,29 +542,29 @@ seconds, and rebuilds the client indefinitely instead. Widen the window past one
 
 ## Implementation Notes for Contributors
 
-<code>Pulsar.Topology.Root</code> is the stable root of a logical resource, and starts a plain
-supervisor for each partition's worker. The stateful
-<code>Pulsar.Topology.Controller</code> process owns discovery status, retry backoff, and polling,
-and builds the tree from what it discovers; <code>Pulsar.Topology.Root</code> supplies the
-operations it performs. How the tree follows the topic is a protocol the controller chooses when
-it starts, one module each, behind <code>Pulsar.Topology.Controller.Protocol</code>:
-<code>Partitions</code> polls partition metadata, while <code>QueueLayout</code>,
-<code>StreamAssignment</code> and <code>ProducerLayout</code> follow a scalable topic's layout for a
-queue consumer, a stream consumer and a producer. The controller keeps what they share: the
-discovery loop, its backoff, and the layout watch's session. A protocol keeps its own state under
-a key of its own, and changes the tree only from its callbacks, so the controller stays the one
-process that changes it. <code>Pulsar.Topology</code> is everything asked of a resource from
-outside it: which level a pid is, what a root owns, whether it is ready, and stopping it. It is
-what the Consumer, Producer and Reader facades depend on, and Root reaches back into it for the
-supervision-tree mechanics they share. The stateless
-<code>Pulsar.Topology.Resolver</code> performs broker metadata and owner lookups.
-These modules remain behind the Consumer and Producer facades.
+The `Pulsar.Topology.Root` is the stable root of a logical resource, and starts a plain
+supervisor for each partition's worker. The stateful `Pulsar.Topology.Controller` process
+owns discovery status, retry backoff, and polling, and builds the tree from what it
+discovers; `Pulsar.Topology.Root` supplies the operations it performs. How the tree
+follows the topic is a strategy the controller chooses when it starts, one module each,
+behind `Pulsar.Topology.Controller.Strategy`: `Partitions` polls partition
+metadata, while `QueueLayout`, `StreamAssignment`
+and `ProducerLayout` follow a scalable topic's layout for a queue consumer, a stream
+consumer and a producer. The controller keeps what they share: the discovery loop, its backoff, and
+the layout watch's session. A strategy keeps its own state in a field of its own, and changes the
+tree only from its callbacks, so the controller stays the one process that changes
+it. `Pulsar.Topology` is everything asked of a resource from outside it: which level a
+pid is, what a root owns, whether it is ready, and stopping it. It is what the Consumer, Producer
+and Reader facades depend on, and Root reaches back into it for the supervision-tree mechanics they
+share. The stateless `Pulsar.Topology.Resolver` performs broker metadata and owner
+lookups. These modules remain behind the Consumer and Producer facades.
 
-For a queue consumer of a scalable topic the controller applies each pushed layout with
-<code>Pulsar.Topology.Root.reconcile_segments/3</code>, which starts the segments that are missing and
-removes the ones no longer in the layout. A producer and a stream consumer only start segments when
-they apply a layout or an assignment, and remove each one once its worker is done with it. <code>Pulsar.Broker</code> routes a session's updates by its
-session id and closes the session for a watcher that exits.
+For a queue consumer of a scalable topic the controller applies each pushed layout
+with `Pulsar.Topology.Root.reconcile_segments/3`, which starts the segments that are
+missing and removes the ones no longer in the layout. A producer and a stream consumer only start
+segments when they apply a layout or an assignment, and remove each one once its worker is done with
+it. `Pulsar.Broker` routes a session's updates by its session id and closes the session
+for a watcher that exits.
 
 After a metadata lookup, the controller reconciles the root and remembers the resulting partition
 count. A pass adds missing partitions from highest index to lowest. Existing partitions are not

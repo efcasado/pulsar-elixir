@@ -6,14 +6,14 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   # that its worker has handed back what it held. The router is monitored, so that one restarting
   # is told the layout again.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Topology
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
   @impl true
-  def init(state, _opts, _controller_opts), do: Map.put(state, :producer, %{layout: nil, router: nil})
+  def init(state, _opts, _controller_opts), do: %{state | producer: %{layout: nil, router: nil}}
 
   @impl true
   def discover(state), do: Controller.watch_layout(state)
@@ -48,6 +48,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   end
 
   def handle_info(:push_layout, state), do: {:noreply, push_layout(state)}
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 
   # Starts a worker for each active segment that has none, then tells the router the layout. In
   # that order, so that the router can route to every active segment once it hears of it.

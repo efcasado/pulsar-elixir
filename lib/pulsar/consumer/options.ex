@@ -458,7 +458,6 @@ defmodule Pulsar.Consumer.Options do
     opts
   end
 
-  @doc false
   @spec validate_flow_policy(term()) :: {:ok, term()} | {:error, String.t()}
   def validate_flow_policy(:auto), do: {:ok, :auto}
 

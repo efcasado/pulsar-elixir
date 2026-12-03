@@ -113,13 +113,11 @@ defmodule Pulsar.Broker do
     :gen_statem.call(broker, {:register_consumer, consumer_id, consumer_pid})
   end
 
-  @doc false
   @spec forget_consumer(GenServer.server(), integer()) :: :ok
   def forget_consumer(broker, consumer_id) do
     :gen_statem.cast(broker, {:forget_consumer, consumer_id})
   end
 
-  @doc false
   @spec forget_producer(GenServer.server(), integer()) :: :ok
   def forget_producer(broker, producer_id) do
     :gen_statem.cast(broker, {:forget_producer, producer_id})
@@ -171,14 +169,12 @@ defmodule Pulsar.Broker do
     :gen_statem.cast(broker, {:unwatch_scalable_topic, session_id})
   end
 
-  @doc false
   @spec open_scalable_session(GenServer.server(), pid(), struct()) :: {:ok, non_neg_integer()} | {:error, term()}
   def open_scalable_session(broker, owner, command) do
     # A caller supplies the command fields other than the connection-local ids.
     :gen_statem.call(broker, {:open_scalable_session, owner, command}, 5_000)
   end
 
-  @doc false
   @spec send_ack_with_receipt(GenServer.server(), Binary.CommandAck.t()) :: reference()
   def send_ack_with_receipt(broker, command) do
     ref = make_ref()
@@ -1024,7 +1020,6 @@ defmodule Pulsar.Broker do
 
   # Socket option lists are not keyword lists: `:inet6` and `{:raw, level, opt, value}`
   # are both valid and match neither `{key, value}` nor `Keyword.drop/2`.
-  @doc false
   @spec drop_ssl_opts([:gen_tcp.connect_option()]) :: [:gen_tcp.connect_option()]
   def drop_ssl_opts(socket_opts) do
     Enum.reject(socket_opts, &match?({key, _value} when key in @ssl_only_opts, &1))

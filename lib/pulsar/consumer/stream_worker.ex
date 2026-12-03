@@ -100,7 +100,6 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   ## Public API
 
-  @doc false
   def child_spec(opts) do
     %{
       id: __MODULE__,

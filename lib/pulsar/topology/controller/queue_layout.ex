@@ -6,7 +6,7 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
   # from the layout, once its retention has passed and no subscription has anything left in it,
   # is removed.
 
-  @behaviour Pulsar.Topology.Controller.Protocol
+  @behaviour Pulsar.Topology.Controller.Strategy
 
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
@@ -34,4 +34,7 @@ defmodule Pulsar.Topology.Controller.QueueLayout do
       Root.reconcile_segments(state.topology, segments, state.config)
     end)
   end
+
+  @impl true
+  def handle_info(message, state), do: Controller.unexpected(message, state)
 end

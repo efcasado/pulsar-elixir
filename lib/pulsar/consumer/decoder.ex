@@ -302,7 +302,6 @@ defmodule Pulsar.Consumer.Decoder do
   defp compacted_out?(%Binary.SingleMessageMetadata{compacted_out: true}), do: true
   defp compacted_out?(_single_metadata), do: false
 
-  @doc false
   @spec wire_validation_error(Pulsar.Message.t()) :: atom() | nil
   def wire_validation_error(%Pulsar.Message{validation_error: error}), do: @wire_validation_errors[error]
 

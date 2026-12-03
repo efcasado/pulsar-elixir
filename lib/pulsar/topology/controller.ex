@@ -9,8 +9,8 @@ defmodule Pulsar.Topology.Controller do
   # scalable topic is followed instead: the broker pushes its segment layout over a session on one
   # connection, and the controller opens a new session whenever that connection is lost.
   #
-  # How the tree follows the topic is the job of a protocol, chosen once when the controller
-  # starts: see Pulsar.Topology.Controller.Protocol. This module keeps what they share: the
+  # How the tree follows the topic is the job of a strategy, chosen once when the controller
+  # starts: see Pulsar.Topology.Controller.Strategy. This module keeps what they share: the
   # discovery loop with its backoff, and the layout watch's session.
 
   use GenServer
@@ -37,6 +37,28 @@ defmodule Pulsar.Topology.Controller do
   # The outcome keys of a reconciliation that say what it changed.
   @changes [:added_partitions, :added_segments, :removed_segments]
 
+  # What every strategy shares, and a field for each strategy's own state, which its init/3 sets.
+  @enforce_keys [:topology, :config, :topic, :client, :strategy, :watcher, :create_if_missing, :layout_timeout]
+  defstruct @enforce_keys ++
+              [session: nil, status: :initializing, discovery_backoff: 0, partitions: nil, producer: nil, stream: nil]
+
+  @type t :: %__MODULE__{
+          topology: pid(),
+          config: map(),
+          topic: String.t(),
+          client: atom(),
+          strategy: module(),
+          watcher: (String.t(), pid(), keyword() -> {:ok, pid(), non_neg_integer()} | {:error, term()}),
+          create_if_missing: boolean(),
+          layout_timeout: timeout(),
+          session: map() | nil,
+          status: :initializing | {:ready, term()},
+          discovery_backoff: non_neg_integer(),
+          partitions: map() | nil,
+          producer: map() | nil,
+          stream: map() | nil
+        }
+
   @spec start_link({pid(), map(), keyword()}) :: GenServer.on_start()
   def start_link(args), do: GenServer.start_link(__MODULE__, args)
 
@@ -44,26 +66,23 @@ defmodule Pulsar.Topology.Controller do
   def init({topology, config, controller_opts}) do
     opts = config.opts
     topic = Keyword.fetch!(opts, :topic)
-    protocol = protocol(config, topic)
+    strategy = strategy(config, topic)
 
-    state = %{
+    state = %__MODULE__{
       topology: topology,
       config: config,
       topic: topic,
       client: Keyword.fetch!(opts, :client),
-      protocol: protocol,
+      strategy: strategy,
       watcher: Keyword.get(controller_opts, :watcher, &Resolver.watch_scalable_topic/3),
       create_if_missing: Keyword.get(opts, :force_create_topic, true),
-      layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout),
-      session: nil,
-      status: :initializing,
-      discovery_backoff: 0
+      layout_timeout: Keyword.get(controller_opts, :layout_timeout, @layout_timeout)
     }
 
-    {:ok, protocol.init(state, opts, controller_opts), {:continue, :discover}}
+    {:ok, strategy.init(state, opts, controller_opts), {:continue, :discover}}
   end
 
-  defp protocol(%{kind: kind, opts: opts}, topic) do
+  defp strategy(%{kind: kind, opts: opts}, topic) do
     cond do
       not Topic.scalable?(topic) -> Partitions
       kind == :producers -> ProducerLayout
@@ -73,13 +92,13 @@ defmodule Pulsar.Topology.Controller do
   end
 
   @impl true
-  def handle_continue(:discover, state), do: dispatch(state, &state.protocol.discover(&1))
+  def handle_continue(:discover, state), do: dispatch(state, &state.strategy.discover(&1))
 
   @impl true
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
   @impl true
-  def handle_info(:discover, state), do: dispatch(state, &state.protocol.discover(&1))
+  def handle_info(:discover, state), do: dispatch(state, &state.strategy.discover(&1))
 
   def handle_info(
         {:scalable_topic_update, broker, %{session_id: id} = update},
@@ -108,9 +127,16 @@ defmodule Pulsar.Topology.Controller do
     {:noreply, state}
   end
 
-  def handle_info(message, state), do: dispatch(state, &state.protocol.handle_info(message, &1))
+  def handle_info(message, state), do: dispatch(state, &state.strategy.handle_info(message, &1))
 
-  # The protocol decides the status. Whichever message makes a resource ready, the controller
+  # A strategy's last handle_info/2 clause, for a message it does not expect: logged and ignored,
+  # as a GenServer does.
+  def unexpected(message, state) do
+    Logger.warning("Topology controller for #{state.topic} received an unexpected message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
+  # The strategy decides the status. Whichever message makes a resource ready, the controller
   # reports it, once each time it becomes ready.
   defp dispatch(state, callback) do
     result = callback.(state)
@@ -136,12 +162,12 @@ defmodule Pulsar.Topology.Controller do
        when is_integer(previous) and is_integer(epoch) and epoch < previous do
     Logger.debug("Layout epoch #{epoch} of #{state.topic} is older than #{previous}; watching it again")
     state = drop_session(state)
-    state.protocol.discover(state)
+    state.strategy.discover(state)
   end
 
   defp apply_update(state, %{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update)
        when is_integer(epoch) do
-    state.protocol.handle_layout(state, dag, update)
+    state.strategy.handle_layout(state, dag, update)
   end
 
   defp apply_update(state, %Binary.CommandScalableTopicUpdate{error: error, message: message}) when error != nil do
@@ -151,14 +177,12 @@ defmodule Pulsar.Topology.Controller do
   # The broker closes the session itself once this controller exits.
   defp apply_update(state, _update), do: fail_discovery(state, :layout, :malformed_scalable_topic_update)
 
-  ## Shared by the protocols
+  ## Shared by the strategies
 
-  @doc false
   def retry_or_fail(state, stage, reason) do
     if Backoff.retryable?(reason), do: retry_discovery(state, stage, reason), else: fail_discovery(state, stage, reason)
   end
 
-  @doc false
   def retry_discovery(state, stage, reason) do
     wait = Backoff.next(state.discovery_backoff)
 
@@ -168,7 +192,6 @@ defmodule Pulsar.Topology.Controller do
     {:noreply, %{state | discovery_backoff: wait}}
   end
 
-  @doc false
   def fail_discovery(state, stage, reason) do
     Logger.error("Topology #{stage_label(stage)} for #{state.topic} failed terminally: #{inspect(reason)}")
     {:stop, reason, state}
@@ -181,7 +204,6 @@ defmodule Pulsar.Topology.Controller do
 
   # Every segment of a layout, sealed ones included. A segment is known by its id and creation
   # time, since a topic deleted and created again numbers its segments from zero.
-  @doc false
   def segments(state, dag, update) do
     parent = update.resolved_topic_name || state.topic
 
@@ -207,18 +229,15 @@ defmodule Pulsar.Topology.Controller do
 
   # A layout or assignment has been applied: the session has answered, and its epoch is the one a
   # later one must not be older than.
-  @doc false
   def layout_applied(%{session: session} = state, epoch) do
     Process.cancel_timer(session.timer)
     %{state | session: %{session | epoch: epoch}, discovery_backoff: 0}
   end
 
   # Sends `message` to this controller once a worker its supervisor is restarting may be running.
-  @doc false
   def recheck(message), do: Process.send_after(self(), message, @restart_recheck)
 
-  # How every scalable protocol starts: by watching the topic's segment layout.
-  @doc false
+  # How every scalable strategy starts: by watching the topic's segment layout.
   def watch_layout(state) do
     Logger.debug("Watching the segment layout of #{state.topic}")
 
@@ -240,7 +259,6 @@ defmodule Pulsar.Topology.Controller do
     end
   end
 
-  @doc false
   def session(state, broker, id, kind) do
     timer = Process.send_after(self(), {:layout_timeout, id}, state.layout_timeout)
     %{broker: broker, id: id, monitor: Process.monitor(broker), timer: timer, epoch: nil, kind: kind}
@@ -255,7 +273,6 @@ defmodule Pulsar.Topology.Controller do
     kind, reason -> {:error, {:resolver_failed, kind, reason}}
   end
 
-  @doc false
   def drop_session(%{session: %{broker: broker, id: id, monitor: monitor, timer: timer}} = state) do
     Process.cancel_timer(timer)
     Process.demonitor(monitor, [:flush])
@@ -265,7 +282,6 @@ defmodule Pulsar.Topology.Controller do
 
   # Applies a change to the tree as a reconciliation span, and logs what it changed. `fun`
   # returns {:ok, outcome}, whose added and removed lists say what changed, or {:error, reason}.
-  @doc false
   def reconcile(state, metadata, fun) do
     with {:ok, outcome} = result <- span(:reconciliation, state, metadata, fun) do
       summary =
@@ -283,7 +299,6 @@ defmodule Pulsar.Topology.Controller do
 
   # A producer and a stream consumer keep a segment that leaves their layout or assignment until
   # its worker is done with it. A pass only adds segments, and each is removed on its own.
-  @doc false
   def add_segments(state, metadata, segments) do
     reconcile(state, metadata, fn ->
       with {:ok, added} <- Root.add_segments(state.topology, segments, state.config),
@@ -291,7 +306,6 @@ defmodule Pulsar.Topology.Controller do
     end)
   end
 
-  @doc false
   def remove_segment(state, {:segment, segment, _key} = child_id) do
     reconcile(state, %{}, fn ->
       Root.remove_segment(state.topology, child_id)
@@ -301,7 +315,6 @@ defmodule Pulsar.Topology.Controller do
     :ok
   end
 
-  @doc false
   def span(event, state, metadata, fun) do
     metadata = Map.merge(%{topic: state.topic, client: state.client, status: state.status}, metadata)
 

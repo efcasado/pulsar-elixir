@@ -1,6 +1,7 @@
 defmodule Pulsar.TopologyTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
   import TelemetryTest
 
   alias Pulsar.Backoff
@@ -392,6 +393,22 @@ defmodule Pulsar.TopologyTest do
 
       :ok = Topology.await_ready(root, 1_000)
       assert Agent.get(attempts, & &1) >= 2
+    end
+
+    test "logs and ignores a message it does not expect" do
+      {root, _registry} = start_async_topology(fn _topic, _opts -> {:ok, 0} end)
+      :ok = Topology.await_ready(root, 1_000)
+      controller = discovery(root)
+
+      log =
+        capture_log(fn ->
+          send(controller, :unexpected)
+          :sys.get_state(controller)
+        end)
+
+      assert log =~ "received an unexpected message: :unexpected"
+      assert Process.alive?(controller)
+      assert discovery(root) == controller
     end
 
     test "stops discovery on terminal metadata failures" do

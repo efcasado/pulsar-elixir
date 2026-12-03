@@ -100,7 +100,6 @@ defmodule Pulsar.Consumer.DeadLetter do
     end
   end
 
-  @doc false
   @spec origin_properties(String.t(), Message.t()) :: %{optional(String.t()) => String.t()}
   def origin_properties(origin_topic, message) do
     message
@@ -116,7 +115,6 @@ defmodule Pulsar.Consumer.DeadLetter do
     end
   end
 
-  @doc false
   @spec validate_producer_options(term()) :: {:ok, keyword()} | {:error, String.t()}
   def validate_producer_options(opts) when is_list(opts) do
     case Enum.filter(@managed_producer_options, &Keyword.has_key?(opts, &1)) do

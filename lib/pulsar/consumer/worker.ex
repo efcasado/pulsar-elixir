@@ -102,7 +102,6 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Public API
 
-  @doc false
   def child_spec(opts) do
     %{
       id: __MODULE__,
@@ -120,7 +119,6 @@ defmodule Pulsar.Consumer.Worker do
   """
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  @doc false
   @spec ready?(pid(), timeout()) :: boolean()
   def ready?(consumer, timeout), do: GenServer.call(consumer, :ready?, timeout)
 

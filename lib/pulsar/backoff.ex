@@ -131,7 +131,6 @@ defmodule Pulsar.Backoff do
   @spec deadline() :: integer()
   def deadline, do: System.monotonic_time(:millisecond) + @retry_budget
 
-  @doc false
   @spec retryable?(term()) :: boolean()
   def retryable?({:resolver_failed, :exit, reason}), do: retryable_resolver_exit?(reason)
   # Pulsar 5.0.1 wraps both controller handover responses in UnknownError.
