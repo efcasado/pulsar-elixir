@@ -268,6 +268,39 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 10_000
   end
 
+  # A migration seals each partition as a legacy segment that wraps it, keeping the subscription's
+  # cursor there, and adds active segments that take what is published from then on. The consumer
+  # starts at :latest, so it reads the backlog only through the cursor the migration kept.
+  test "reads a migrated topic through its subscription, the old partitions' backlog included", %{topic: base_topic} do
+    topic = base_topic <> "-migrated"
+    regular = String.replace_prefix(topic, "topic://", "persistent://")
+    :ok = System.create_topic(regular, 2)
+    :ok = System.create_subscription(regular, "migrated-sub")
+    # The keys spread over both partitions, as over both halves of the hash range.
+    publish_keyed(regular, @payloads)
+
+    # The broker refuses the migration while a producer that is not V5-managed is attached, and a
+    # stopped one can be for a moment.
+    partitions = [Pulsar.Topic.partition(regular, 0), Pulsar.Topic.partition(regular, 1)]
+    Utils.wait_for(fn -> Enum.flat_map(partitions, &System.publishers/1) end, until: &(&1 == []))
+    :ok = System.migrate_topic(regular)
+    start_consumer(topic, "migrated-sub", initial_position: :latest)
+
+    started = started_segments(4)
+    assert Enum.map(0..1, &started[&1].topic) == partitions
+    assert started[2].topic == String.replace_prefix(topic, "topic://", "segment://") <> "/0000-7fff-2"
+    assert started[3].topic == String.replace_prefix(topic, "topic://", "segment://") <> "/8000-ffff-3"
+
+    backlog = receive_messages(length(@payloads))
+    assert backlog |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    assert backlog |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [0, 1]
+
+    publish_keyed(topic, @payloads)
+    since = receive_messages(length(@payloads))
+    assert since |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    assert since |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [2, 3]
+  end
+
   # Without keys, so each goes to whichever active segment the producer picks.
   defp publish(topic, payloads), do: Utils.seed_topic(topic, payloads, client: @client)
 

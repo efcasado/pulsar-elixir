@@ -146,6 +146,40 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
+  # Creates `subscription` on `topic`, on every partition of a partitioned one, at its start.
+  def create_subscription(topic, subscription) do
+    broker = broker()
+
+    command = [
+      "bin/pulsar-admin",
+      "--admin-url",
+      broker.admin_url,
+      "topics",
+      "create-subscription",
+      "-s",
+      subscription,
+      "-m",
+      "earliest",
+      topic
+    ]
+
+    case docker_exec(broker.container, command) do
+      {_output, 0} -> :ok
+      {output, code} -> raise "creating #{subscription} on #{topic} failed (exit #{code}): #{output}"
+    end
+  end
+
+  # The names of the producers attached to `topic`, a non-partitioned topic or one partition.
+  def publishers(topic) do
+    broker = broker()
+    command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "topics", "stats", topic]
+
+    case System.cmd("docker", ["exec", broker.container | command], stderr_to_stdout: false) do
+      {output, 0} -> output |> Jason.decode!() |> Map.fetch!("publishers") |> Enum.map(& &1["producerName"])
+      {output, code} -> raise "stats of #{topic} failed (exit #{code}): #{output}"
+    end
+  end
+
   def unload_topic(topic) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "topics", "unload", topic]
@@ -177,6 +211,15 @@ defmodule Pulsar.Test.Support.System do
       topic
     ])
 
+    :ok
+  end
+
+  # Turns a regular topic into a scalable one in place, which the CLI names without a scheme.
+  # Unlike the others here, it takes the regular topic. Refused while a client that is not
+  # V5-managed is attached to it.
+  def migrate_topic("persistent://" <> name) do
+    # The broker's reason for a refusal is on stderr.
+    scalable_topics_admin(["migrate", name], stderr_to_stdout: true)
     :ok
   end
 
