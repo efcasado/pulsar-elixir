@@ -146,6 +146,29 @@ defmodule Pulsar.Test.Support.System do
     end
   end
 
+  # Creates `subscription` on `topic`, on every partition of a partitioned one, at its start.
+  def create_subscription(topic, subscription) do
+    broker = broker()
+
+    command = [
+      "bin/pulsar-admin",
+      "--admin-url",
+      broker.admin_url,
+      "topics",
+      "create-subscription",
+      "-s",
+      subscription,
+      "-m",
+      "earliest",
+      topic
+    ]
+
+    case docker_exec(broker.container, command) do
+      {_output, 0} -> :ok
+      {output, code} -> raise "creating #{subscription} on #{topic} failed (exit #{code}): #{output}"
+    end
+  end
+
   def unload_topic(topic) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "topics", "unload", topic]
@@ -177,6 +200,16 @@ defmodule Pulsar.Test.Support.System do
       topic
     ])
 
+    :ok
+  end
+
+  # Turns a regular topic into a scalable one in place, which the CLI names without a scheme.
+  # Unlike the others here, it takes the regular topic. Refused while a client that is not
+  # V5-managed is attached to it, unless `force: true`.
+  def migrate_topic("persistent://" <> name, opts \\ []) do
+    force = if Keyword.get(opts, :force, false), do: ["--force"], else: []
+    # The broker's reason for a refusal is on stderr.
+    scalable_topics_admin(["migrate" | force] ++ [name], stderr_to_stdout: true)
     :ok
   end
 
