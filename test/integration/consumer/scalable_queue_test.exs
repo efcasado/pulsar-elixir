@@ -279,15 +279,13 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     # The keys spread over both partitions, as over both halves of the hash range.
     publish_keyed(regular, @payloads)
 
-    # The broker refuses the migration while a producer that is not V5-managed is attached, and a
-    # stopped one can be for a moment.
-    partitions = [Pulsar.Topic.partition(regular, 0), Pulsar.Topic.partition(regular, 1)]
-    Utils.wait_for(fn -> Enum.flat_map(partitions, &System.publishers/1) end, until: &(&1 == []))
-    :ok = System.migrate_topic(regular)
+    # Forced: the seeding producer is not V5-managed, and the broker can still count it as attached
+    # for a moment after it stops.
+    :ok = System.migrate_topic(regular, force: true)
     start_consumer(topic, "migrated-sub", initial_position: :latest)
 
     started = started_segments(4)
-    assert Enum.map(0..1, &started[&1].topic) == partitions
+    assert Enum.map(0..1, &started[&1].topic) == [Pulsar.Topic.partition(regular, 0), Pulsar.Topic.partition(regular, 1)]
     assert started[2].topic == String.replace_prefix(topic, "topic://", "segment://") <> "/0000-7fff-2"
     assert started[3].topic == String.replace_prefix(topic, "topic://", "segment://") <> "/8000-ffff-3"
 
