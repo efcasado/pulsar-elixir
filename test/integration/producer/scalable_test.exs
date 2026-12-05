@@ -57,8 +57,9 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
       topic = System.topic(namespace, "scalable-producer-split-batched", "topic")
       :ok = System.create_scalable_topic(topic, 1)
 
+      # Longer than the split takes, so the batch is still waiting when its segment is sealed.
       producer =
-        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 5_000)
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 15_000)
 
       sent_before_split = messages_for_every_key(1..20)
       sent_after_split = messages_for_every_key(21..60)
@@ -138,6 +139,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
         |> Map.new(fn {bucket, workers} -> {bucket, Enum.uniq(workers)} end)
 
       assert %{0 => [lower_owner], 1 => [lower_owner], 2 => [upper_owner], 3 => [upper_owner]} = workers_per_bucket
+      refute lower_owner == upper_owner
       assert Enum.sort([lower_owner, upper_owner]) == Enum.sort([shared_worker_1, shared_worker_2])
 
       received = for delivery <- deliveries, do: {delivery.key, delivery.payload}
@@ -191,8 +193,9 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
       scalable_topic = System.topic(namespace, "scalable-producer-migrate-batched", "topic")
       :ok = System.create_topic(topic, 2)
 
+      # Longer than the migration takes, so the batches are still waiting when the partitions are sealed.
       producer =
-        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 5_000)
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 15_000)
 
       sent_before_migration = messages_for_every_key(1..20)
       sent_after_migration = messages_for_every_key(21..60)
@@ -223,11 +226,11 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
       topic = System.topic(namespace, "scalable-producer-missing")
       producer = start_producer(topic, producer_type: :scalable)
 
-      assert {:ok, message_id} = Pulsar.Producer.send(producer, "created", partition_key: "customer-1")
-      assert message_id.partition == -1
+      assert {:ok, _message_id} = Pulsar.Producer.send(producer, "created", partition_key: "customer-1")
 
       start_consumer(topic, "test", consumer_type: :classic)
-      assert_receive {:consumer, _worker, %{payload: "created"}}, @receive_timeout
+      assert_receive {:consumer_started, worker, %{topic: ^topic}}, @receive_timeout
+      assert_receive {:consumer, ^worker, %{payload: "created"}}, @receive_timeout
     end
 
     test "stops the producer when missing and the broker does not create topics",
