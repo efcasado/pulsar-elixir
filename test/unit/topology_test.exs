@@ -6,6 +6,7 @@ defmodule Pulsar.TopologyTest do
 
   alias Pulsar.Backoff
   alias Pulsar.Client
+  alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
@@ -248,7 +249,7 @@ defmodule Pulsar.TopologyTest do
         target =
           case unquote(target) do
             :root -> root
-            :controller -> discovery(root)
+            :controller -> Utils.controller(root)
             :partition -> Map.fetch!(partition_supervisors(root), 0)
           end
 
@@ -398,7 +399,7 @@ defmodule Pulsar.TopologyTest do
     test "logs and ignores a message it does not expect" do
       {root, _registry} = start_async_topology(fn _topic, _opts -> {:ok, 0} end)
       :ok = Topology.await_ready(root, 1_000)
-      controller = discovery(root)
+      controller = Utils.controller(root)
 
       log =
         capture_log(fn ->
@@ -408,7 +409,7 @@ defmodule Pulsar.TopologyTest do
 
       assert log =~ "received an unexpected message: :unexpected"
       assert Process.alive?(controller)
-      assert discovery(root) == controller
+      assert Utils.controller(root) == controller
     end
 
     test "stops discovery on terminal metadata failures" do
@@ -624,7 +625,7 @@ defmodule Pulsar.TopologyTest do
       :ok = Supervisor.terminate_child(root, {:partition, 0})
       assert_receive {:DOWN, ^ref, :process, ^stopped, _reason}
 
-      discovery = discovery(root)
+      discovery = Utils.controller(root)
       for _poll <- 1..3, do: send(discovery, :discover)
       assert GenServer.call(discovery, :status) == {:ready, {:partitioned, 2}}
 
@@ -709,7 +710,7 @@ defmodule Pulsar.TopologyTest do
 
       :ok = Topology.await_ready(root, 1_000)
       [{0, worker}] = Topology.partitions(root)
-      discovery = discovery(root)
+      discovery = Utils.controller(root)
 
       refs = Map.new([root, worker, discovery], &{Process.monitor(&1), &1})
 
@@ -899,11 +900,6 @@ defmodule Pulsar.TopologyTest do
         refute Keyword.has_key?(opts, :companions)
       end
     end
-  end
-
-  defp discovery(root) do
-    [pid] = for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
-    pid
   end
 
   defp assert_controller_stops(resolver, expected) do

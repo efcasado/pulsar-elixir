@@ -4,6 +4,7 @@ defmodule Pulsar.Topology.ScalableTest do
   import ExUnit.CaptureLog
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto
+  alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
@@ -221,7 +222,7 @@ defmodule Pulsar.Topology.ScalableTest do
         end)
 
       assert log =~ "received an unexpected message: :unexpected"
-      assert controller(root) == controller
+      assert Utils.controller(root) == controller
     end
   end
 
@@ -724,7 +725,7 @@ defmodule Pulsar.Topology.ScalableTest do
         end)
 
       assert log =~ "received an unexpected message: :unexpected"
-      assert controller(root) == controller
+      assert Utils.controller(root) == controller
     end
   end
 
@@ -951,7 +952,7 @@ defmodule Pulsar.Topology.ScalableTest do
         end)
 
       assert log =~ "received an unexpected message: :unexpected"
-      assert controller(root) == controller
+      assert Utils.controller(root) == controller
     end
   end
 
@@ -1009,7 +1010,7 @@ defmodule Pulsar.Topology.ScalableTest do
         type: :supervisor
       })
 
-    {root, controller(root)}
+    {root, Utils.controller(root)}
   end
 
   defp start_unsupervised_controller(watch_answers, opts \\ []) do
@@ -1018,13 +1019,6 @@ defmodule Pulsar.Topology.ScalableTest do
 
     {:ok, controller} =
       GenServer.start(Controller, {self(), config, [watcher: fake_watcher(self(), watch_answers)]})
-
-    controller
-  end
-
-  defp controller(root) do
-    [controller] =
-      for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
 
     controller
   end

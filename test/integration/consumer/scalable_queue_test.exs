@@ -7,7 +7,6 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.Worker
   alias Pulsar.Test.Support.DummyConsumer
-  alias Pulsar.Topology.Controller
 
   @payloads ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5", "msg-6"]
   @lower_half_payloads ["msg-1", "msg-4", "msg-5", "msg-6"]
@@ -84,7 +83,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       :ok = System.create_scalable_topic(topic, 1)
       consumer = start_consumer(topic, "test", initial_position: :latest)
 
-      controller = controller(consumer)
+      controller = Utils.controller(consumer)
       :ok = :sys.suspend(controller)
       :ok = System.split_scalable_segment(topic, 0)
       publish_from_scalable_producer(topic, @payloads)
@@ -460,15 +459,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     worker
   end
 
-  defp controller(consumer) do
-    [controller] =
-      for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(consumer), do: pid
-
-    controller
-  end
-
   defp close_session_connection(consumer) do
-    %{session: %{broker: broker}} = consumer |> controller() |> :sys.get_state()
+    %{session: %{broker: broker}} = consumer |> Utils.controller() |> :sys.get_state()
     {_state, %{socket: socket}} = :sys.get_state(broker)
     send(broker, {:tcp_closed, socket})
   end

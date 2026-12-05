@@ -16,7 +16,10 @@ defmodule Pulsar.Test.Support.DummyConsumer do
 
   The only thing it decides for itself is what to answer with: `fail_all: true` rejects every
   message, so redelivery and dead lettering have something to act on, and
-  `finish_at_end_of_topic: true` finishes only the worker that receives the notification.
+  `fail_once: :atomics.new(1, [])` rejects only the first message any of its workers receives,
+  so a replacement worker can take it again. `manual_ack: true` leaves every message for the
+  test to acknowledge. `finish_at_end_of_topic: true` finishes only the worker that receives the
+  notification.
   `stop_at_end_of_topic: true` stops the whole consumer once a worker reaches the end of one,
   through `Pulsar.Consumer.stop/2`, the way a coordinator would.
 
@@ -34,6 +37,8 @@ defmodule Pulsar.Test.Support.DummyConsumer do
      %{
        forward_to: forward_to,
        fail_all: Keyword.get(opts, :fail_all, false),
+       fail_once: Keyword.get(opts, :fail_once),
+       manual_ack: Keyword.get(opts, :manual_ack, false),
        finish_at_end_of_topic: Keyword.get(opts, :finish_at_end_of_topic, false),
        stop_at_end_of_topic: Keyword.get(opts, :stop_at_end_of_topic, false)
      }}
@@ -47,10 +52,11 @@ defmodule Pulsar.Test.Support.DummyConsumer do
   def handle_message(%Pulsar.Message{} = message, state) do
     notify(state.forward_to, {:consumer, self(), message})
 
-    if state.fail_all do
-      {:error, :intentional_failure, state}
-    else
-      {:ok, state}
+    cond do
+      state.fail_all -> {:error, :intentional_failure, state}
+      first_failure?(state.fail_once) -> {:error, :intentional_failure, state}
+      state.manual_ack -> {:noreply, state}
+      true -> {:ok, state}
     end
   end
 
@@ -97,6 +103,9 @@ defmodule Pulsar.Test.Support.DummyConsumer do
   def handle_call({:forward_to, pid}, _from, state) do
     {:reply, :ok, %{state | forward_to: pid}}
   end
+
+  defp first_failure?(nil), do: false
+  defp first_failure?(failed), do: :atomics.compare_exchange(failed, 1, 0, 1) == :ok
 
   defp notify(nil, _message), do: :ok
   defp notify(pid, message), do: send(pid, message)

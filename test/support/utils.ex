@@ -3,6 +3,8 @@ defmodule Pulsar.Test.Support.Utils do
   import ExUnit.Assertions, only: [flunk: 1]
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
+  alias Pulsar.Topology.Controller
+
   @doc """
   Starts a client of its own for a resource that is expected to be refused.
 
@@ -13,6 +15,17 @@ defmodule Pulsar.Test.Support.Utils do
     start_supervised!(Supervisor.child_spec({Pulsar.Client, name: name, host: broker.service_url}, id: name))
 
     name
+  end
+
+  @doc """
+  Returns the controller of a consumer's or producer's root: the process that follows its
+  topic's partitions or, for a scalable topic, its layout.
+  """
+  def controller(root) do
+    [controller] =
+      for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
+
+    controller
   end
 
   @default_timeout 10_000
