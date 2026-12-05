@@ -10,6 +10,10 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   alias Pulsar.Topology.Controller
 
   @payloads ["msg-1", "msg-2", "msg-3", "msg-4", "msg-5", "msg-6"]
+  @lower_half_payloads ["msg-1", "msg-4", "msg-5", "msg-6"]
+  @upper_half_payloads ["msg-2", "msg-3"]
+  @partition_0_payloads ["msg-1", "msg-4", "msg-6"]
+  @partition_1_payloads ["msg-2", "msg-3", "msg-5"]
   @receive_timeout 30_000
 
   describe "a scalable topic" do
@@ -19,15 +23,16 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       upper_segment = System.topic(namespace, "scalable-queue-segments/8000-ffff-1", "segment")
       :ok = System.create_scalable_topic(topic, 2)
 
-      start_consumer(topic, "test")
-      assert_receive {:consumer_started, lower_worker, %{topic: ^lower_segment}}, @receive_timeout
-      assert_receive {:consumer_started, upper_worker, %{topic: ^upper_segment}}, @receive_timeout
+      consumer = start_consumer(topic, "test")
+      assert_receive {:consumer_started, lower_worker, %{topic: ^lower_segment, base_topic: ^topic}}, @receive_timeout
+      assert_receive {:consumer_started, upper_worker, %{topic: ^upper_segment, base_topic: ^topic}}, @receive_timeout
+      assert consumer |> Topology.workers() |> length() == 2
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               lower_worker => ["msg-1", "msg-4", "msg-5", "msg-6"],
-               upper_worker => ["msg-2", "msg-3"]
+               lower_worker => @lower_half_payloads,
+               upper_worker => @upper_half_payloads
              }
     end
 
@@ -37,10 +42,10 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
       first = start_consumer(topic, "shared", name: :first)
       second = start_consumer(topic, "shared", name: :second)
-      workers = Topology.workers(first) ++ Topology.workers(second)
-      assert length(workers) == 4
+      workers = MapSet.new(Topology.workers(first) ++ Topology.workers(second))
+      assert MapSet.size(workers) == 4
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       received = receive_payloads_by_worker(length(@payloads))
 
       assert received |> Map.values() |> List.flatten() |> Enum.sort() == @payloads
@@ -63,25 +68,29 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       segments = consumer |> Topology.partitions() |> Enum.map(fn {segment, _worker} -> segment end)
       assert Enum.sort(segments) == [0, 1, 2]
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               lower_worker => ["msg-1", "msg-4", "msg-5", "msg-6"],
-               upper_worker => ["msg-2", "msg-3"]
+               lower_worker => @lower_half_payloads,
+               upper_worker => @upper_half_payloads
              }
     end
 
     @tag skip: "needs apache/pulsar#27688, which the test cluster's Pulsar 5.0.1 lacks"
     test "reads the segments of a split from their start, even at :latest", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-split-latest", "topic")
+      lower_segment = System.topic(namespace, "scalable-queue-split-latest/0000-7fff-1", "segment")
+      upper_segment = System.topic(namespace, "scalable-queue-split-latest/8000-ffff-2", "segment")
       :ok = System.create_scalable_topic(topic, 1)
       consumer = start_consumer(topic, "test", initial_position: :latest)
 
       controller = controller(consumer)
       :ok = :sys.suspend(controller)
       :ok = System.split_scalable_segment(topic, 0)
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       :ok = :sys.resume(controller)
+      assert_receive {:consumer_started, _worker, %{topic: ^lower_segment}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^upper_segment}}, @receive_timeout
 
       received = receive_payloads_by_worker(length(@payloads))
       assert received |> Map.values() |> List.flatten() |> Enum.sort() == @payloads
@@ -90,13 +99,20 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     @tag skip: "needs apache/pulsar#27688, which the test cluster's Pulsar 5.0.1 lacks"
     test "reads the segments a split created while no consumer ran, even at :latest", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-split-stopped", "topic")
+      sealed_segment = System.topic(namespace, "scalable-queue-split-stopped/0000-ffff-0", "segment")
+      lower_segment = System.topic(namespace, "scalable-queue-split-stopped/0000-7fff-1", "segment")
+      upper_segment = System.topic(namespace, "scalable-queue-split-stopped/8000-ffff-2", "segment")
       :ok = System.create_scalable_topic(topic, 1)
       consumer = start_consumer(topic, "test", initial_position: :latest)
+      assert_receive {:consumer_started, _worker, %{topic: ^sealed_segment}}, @receive_timeout
       :ok = Consumer.stop(consumer, client: @client)
 
       :ok = System.split_scalable_segment(topic, 0)
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       start_consumer(topic, "test", initial_position: :latest)
+      assert_receive {:consumer_started, _worker, %{topic: ^sealed_segment}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^lower_segment}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^upper_segment}}, @receive_timeout
 
       received = receive_payloads_by_worker(length(@payloads))
       assert received |> Map.values() |> List.flatten() |> Enum.sort() == @payloads
@@ -111,7 +127,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       :ok = System.merge_scalable_segments(topic, 0, 1)
       assert_receive {:consumer_started, merged_worker, %{topic: ^merged_segment}}, @receive_timeout
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{merged_worker => @payloads}
     end
@@ -120,7 +136,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       topic = System.topic(namespace, "scalable-queue-backlog", "topic")
       sealed_segment = System.topic(namespace, "scalable-queue-backlog/0000-ffff-0", "segment")
       :ok = System.create_scalable_topic(topic, 1)
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       :ok = System.split_scalable_segment(topic, 0)
 
       start_consumer(topic, "test")
@@ -131,12 +147,16 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
     test "does not tell the callback a sealed segment has ended", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-sealed", "topic")
+      lower_segment = System.topic(namespace, "scalable-queue-sealed/0000-7fff-1", "segment")
+      upper_segment = System.topic(namespace, "scalable-queue-sealed/8000-ffff-2", "segment")
       :ok = System.create_scalable_topic(topic, 1)
       start_consumer(topic, "test")
 
       log =
         capture_log(fn ->
           :ok = System.split_scalable_segment(topic, 0)
+          assert_receive {:consumer_started, _worker, %{topic: ^lower_segment}}, @receive_timeout
+          assert_receive {:consumer_started, _worker, %{topic: ^upper_segment}}, @receive_timeout
           refute_receive {:consumer_end_of_topic, _worker}, 3_000
         end)
 
@@ -147,13 +167,13 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       topic = System.topic(namespace, "scalable-queue-ack", "topic")
       :ok = System.create_scalable_topic(topic, 2)
       consumer = start_consumer(topic, "test")
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       received = receive_payloads_by_worker(length(@payloads))
       assert map_size(received) == 2
       :ok = Consumer.stop(consumer, client: @client)
 
       start_consumer(topic, "test")
-      publish(topic, ["after-restart"])
+      publish_from_scalable_producer(topic, ["after-restart"])
 
       assert_receive {:consumer, _worker, %{payload: "after-restart"}}, @receive_timeout
       refute_receive {:consumer, _worker, _message}, 1_000
@@ -221,11 +241,11 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert_receive {:consumer_started, lower_worker, %{topic: ^lower_segment}}, @receive_timeout
       assert_receive {:consumer_started, upper_worker, %{topic: ^upper_segment}}, @receive_timeout
       :ok = Consumer.await_ready(:declared, client: client, timeout: @receive_timeout)
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               lower_worker => ["msg-1", "msg-4", "msg-5", "msg-6"],
-               upper_worker => ["msg-2", "msg-3"]
+               lower_worker => @lower_half_payloads,
+               upper_worker => @upper_half_payloads
              }
 
       {:ok, declared_consumer} = Pulsar.Client.lookup(:consumers, :declared, client)
@@ -252,38 +272,39 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert_receive {:consumer_started, partition_0_worker, %{topic: ^partition_0}}, @receive_timeout
       assert_receive {:consumer_started, partition_1_worker, %{topic: ^partition_1}}, @receive_timeout
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               partition_0_worker => ["msg-1", "msg-4", "msg-6"],
-               partition_1_worker => ["msg-2", "msg-3", "msg-5"]
+               partition_0_worker => @partition_0_payloads,
+               partition_1_worker => @partition_1_payloads
              }
     end
 
     test "consumes a non-partitioned topic named without its scheme", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-short")
+      topic_without_scheme = "#{namespace}/scalable-queue-short"
       :ok = System.create_topic(topic)
 
-      start_consumer("#{namespace}/scalable-queue-short", "test")
-      assert_receive {:consumer_started, worker, %{topic: ^topic}}, @receive_timeout
+      start_consumer(topic_without_scheme, "test")
+      assert_receive {:consumer_started, worker, %{topic: ^topic, base_topic: ^topic_without_scheme}}, @receive_timeout
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{worker => @payloads}
     end
 
-    test "is created as a non-partitioned topic when missing", %{namespace: namespace} do
+    test "creates the topic, non-partitioned, when it is missing", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-missing")
 
       start_consumer(topic, "test")
       assert_receive {:consumer_started, worker, %{topic: ^topic}}, @receive_timeout
 
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{worker => @payloads}
     end
 
-    test "stops the consumer when missing and force_create_topic is false", %{namespace: namespace, broker: broker} do
+    test "stops when the topic is missing and force_create_topic is false", %{namespace: namespace, broker: broker} do
       topic = System.topic(namespace, "scalable-queue-not-created")
       client = Utils.start_isolated_client(:scalable_queue_not_created, broker)
 
@@ -296,7 +317,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       refute consumer in Pulsar.Client.consumers(client)
     end
 
-    test "keeps being consumed through a migration, which the queue consumer does not hold up", %{namespace: namespace} do
+    test "keeps consuming through a migration, without holding it up", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-migrating")
       partition_0 = System.topic(namespace, "scalable-queue-migrating-partition-0")
       partition_1 = System.topic(namespace, "scalable-queue-migrating-partition-1")
@@ -308,25 +329,27 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       start_consumer(topic, "test")
       assert_receive {:consumer_started, partition_0_worker, %{topic: ^partition_0}}, @receive_timeout
       assert_receive {:consumer_started, partition_1_worker, %{topic: ^partition_1}}, @receive_timeout
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               partition_0_worker => ["msg-1", "msg-4", "msg-6"],
-               partition_1_worker => ["msg-2", "msg-3", "msg-5"]
+               partition_0_worker => @partition_0_payloads,
+               partition_1_worker => @partition_1_payloads
              }
 
       :ok = System.migrate_topic(topic)
+      assert_receive {:consumer_started, _sealed_worker, %{topic: ^partition_0}}, @receive_timeout
+      assert_receive {:consumer_started, _sealed_worker, %{topic: ^partition_1}}, @receive_timeout
       assert_receive {:consumer_started, lower_worker, %{topic: ^lower_segment}}, @receive_timeout
       assert_receive {:consumer_started, upper_worker, %{topic: ^upper_segment}}, @receive_timeout
-      publish(scalable_topic, @payloads)
+      publish_from_scalable_producer(scalable_topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               lower_worker => ["msg-1", "msg-4", "msg-5", "msg-6"],
-               upper_worker => ["msg-2", "msg-3"]
+               lower_worker => @lower_half_payloads,
+               upper_worker => @upper_half_payloads
              }
     end
 
-    test "is held up from migrating by a classic consumer", %{namespace: namespace} do
+    test "a classic consumer, unlike a queue consumer, holds up a migration", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-held")
       :ok = System.create_topic(topic, 2)
       start_consumer(topic, "test", consumer_type: :classic)
@@ -335,21 +358,35 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert error.message =~ "legacy v4 client connection(s) still attached"
     end
 
-    test "has a partition added before a migration consumed only once the migration wraps it",
+    test "starts a worker on a partition added before a migration once the migration wraps it",
          %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-grown")
+      partition_0 = System.topic(namespace, "scalable-queue-grown-partition-0")
+      partition_1 = System.topic(namespace, "scalable-queue-grown-partition-1")
       partition_2 = System.topic(namespace, "scalable-queue-grown-partition-2")
+      first_segment = System.topic(namespace, "scalable-queue-grown/0000-5554-3", "segment")
+      second_segment = System.topic(namespace, "scalable-queue-grown/5555-aaa9-4", "segment")
+      third_segment = System.topic(namespace, "scalable-queue-grown/aaaa-ffff-5", "segment")
       :ok = System.create_topic(topic, 2)
-      start_consumer(topic, "test")
+      consumer = start_consumer(topic, "test")
+      assert_receive {:consumer_started, _worker, %{topic: ^partition_0}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^partition_1}}, @receive_timeout
 
       :ok = System.update_partitions(topic, 3)
-      refute_receive {:consumer_started, _worker, %{topic: ^partition_2}}, 1_000
-
       :ok = System.migrate_topic(topic)
+
+      assert_receive {:consumer_started, _worker, %{topic: ^partition_0}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^partition_1}}, @receive_timeout
       assert_receive {:consumer_started, _worker, %{topic: ^partition_2}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^first_segment}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^second_segment}}, @receive_timeout
+      assert_receive {:consumer_started, _worker, %{topic: ^third_segment}}, @receive_timeout
+      :ok = Consumer.await_ready(consumer, client: @client)
+      segments = consumer |> Topology.partitions() |> Enum.map(fn {segment, _worker} -> segment end)
+      assert Enum.sort(segments) == [0, 1, 2, 3, 4, 5]
     end
 
-    test "has its backlog read, once migrated, through the subscription it had", %{namespace: namespace} do
+    test "reads the backlog through its subscription once the topic is migrated", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-migrated")
       partition_0 = System.topic(namespace, "scalable-queue-migrated-partition-0")
       partition_1 = System.topic(namespace, "scalable-queue-migrated-partition-1")
@@ -358,7 +395,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       upper_segment = System.topic(namespace, "scalable-queue-migrated/8000-ffff-3", "segment")
       :ok = System.create_topic(topic, 2)
       :ok = System.create_subscription(topic, "test")
-      publish(topic, @payloads)
+      publish_from_scalable_producer(topic, @payloads)
       :ok = System.migrate_topic(topic)
 
       start_consumer(scalable_topic, "test", initial_position: :latest)
@@ -368,21 +405,20 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert_receive {:consumer_started, upper_worker, %{topic: ^upper_segment}}, @receive_timeout
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               partition_0_worker => ["msg-1", "msg-4", "msg-6"],
-               partition_1_worker => ["msg-2", "msg-3", "msg-5"]
+               partition_0_worker => @partition_0_payloads,
+               partition_1_worker => @partition_1_payloads
              }
 
-      publish(scalable_topic, @payloads)
+      publish_from_scalable_producer(scalable_topic, @payloads)
 
       assert receive_payloads_by_worker(length(@payloads)) == %{
-               lower_worker => ["msg-1", "msg-4", "msg-5", "msg-6"],
-               upper_worker => ["msg-2", "msg-3"]
+               lower_worker => @lower_half_payloads,
+               upper_worker => @upper_half_payloads
              }
     end
   end
 
-  # Each payload is its own key, so a payload always lands on the same segment or partition.
-  defp publish(topic, payloads) do
+  defp publish_from_scalable_producer(topic, payloads) do
     messages = for payload <- payloads, do: {payload, payload}
     Utils.seed_topic(topic, messages, client: @client, producer_opts: [producer_type: :scalable])
   end
@@ -444,6 +480,8 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
         {worker, message.payload}
       end
 
-    Enum.group_by(received, fn {worker, _payload} -> worker end, fn {_worker, payload} -> payload end)
+    received
+    |> Enum.group_by(fn {worker, _payload} -> worker end, fn {_worker, payload} -> payload end)
+    |> Map.new(fn {worker, payloads} -> {worker, Enum.sort(payloads)} end)
   end
 end
