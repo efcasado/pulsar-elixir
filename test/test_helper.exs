@@ -29,19 +29,6 @@ integration_excluded? =
     _tag -> false
   end)
 
-delete_external_namespace = fn namespace, logs ->
-  case Fixture.delete_namespace(namespace) do
-    :ok ->
-      :ok
-
-    {:error, message} ->
-      File.mkdir_p!(Path.dirname(logs))
-      saved = if Fixture.save_cluster_logs(logs) == :ok, do: "; cluster logs saved to #{logs}", else: ""
-      IO.warn("could not delete test namespace #{namespace}#{saved}: #{message}", [])
-      :ok
-  end
-end
-
 if !integration_excluded? do
   namespace = "public/it-#{run_id}"
 
@@ -51,10 +38,8 @@ if !integration_excluded? do
         :ok = Fixture.start_pulsar()
         &Fixture.stop_pulsar/0
 
-      # A namespace left behind does not fail a run whose tests passed: the cluster is the
-      # developer's own. The cluster's logs are kept, for a report upstream.
       "external" ->
-        fn -> delete_external_namespace.(namespace, "test/reports/cluster-#{run_id}.log") end
+        fn -> Fixture.delete_namespace(namespace) end
 
       mode ->
         Mix.raise("PULSAR_TEST_CLUSTER must be managed or external, got: #{inspect(mode)}")

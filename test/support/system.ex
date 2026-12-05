@@ -56,15 +56,8 @@ defmodule Pulsar.Test.Support.System do
 
   def create_namespace(namespace), do: namespace_admin(["create", namespace])
 
-  @doc """
-  Deletes `namespace` and what it holds, trying `attempts` times in all.
-
-  Pulsar 5.0.1 can run two deletes of one scalable topic at once while it deletes a namespace,
-  and the one that finds the topic gone fails the namespace delete, though the topic is gone:
-  see https://github.com/efcasado/pulsar-elixir/issues/305. Another attempt then finds nothing
-  left to race on. Answers the last attempt's error once they are spent.
-  """
-  @spec delete_namespace(String.t(), pos_integer()) :: :ok | {:error, String.t()}
+  # Pulsar 5.0.1 can race two deletes of one scalable topic while deleting a namespace, and
+  # fail the delete though the topic is gone (#305). Another attempt finds nothing to race on.
   def delete_namespace(namespace, attempts \\ 3) do
     case namespace_admin_result(["delete", "--force", namespace]) do
       :ok ->
@@ -74,26 +67,9 @@ defmodule Pulsar.Test.Support.System do
         Process.sleep(1_000)
         delete_namespace(namespace, attempts - 1)
 
-      error ->
-        error
+      {:error, message} ->
+        raise message
     end
-  end
-
-  @doc """
-  Writes the logs of the cluster's containers to `path`, for a failure seen after the run.
-
-  By container name, as docker-compose.yml fixes them, so that it finds a cluster started from
-  another checkout.
-  """
-  @spec save_cluster_logs(Path.t()) :: :ok | {:error, File.posix()}
-  def save_cluster_logs(path) do
-    logs =
-      for container <- ~w(oxia bookie broker1 broker2) do
-        {output, _code} = System.cmd("docker", ["logs", container], stderr_to_stdout: true)
-        ["==> ", container, " <==\n", output, "\n"]
-      end
-
-    File.write(path, logs)
   end
 
   defp namespace_admin(args) do
