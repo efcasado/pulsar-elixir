@@ -47,7 +47,8 @@ Publishing needs a producer, and the consumer owns it:
 
 - It is created with the consumer, whether or not a message ever fails
 - It does not need the dead letter topic to be reachable at startup; discovery retries in the background
-- Each named consumer has **one** producer shared by all its partitions
+- Each named consumer has **one** producer shared by all its partitions, or by all the segments of a
+  scalable topic for a queue consumer
 - It is not registered, so it cannot be reached with `Pulsar.Producer.send/3` or stopped by name
 
 ## Configuration Options
@@ -111,12 +112,13 @@ it is carried across:
 | --- | --- |
 | Payload | Unchanged |
 | Key and ordering key | The origin's, so a `:key_shared` dead letter consumer partitions as the origin did. A message published without a key, in a batch whose first message had one, was dispatched on the origin by that key, and is republished without one, as the Java client republishes it |
-| Properties | The origin's, plus the two below |
+| Properties | The origin's, plus the three below |
 | Event time | The origin's |
-| `REAL_TOPIC` | The topic the message was consumed from, spelled as the consumer was configured; the partition for a partitioned consumer |
+| `REAL_TOPIC` | The topic the message was consumed from, spelled as the consumer was configured; the partition for a partitioned classic consumer. A queue consumer names the topic it was configured with, since segments come and go with splits and merges |
+| `REAL_SUBSCRIPTION` | The subscription the message was consumed on |
 | `ORIGIN_MESSAGE_ID` | The origin's id, as `Pulsar.Message.message_id_string/1` prints it |
 
-The two property names are the ones the Java client uses, so a dead letter topic can be consumed by either
+The property names are the ones the Java client uses, so a dead letter topic can be consumed by either
 client and read the same way.
 
 For an invalid message, “unchanged” means the bytes the consumer was able to retain, not necessarily
@@ -142,21 +144,42 @@ end
 ## Creating the Dead Letter Topic
 
 A consumer can ask the broker to create its topic on subscribe — that is what `:force_create_topic`
-does, and it defaults to `true`. **A producer cannot.** `CommandProducer` has no equivalent field, so
+does, and it defaults to `true`. **A classic producer cannot.** `CommandProducer` has no equivalent field, so
 the asymmetry is in the Pulsar protocol rather than in this library.
 
 The dead letter producer therefore relies on the broker's `allowTopicAutoCreation`, which is enabled by
 default. Where it has been turned off, create the dead letter topic before diverting into it, either with
 `pulsar-admin topics create` or by starting the consumer that reads it — subscribing creates it.
 
+A scalable dead letter topic (`topic://`) is published to through the scalable path, whose lookup does ask
+the broker to create a missing topic, where its auto-creation policy allows it. Elsewhere, create it with
+`pulsar-admin scalable-topics create`.
+
 ## Partitioned Topics
 
 A partitioned consumer runs one worker per partition, but the dead letter topic belongs to the subscription
-rather than the partition. Every partition of `orders` diverts into the same `orders-billing-DLQ`, and
-`REAL_TOPIC` records which partition a message actually came from.
+rather than the partition. Every partition of `orders` diverts into the same `orders-billing-DLQ`, and a
+classic consumer's `REAL_TOPIC` records which partition a message actually came from.
 
 The dead letter topic may itself be partitioned. It is discovered like any other topic, and messages are
 routed across its partitions honouring the key carried over from the origin.
+
+## Scalable Topics
+
+A queue consumer (`consumer_type: :queue`) takes a dead letter policy as a classic consumer does. It reads
+on a shared subscription, so a message it keeps rejecting is redelivered and diverted the same way. Every
+segment diverts into one dead letter topic, which defaults to `"<topic>-<subscription>-DLQ"`: a scalable
+topic for a consumer of a `topic://` topic. A classic consumer can divert to a scalable topic too, but no
+consumer can divert to a `segment://` topic, which belongs to its scalable topic.
+
+`REAL_TOPIC` names the topic the queue consumer was configured with, not a segment or partition. For a
+queue consumer of a regular topic, that is the regular topic, before a migration and after it, and its
+dead letter topic defaults to a regular one, which a migration of the topic it consumes leaves as it is.
+Configured again with the migrated topic's `topic://` name, the consumer defaults to a scalable dead letter
+topic instead, so set `:topic` to keep diverting to the one it used.
+
+A stream consumer (`consumer_type: :stream`) refuses a dead letter policy. It replays a failed delivery
+before the next message for its key, and diverting one would take it out of its key's order.
 
 ## When the Dead Letter Topic Is Unavailable
 

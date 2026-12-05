@@ -12,6 +12,7 @@ defmodule Pulsar.Consumer.DeadLetter do
 
   # The Java client's names, so both ends of a dead letter topic agree on them.
   @real_topic_property "REAL_TOPIC"
+  @real_subscription_property "REAL_SUBSCRIPTION"
   @origin_message_id_property "ORIGIN_MESSAGE_ID"
 
   @doc """
@@ -43,11 +44,7 @@ defmodule Pulsar.Consumer.DeadLetter do
         name_type = if is_atom(consumer_name), do: "atom", else: "string"
         name = "#{consumer_name}-dead-letter-producer-#{name_type}"
 
-        producer_opts =
-          opts
-          |> policy()
-          |> Keyword.get(:producer, [])
-          |> Keyword.merge(topic: topic, client: Keyword.fetch!(opts, :client), name: name)
+        producer_opts = Keyword.merge(producer_options(opts), client: Keyword.fetch!(opts, :client), name: name)
 
         [
           %{
@@ -58,6 +55,24 @@ defmodule Pulsar.Consumer.DeadLetter do
           }
         ]
     end
+  end
+
+  @doc """
+  The options of a consumer's dead letter producer, short of its client and name.
+
+  A scalable topic is published to through the scalable path only, so that is the default for one.
+  """
+  @spec producer_options(keyword()) :: keyword()
+  def producer_options(opts) do
+    topic = topic(opts)
+    producer_opts = opts |> policy() |> Keyword.get(:producer, [])
+
+    producer_opts =
+      if Pulsar.Topic.scalable?(topic),
+        do: Keyword.put_new(producer_opts, :producer_type, :scalable),
+        else: producer_opts
+
+    Keyword.put(producer_opts, :topic, topic)
   end
 
   @spec producer(pid() | nil) :: {:ok, pid()} | {:error, :no_dead_letter_producer}
@@ -77,15 +92,16 @@ defmodule Pulsar.Consumer.DeadLetter do
   @doc """
   Publishes one message to the dead letter topic, carrying what identifies it.
 
-  `origin_topic` is where the message was consumed from, which is the partition for a partitioned
-  consumer. The key is preserved, so a `:key_shared` dead letter consumer partitions as it did.
+  `origin_topic` is where the message was consumed from: the partition for a partitioned classic
+  consumer, and the topic it was configured with for a queue consumer. The key is preserved, so a
+  `:key_shared` dead letter consumer partitions as it did.
   """
-  @spec divert(pid(), Message.t(), String.t()) :: :ok | {:error, term()}
-  def divert(producer, %Message{} = message, origin_topic) do
+  @spec divert(pid(), Message.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def divert(producer, %Message{} = message, origin_topic, subscription) do
     opts = [
       partition_key: Message.key(message),
       ordering_key: Message.ordering_key(message),
-      properties: origin_properties(origin_topic, message),
+      properties: origin_properties(origin_topic, subscription, message),
       event_time: Message.event_time(message)
     ]
 
@@ -100,11 +116,12 @@ defmodule Pulsar.Consumer.DeadLetter do
     end
   end
 
-  @spec origin_properties(String.t(), Message.t()) :: %{optional(String.t()) => String.t()}
-  def origin_properties(origin_topic, message) do
+  @spec origin_properties(String.t(), String.t(), Message.t()) :: %{optional(String.t()) => String.t()}
+  def origin_properties(origin_topic, subscription, message) do
     message
     |> Message.properties()
     |> Map.put(@real_topic_property, origin_topic)
+    |> Map.put(@real_subscription_property, subscription)
     |> put_origin_message_id(message)
   end
 
@@ -136,9 +153,14 @@ defmodule Pulsar.Consumer.DeadLetter do
 
   defp policy(opts), do: Keyword.get(opts, :dead_letter_policy)
 
-  # Defaults to the base topic rather than the partition a worker happens to hold, so every
-  # partition of a partitioned consumer diverts into one dead letter topic.
-  defp topic(opts) do
+  @doc """
+  The dead letter topic of a consumer's options, or `nil` without a dead letter policy.
+
+  Defaults to the base topic rather than the partition or segment a worker happens to hold, so
+  every partition or segment of a consumer diverts into one dead letter topic.
+  """
+  @spec topic(keyword()) :: String.t() | nil
+  def topic(opts) do
     case policy(opts) do
       nil ->
         nil

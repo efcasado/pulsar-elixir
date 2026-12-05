@@ -1,6 +1,9 @@
 defmodule Pulsar.Consumer.Options do
   @moduledoc false
 
+  alias Pulsar.Consumer.DeadLetter
+  alias Pulsar.Producer.Options, as: ProducerOptions
+
   # What a queue or stream consumer decides for itself, and the consumer options it does not
   # offer. A queue consumer reads every segment on a shared, durable subscription and
   # acknowledges each message on its own, and it follows the layout over a session, so there is
@@ -15,8 +18,6 @@ defmodule Pulsar.Consumer.Options do
   ]
 
   @queue_refused [
-    dead_letter_policy:
-      "the dead letter topic would have to be a scalable topic, which this client cannot produce to yet",
     start_message_id: "a message id names a position in one segment only; use :start_timestamp or :initial_position"
   ]
 
@@ -31,6 +32,7 @@ defmodule Pulsar.Consumer.Options do
     queue: @queue_refused,
     stream:
       Keyword.merge(@queue_refused,
+        dead_letter_policy: "diverting a message would take it out of its key's order, which is not supported yet",
         start_message_id: "a message id names a position in one segment only; use :initial_position",
         start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
         redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
@@ -221,10 +223,13 @@ defmodule Pulsar.Consumer.Options do
         ],
         topic: [
           type: :string,
-          doc: "Topic to divert to. Defaults to `\"<topic>-<subscription>-DLQ\"`."
+          doc: """
+          Topic to divert to. Defaults to `"<topic>-<subscription>-DLQ"`. A scalable topic
+          (`topic://`) is published to through the scalable path.
+          """
         ],
         producer: [
-          type: {:custom, Pulsar.Consumer.DeadLetter, :validate_producer_options, []},
+          type: {:custom, DeadLetter, :validate_producer_options, []},
           doc: """
           Options for the producer that publishes to the dead letter topic, such as
           `:compression` or `:batch_enabled`. Takes `Pulsar.Producer`'s defaults otherwise.
@@ -236,12 +241,14 @@ defmodule Pulsar.Consumer.Options do
       Diverts a message to another topic once it has been redelivered too often.
       Omit it entirely for no dead letter topic.
 
-      The producer this needs runs under the consumer, so it restarts on its own and a dead
-      letter topic that is unavailable leaves the message nacked rather than disturbing the
-      subscription. A partitioned consumer diverts every partition into one dead letter topic.
+      The producer this needs runs under the consumer, so it restarts on its own. A dead letter
+      topic that is unavailable leaves the message unacknowledged and restarts the worker that
+      diverts it: see the [guide](dead_letter_policies.md). A partitioned consumer diverts every partition into one dead letter topic,
+      and a queue consumer every segment. A stream consumer does not offer it.
 
       A diverted message keeps its key, ordering key, properties and event time, and gains
-      `REAL_TOPIC` and `ORIGIN_MESSAGE_ID` properties naming where it came from.
+      `REAL_TOPIC`, `REAL_SUBSCRIPTION` and `ORIGIN_MESSAGE_ID` properties naming where it came
+      from.
 
       A batch diverts as one entry, so if any message in it fails to publish the entry is
       redelivered and the rest are diverted a second time. Deduplicate on `ORIGIN_MESSAGE_ID`
@@ -356,12 +363,12 @@ defmodule Pulsar.Consumer.Options do
   defp validate_type!(opts, :classic) do
     opts = opts |> validate_flow!() |> validate_ack_type!()
     validate_topic!(Keyword.fetch!(opts, :topic), :classic)
-    refuse_scalable_dead_letter_topic!(opts)
+    validate_dead_letter_topic!(opts)
   end
 
   defp validate_type!(opts, type) do
     validate_topic!(Keyword.fetch!(opts, :topic), type)
-    validate_flow!(opts)
+    opts |> validate_flow!() |> validate_dead_letter_topic!()
   end
 
   @doc """
@@ -466,17 +473,24 @@ defmodule Pulsar.Consumer.Options do
     opts
   end
 
-  # The dead letter producer could not publish to one, so the consumer would fail as it starts.
-  defp refuse_scalable_dead_letter_topic!(opts) do
-    topic = get_in(opts, [:dead_letter_policy, :topic])
+  # Checked against the topic it publishes to and the type that topic decides, which the producer
+  # options alone cannot be, so a dead letter producer that would refuse them fails the consumer
+  # here rather than as it starts.
+  defp validate_dead_letter_topic!(opts) do
+    case DeadLetter.topic(opts) do
+      nil ->
+        opts
 
-    if is_binary(topic) and (Pulsar.Topic.scalable?(topic) or Pulsar.Topic.segment?(topic)) do
-      raise ArgumentError,
-            "a dead letter topic cannot be a scalable topic (topic://) or a segment of one, which this " <>
-              "client cannot produce to yet, got: #{inspect(topic)}"
+      topic ->
+        case ProducerOptions.validate(DeadLetter.producer_options(opts)) do
+          {:ok, _producer_opts} ->
+            opts
+
+          {:error, error} ->
+            raise ArgumentError,
+                  "the dead letter producer cannot publish to #{inspect(topic)}: #{Exception.message(error)}"
+        end
     end
-
-    opts
   end
 
   @spec validate_flow_policy(term()) :: {:ok, term()} | {:error, String.t()}

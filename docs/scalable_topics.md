@@ -275,9 +275,10 @@ run: see [Error Propagation](architecture.md#error-propagation).
 Queue and stream consumers take the `Pulsar.Consumer` options that mean the same for them, and
 decide the others themselves: see [Consumer types](Pulsar.Consumer.html#module-consumer-types). A
 queue consumer always reads on a shared, durable subscription and acknowledges each message
-individually. It has no dead letter policy yet, and no `:start_message_id`, since a message id
-names a position in one segment only. A stream consumer reads its assignment and acknowledges
-cumulatively, and also refuses `:start_timestamp` and `:redelivery_interval`, which could rewind
-or reorder an ordered stream.
+individually, and takes a dead letter policy: see
+[Dead Letter Policies](dead_letter_policies.md#scalable-topics). It has no `:start_message_id`,
+since a message id names a position in one segment only. A stream consumer reads its assignment
+and acknowledges cumulatively, and also refuses `:start_timestamp`, `:redelivery_interval` and
+`:dead_letter_policy`, which could rewind, reorder or skip messages of an ordered stream.
 
 `Pulsar.Reader` does not support scalable topics yet.
