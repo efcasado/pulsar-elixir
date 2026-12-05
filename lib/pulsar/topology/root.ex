@@ -80,7 +80,7 @@ defmodule Pulsar.Topology.Root do
 
   # On the child id rather than in the registry, so routing reads it from the same
   # which_children the partitions come from. Producer.send/3 takes a pid without consulting the
-  # registry, and start_link_unregistered/1 has no registry entry at all.
+  # registry, and start_link_owned/2 has no entry in the producers registry at all.
   defp hashing_scheme_for_config(%{kind: :producers, opts: opts}) do
     Keyword.get(opts, :hashing_scheme)
   end

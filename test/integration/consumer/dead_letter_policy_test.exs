@@ -1,7 +1,6 @@
 defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
   use Pulsar.Test.Case, async: true
 
-  alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Protocol.Binary.Pulsar.Proto
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology
@@ -40,7 +39,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
 
         on_exit(fn -> Pulsar.Consumer.stop(consumer) end)
         assert :ok = Pulsar.Consumer.await_ready(consumer)
-        assert {:ok, producer} = DeadLetter.producer(consumer)
+        producer = Utils.dead_letter_producer(consumer)
         assert :ok = Pulsar.Producer.await_ready(producer)
         producer
       end
@@ -181,7 +180,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
           )
 
         :ok = Pulsar.Consumer.await_ready(root)
-        {:ok, dlq_producer} = DeadLetter.producer(root)
+        dlq_producer = Utils.dead_letter_producer(root)
         :ok = Pulsar.Producer.await_ready(dlq_producer)
         {name, root}
       end
@@ -384,14 +383,14 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
-    {:ok, dead_letter_root} = DeadLetter.producer(consumer_group)
+    dead_letter_root = Utils.dead_letter_producer(consumer_group)
     dead_letter_ref = Process.monitor(dead_letter_root)
 
     # Removed rather than stopped: the companion is :permanent, so an exit would be started over.
     :ok = Topology.stop(dead_letter_root)
     assert_receive {:DOWN, ^dead_letter_ref, :process, ^dead_letter_root, _reason}
 
-    assert DeadLetter.producer(consumer_group) == {:error, :no_dead_letter_producer}
+    assert Utils.dead_letter_producer(consumer_group) == nil
 
     consumer_ref = Process.monitor(consumer)
 
@@ -509,6 +508,65 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
   end
 
+  # #311: a root removing a segment waits on that segment's worker, so a worker that asks the root
+  # for its producer as it diverts waits on its own removal. A suspended root stands in for it.
+  test "a worker still diverts while its consumer's root is busy", %{namespace: namespace, broker: broker} do
+    client = Utils.start_isolated_client(:dlq_root_busy, broker)
+    topic = System.topic(namespace, "dlq-root-busy")
+    dlq_topic = System.topic(namespace, "dlq-root-busy-failing-DLQ")
+    consumer = start_failing_consumer(topic, client)
+    start_consumer(dlq_topic, "inspection", [])
+    assert_receive {:consumer_started, failing_worker, %{topic: ^topic}}, @receive_timeout
+    assert_receive {:consumer_started, dlq_worker, %{topic: ^dlq_topic}}, @receive_timeout
+    failing_ref = Process.monitor(failing_worker)
+
+    :ok = :sys.suspend(consumer)
+    on_exit(fn -> if Process.alive?(consumer), do: :sys.resume(consumer) end)
+    Utils.seed_topic(topic, ["keeps failing"], client: @client)
+
+    assert_receive {:consumer, ^dlq_worker, %{payload: "keeps failing"}}, @receive_timeout
+    refute_received {:DOWN, ^failing_ref, :process, ^failing_worker, _reason}
+  end
+
+  test "a worker finds the dead letter producer again after it restarts", %{namespace: namespace, broker: broker} do
+    client = Utils.start_isolated_client(:dlq_producer_restarted, broker)
+    topic = System.topic(namespace, "dlq-producer-restarted")
+    dlq_topic = System.topic(namespace, "dlq-producer-restarted-failing-DLQ")
+    consumer = start_failing_consumer(topic, client)
+    start_consumer(dlq_topic, "inspection", [])
+    assert_receive {:consumer_started, failing_worker, %{topic: ^topic}}, @receive_timeout
+    assert_receive {:consumer_started, dlq_worker, %{topic: ^dlq_topic}}, @receive_timeout
+    failing_ref = Process.monitor(failing_worker)
+
+    Utils.seed_topic(topic, ["before the restart"], client: @client)
+    assert_receive {:consumer, ^dlq_worker, %{payload: "before the restart"}}, @receive_timeout
+
+    child_id = {:dead_letter, dlq_topic}
+    :ok = Supervisor.terminate_child(consumer, child_id)
+    {:ok, restarted} = Supervisor.restart_child(consumer, child_id)
+    :ok = Pulsar.Producer.await_ready(restarted)
+
+    Utils.seed_topic(topic, ["after the restart"], client: @client)
+    assert_receive {:consumer, ^dlq_worker, %{payload: "after the restart"}}, @receive_timeout
+    refute_received {:DOWN, ^failing_ref, :process, ^failing_worker, _reason}
+  end
+
+  # On a client of its own, so a worker that crashes on every divert cannot use up the restarts
+  # of the client the other tests share.
+  defp start_failing_consumer(topic, client) do
+    consumer =
+      start_consumer(topic, "failing",
+        client: client,
+        subscription_type: :shared,
+        redelivery_interval: 100,
+        dead_letter_policy: [max_redelivery: 1],
+        init_args: [fail_all: true, forward_to: self()]
+      )
+
+    :ok = consumer |> Utils.dead_letter_producer() |> Pulsar.Producer.await_ready()
+    consumer
+  end
+
   # Waits for the dead letter producer too, so the first message to divert finds it ready.
   defp start_failing_queue_consumer(topic, policy) do
     consumer =
@@ -519,8 +577,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
         init_args: [fail_all: true, forward_to: self()]
       )
 
-    {:ok, producer} = DeadLetter.producer(consumer)
-    :ok = Pulsar.Producer.await_ready(producer)
+    :ok = consumer |> Utils.dead_letter_producer() |> Pulsar.Producer.await_ready()
     consumer
   end
 
@@ -535,7 +592,8 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
         Keyword.merge([client: @client, initial_position: :earliest, init_args: [forward_to: self()]], opts)
       )
 
-    on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
+    # A consumer on a client of the test's own goes down with that client.
+    on_exit(fn -> if Process.alive?(consumer), do: Pulsar.Consumer.stop(consumer) end)
     consumer
   end
 end

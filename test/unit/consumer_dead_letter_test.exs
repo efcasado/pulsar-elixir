@@ -15,7 +15,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
   @consumer_name "#{@topic}-#{@subscription}"
   @default_dlq "#{@topic}-#{@subscription}-DLQ"
 
-  defp opts(overrides \\ []) do
+  defp opts(overrides) do
     Keyword.merge(
       [
         topic: @topic,
@@ -34,19 +34,24 @@ defmodule Pulsar.Consumer.DeadLetterTest do
   describe "attach/2" do
     test "a consumer without a dead letter policy attaches nothing" do
       assert {annotated, []} = attach(dead_letter_policy: nil)
-      refute Keyword.has_key?(annotated, :dead_letter_root)
+      refute Keyword.has_key?(annotated, :dead_letter_producer)
     end
 
-    test "tells the workers which root owns the producer it attached" do
-      root = self()
+    test "tells the workers the name of the producer it attached" do
+      assert {annotated, [%{start: {Pulsar.Producer, :start_link_owned, [_producer_opts, name]}}]} = attach()
+      assert Keyword.fetch!(annotated, :dead_letter_producer) == name
+    end
 
-      assert {annotated, [_spec]} = DeadLetter.attach(opts(), root)
-      assert Keyword.fetch!(annotated, :dead_letter_root) == root
+    test "names the producer in its consumer's registry, apart from the producers registry" do
+      registry = Client.registry(:consumers, @client)
+
+      assert {annotated, _specs} = attach()
+      assert {:via, Registry, {^registry, {:dead_letter, @consumer_name}}} = annotated[:dead_letter_producer]
     end
 
     test "defaults the topic to the base topic and subscription" do
       assert {_opts, [%{id: {:dead_letter, @default_dlq}} = spec]} = attach()
-      assert {Pulsar.Producer, :start_link_unregistered, [producer_opts]} = spec.start
+      assert {Pulsar.Producer, :start_link_owned, [producer_opts, _name]} = spec.start
       assert Keyword.fetch!(producer_opts, :topic) == @default_dlq
     end
 
@@ -60,7 +65,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     test "passes producer options through to the producer it attaches" do
       policy = [max_redelivery: 3, producer: [compression: :lz4, batch_enabled: false]]
 
-      assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} = attach(dead_letter_policy: policy)
+      assert {_opts, [%{start: {_module, _fun, [producer_opts, _name]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(producer_opts, :compression) == :lz4
       assert Keyword.fetch!(producer_opts, :batch_enabled) == false
     end
@@ -68,7 +73,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     test "the consumer still decides the topic, client and name" do
       policy = [max_redelivery: 3, producer: [compression: :lz4]]
 
-      assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} = attach(dead_letter_policy: policy)
+      assert {_opts, [%{start: {_module, _fun, [producer_opts, _name]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(producer_opts, :topic) == @default_dlq
       assert Keyword.fetch!(producer_opts, :client) == @client
       assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer-string"
@@ -77,24 +82,24 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     test "publishes to a scalable dead letter topic through the scalable path" do
       scalable_dlq = "topic://public/default/parked"
 
-      assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} =
+      assert {_opts, [%{start: {_module, _fun, [producer_opts, _name]}}]} =
                attach(dead_letter_policy: [max_redelivery: 3, topic: scalable_dlq])
 
       assert Keyword.fetch!(producer_opts, :producer_type) == :scalable
     end
 
     test "publishes to a regular dead letter topic as its producer options say" do
-      assert {_opts, [%{start: {_module, _fun, [classic_opts]}}]} = attach()
+      assert {_opts, [%{start: {_module, _fun, [classic_opts, _name]}}]} = attach()
       refute Keyword.has_key?(classic_opts, :producer_type)
 
       policy = [max_redelivery: 3, producer: [producer_type: :scalable]]
-      assert {_opts, [%{start: {_module, _fun, [scalable_opts]}}]} = attach(dead_letter_policy: policy)
+      assert {_opts, [%{start: {_module, _fun, [scalable_opts, _name]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(scalable_opts, :producer_type) == :scalable
     end
 
     test "distinct consumer registry names get distinct dead letter producer names" do
-      {_opts, [%{start: {_, _, [atom_opts]}}]} = attach(name: :orders)
-      {_opts, [%{start: {_, _, [string_opts]}}]} = attach(name: "orders")
+      {_opts, [%{start: {_, _, [atom_opts, _name]}}]} = attach(name: :orders)
+      {_opts, [%{start: {_, _, [string_opts, _name]}}]} = attach(name: "orders")
 
       refute atom_opts[:name] == string_opts[:name]
     end
@@ -198,6 +203,41 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert Registry.count(Client.registry(:producers, @client)) == 0
     end
 
+    test "workers find the producer by the name it was attached under" do
+      root = root()
+
+      assert DeadLetter.producer(producer_name()) == {:ok, dead_letter_producer(root)}
+    end
+
+    test "workers find the producer without asking the consumer's root" do
+      root = root()
+      :ok = :sys.suspend(root)
+
+      assert {:ok, producer} = DeadLetter.producer(producer_name())
+
+      :ok = :sys.resume(root)
+      assert producer == dead_letter_producer(root)
+    end
+
+    test "workers find a restarted producer in place of the one before it" do
+      root = root()
+      id = {:dead_letter, @default_dlq}
+
+      :ok = Supervisor.terminate_child(root, id)
+      assert DeadLetter.producer(producer_name()) == {:error, :no_dead_letter_producer}
+
+      {:ok, restarted} = Supervisor.restart_child(root, id)
+      assert DeadLetter.producer(producer_name()) == {:ok, restarted}
+    end
+
+    test "workers find no producer once their consumer is gone" do
+      root = root()
+
+      Supervisor.stop(root)
+
+      assert DeadLetter.producer(producer_name()) == {:error, :no_dead_letter_producer}
+    end
+
     test "a consumer without a dead letter policy has no such child" do
       assert [dead_letter_policy: nil] |> root() |> dead_letter_producer() == nil
     end
@@ -207,6 +247,11 @@ defmodule Pulsar.Consumer.DeadLetterTest do
         {_id, pid, :supervisor, _modules} when is_pid(pid) -> pid
         _absent -> nil
       end
+    end
+
+    defp producer_name do
+      {annotated, _specs} = attach()
+      Keyword.fetch!(annotated, :dead_letter_producer)
     end
 
     # The controller never resolves, so no consumer worker is started and none of this needs a broker.

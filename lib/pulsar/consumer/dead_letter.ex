@@ -4,6 +4,7 @@ defmodule Pulsar.Consumer.DeadLetter do
   # The dead letter producer belongs to the consumer that diverts into it, so it hangs off that
   # consumer's Pulsar.Topology root rather than the client's producer branch.
 
+  alias Pulsar.Client
   alias Pulsar.Message
   alias Pulsar.Producer
   alias Pulsar.Producer.Options, as: ProducerOptions
@@ -22,39 +23,40 @@ defmodule Pulsar.Consumer.DeadLetter do
   partition, so what it builds describes the whole consumer rather than one partition.
   """
   @spec attach(keyword(), pid()) :: {keyword(), [Supervisor.child_spec()]}
-  def attach(opts, root), do: {annotate(opts, root), child_specs(opts)}
-
-  # Workers inherit the topology root rather than a pid, and find the producer among its children
-  # when they need it, so a producer that restarts under them goes unnoticed.
-  defp annotate(opts, root) do
+  def attach(opts, _root) do
     case topic(opts) do
-      nil -> opts
-      topic -> Keyword.merge(opts, dead_letter_root: root, dead_letter_topic: topic)
+      nil ->
+        {opts, []}
+
+      topic ->
+        name = registration(opts)
+        {Keyword.merge(opts, dead_letter_producer: name, dead_letter_topic: topic), [child_spec(opts, topic, name)]}
     end
   end
 
-  defp child_specs(opts) do
-    case topic(opts) do
-      nil ->
-        []
+  # Workers find the producer by name rather than asking the consumer's root, which may be waiting
+  # on them to stop (#311), and a producer that restarts takes the name over. It sits in the
+  # registry the consumer's root is named in, under a key no consumer name can take, so it lives
+  # and goes with the same registry as its consumer.
+  defp registration(opts) do
+    registry = Client.registry(:consumers, Keyword.fetch!(opts, :client))
+    {:via, Registry, {registry, {:dead_letter, Keyword.fetch!(opts, :name)}}}
+  end
 
-      topic ->
-        consumer_name = Keyword.fetch!(opts, :name)
-        # The registry treats an atom and a string with the same text as separate consumer names.
-        name_type = if is_atom(consumer_name), do: "atom", else: "string"
-        name = "#{consumer_name}-dead-letter-producer-#{name_type}"
+  defp child_spec(opts, topic, registration) do
+    consumer_name = Keyword.fetch!(opts, :name)
+    # The registry treats an atom and a string with the same text as separate consumer names.
+    name_type = if is_atom(consumer_name), do: "atom", else: "string"
+    name = "#{consumer_name}-dead-letter-producer-#{name_type}"
 
-        producer_opts = Keyword.merge(producer_options(opts), client: Keyword.fetch!(opts, :client), name: name)
+    producer_opts = Keyword.merge(producer_options(opts), client: Keyword.fetch!(opts, :client), name: name)
 
-        [
-          %{
-            id: {:dead_letter, topic},
-            start: {Producer, :start_link_unregistered, [producer_opts]},
-            restart: :permanent,
-            type: :supervisor
-          }
-        ]
-    end
+    %{
+      id: {:dead_letter, topic},
+      start: {Producer, :start_link_owned, [producer_opts, registration]},
+      restart: :permanent,
+      type: :supervisor
+    }
   end
 
   @doc """
@@ -75,18 +77,19 @@ defmodule Pulsar.Consumer.DeadLetter do
     Keyword.put(producer_opts, :topic, topic)
   end
 
-  @spec producer(pid() | nil) :: {:ok, pid()} | {:error, :no_dead_letter_producer}
+  @doc """
+  A consumer's dead letter producer, by the name `attach/2` gave it, or `nil` without one.
+
+  Never calls the consumer's root, so a worker can use it while its root is waiting on it.
+  """
+  @spec producer(GenServer.name() | nil) :: {:ok, pid()} | {:error, :no_dead_letter_producer}
   def producer(nil), do: {:error, :no_dead_letter_producer}
 
-  def producer(root) do
-    root
-    |> Supervisor.which_children()
-    |> Enum.find_value({:error, :no_dead_letter_producer}, fn
-      {{:dead_letter, _topic}, pid, :supervisor, _modules} when is_pid(pid) -> {:ok, pid}
-      _child -> false
-    end)
-  catch
-    :exit, _reason -> {:error, :no_dead_letter_producer}
+  def producer(name) do
+    case GenServer.whereis(name) do
+      pid when is_pid(pid) -> {:ok, pid}
+      nil -> {:error, :no_dead_letter_producer}
+    end
   end
 
   @doc """
