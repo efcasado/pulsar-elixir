@@ -185,8 +185,10 @@ Clients move to the scalable path first, while the topic is still regular. A que
 does so when it is given the whole regular topic, `persistent://` or without a scheme, with
 `consumer_type: :queue`, and a producer with `producer_type: :scalable`. A partition's name is
 refused. Leaving out the type keeps a classic consumer or producer, for which nothing changes. A
-stream consumer still needs a `topic://` topic, and `non-persistent://` topics cannot be
-migrated.
+stream consumer cannot move first: `consumer_type: :stream` refuses a regular topic, since the
+broker serves stream consumers only on scalable topics. See
+[Stream Consumers of a Migrated Topic](#stream-consumers-of-a-migrated-topic).
+`non-persistent://` topics cannot be migrated.
 
 Until the migration, the broker presents the topic as one *legacy segment* per partition, or
 one for a non-partitioned topic, each wrapping its `persistent://` topic. A queue consumer or
@@ -246,6 +248,20 @@ Once the topic is migrated, configure the consumer and producer with its `topic:
 running one follows the topic to its scalable name by itself, but one started again, after a
 deploy for instance, looks it up by the name it is given, and the broker deletes the regular
 topic, with what was granted on it, once it is drained.
+
+### Stream Consumers of a Migrated Topic
+
+Start a stream consumer on the migrated topic's `topic://` name. It delivers what the legacy
+segments hold first, and nothing from the new segments until every message delivered from every
+legacy segment is acknowledged. Each new segment takes keys from every partition, so a key's
+messages keep their order across the migration.
+
+As of Pulsar 5.0.1, the migration does not create the subscription on the new segments, even
+when it exists on the regular topic, and the consumer creates it only when it starts on them.
+With `initial_position: :latest`, the default, the subscription starts at their tail and skips
+what was published to them before then. Start the consumer with `initial_position: :earliest`,
+and keep a retention period that covers the drain of the legacy segments: until the subscription
+exists on the new segments, nothing holds their messages for it.
 
 ## Initial Position
 

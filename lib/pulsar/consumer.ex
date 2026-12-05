@@ -36,7 +36,9 @@ defmodule Pulsar.Consumer do
     buckets, and a stream consumer can be ready with an empty assignment. Each segment runs its
     own callback and advances its own cursor. Acknowledgements are cumulative within the worker
     that delivered the message, except on a segment shared by key buckets, where the worker
-    acknowledges each message it received.
+    acknowledges each message it received. Once a regular topic is migrated, a stream consumer
+    consumes it by its `topic://` name: see
+    [Stream Consumers of a Migrated Topic](scalable_topics.md#stream-consumers-of-a-migrated-topic).
 
   A queue or stream consumer runs one worker per segment, and its callback is an ordinary
   `Pulsar.Consumer.Callback`. It decides some options for itself and does not offer others.
