@@ -59,7 +59,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
       # Longer than the split takes, so the batch is still waiting when its segment is sealed.
       producer =
-        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 15_000)
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 10_000)
 
       sent_before_split = messages_for_every_key(1..20)
       sent_after_split = messages_for_every_key(21..60)
@@ -195,7 +195,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
       # Longer than the migration takes, so the batches are still waiting when the partitions are sealed.
       producer =
-        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 15_000)
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 10_000)
 
       sent_before_migration = messages_for_every_key(1..20)
       sent_after_migration = messages_for_every_key(21..60)
