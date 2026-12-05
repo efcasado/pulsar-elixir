@@ -15,7 +15,9 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
       :ok = System.split_scalable_segment(topic, 0)
 
       assert %{"epoch" => 1, "segments" => segments} = System.scalable_topic_metadata(topic)
-      assert %{"state" => "SEALED", "childIds" => [1, 2]} = segments[0]
+      assert segments |> Map.values() |> Enum.count(&(&1["state"] == "ACTIVE")) == 2
+      assert %{"state" => "SEALED", "childIds" => child_ids} = segments[0]
+      assert Enum.sort(child_ids) == [1, 2]
       assert %{"state" => "ACTIVE", "parentIds" => [0]} = segments[1]
       assert %{"start" => 0x0000, "end" => 0x7FFF} = segments[1]["hashRange"]
       assert %{"state" => "ACTIVE", "parentIds" => [0]} = segments[2]
@@ -26,9 +28,16 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
       topic = System.topic(namespace, "scalable-topics-merge", "topic")
       :ok = System.create_scalable_topic(topic, 2)
 
+      assert %{"epoch" => 0, "segments" => segments} = System.scalable_topic_metadata(topic)
+      assert %{"state" => "ACTIVE"} = segments[0]
+      assert %{"start" => 0x0000, "end" => 0x7FFF} = segments[0]["hashRange"]
+      assert %{"state" => "ACTIVE"} = segments[1]
+      assert %{"start" => 0x8000, "end" => 0xFFFF} = segments[1]["hashRange"]
+
       :ok = System.merge_scalable_segments(topic, 0, 1)
 
       assert %{"epoch" => 1, "segments" => segments} = System.scalable_topic_metadata(topic)
+      assert segments |> Map.values() |> Enum.count(&(&1["state"] == "ACTIVE")) == 1
       assert %{"state" => "SEALED", "childIds" => [2]} = segments[0]
       assert %{"state" => "SEALED", "childIds" => [2]} = segments[1]
       assert %{"state" => "ACTIVE"} = segments[2]
