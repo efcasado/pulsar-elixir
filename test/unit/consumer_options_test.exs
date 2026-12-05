@@ -254,12 +254,6 @@ defmodule Pulsar.Consumer.OptionsTest do
     describe "validate!/1 on a #{type} consumer" do
       @scalable [topic: "topic://public/default/t", consumer_type: type]
 
-      test "refuses a topic that is not scalable" do
-        assert_raise ArgumentError, ~r/consumes scalable topics \(topic:\/\/\)/, fn ->
-          validate!(Keyword.put(@scalable, :topic, "persistent://public/default/t"))
-        end
-      end
-
       test "refuses what it decides for itself, whatever the value" do
         for {key, value} <- Options.decided(unquote(type)) do
           assert_raise ArgumentError, ~r/#{inspect(key)} is decided by a #{unquote(type)} consumer/, fn ->
@@ -327,7 +321,34 @@ defmodule Pulsar.Consumer.OptionsTest do
 
   test "validate!/1 reports a scalable consumer's topic before its flow mistake" do
     assert_raise ArgumentError, ~r/consumes scalable topics/, fn ->
-      validate!(topic: "persistent://public/default/t", consumer_type: :queue, flow_initial: 0)
+      validate!(topic: "persistent://public/default/t", consumer_type: :stream, flow_initial: 0)
+    end
+  end
+
+  test "validate!/1 lets a queue consumer take a regular topic, with or without its scheme" do
+    for topic <- ["persistent://public/default/t", "public/default/t", "t"] do
+      assert validate!(topic: topic, consumer_type: :queue)[:topic] == topic
+    end
+  end
+
+  test "validate!/1 refuses one partition of a regular topic for a queue consumer" do
+    assert_raise ArgumentError, ~r/a whole regular topic, not one of its partitions/, fn ->
+      validate!(topic: "persistent://public/default/t-partition-0", consumer_type: :queue)
+    end
+
+    # Pulsar reads a partition index without leading zeros only.
+    assert validate!(topic: "persistent://public/default/t-partition-01", consumer_type: :queue)
+  end
+
+  test "validate!/1 refuses a non-persistent topic for a queue consumer" do
+    assert_raise ArgumentError, ~r/cannot consume a non-persistent topic/, fn ->
+      validate!(topic: "non-persistent://public/default/t", consumer_type: :queue)
+    end
+  end
+
+  test "validate!/1 refuses a topic that is not scalable for a stream consumer" do
+    assert_raise ArgumentError, ~r/consumes scalable topics \(topic:\/\/\)/, fn ->
+      validate!(topic: "persistent://public/default/t", consumer_type: :stream)
     end
   end
 end

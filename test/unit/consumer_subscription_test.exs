@@ -85,6 +85,22 @@ defmodule Pulsar.Consumer.SubscriptionTest do
     end
   end
 
+  describe "command/2 marks a segment's worker as managed by the scalable path" do
+    @marker [%Binary.KeyValue{key: "__pulsar.v5.managed", value: "true"}]
+
+    test "on a legacy segment, which wraps a regular topic" do
+      worker = Subscription.init(Worker, Keyword.merge(@opts, partition: nil, segment: 2))
+      assert Subscription.command(worker).metadata == @marker
+    end
+
+    test "on no other topic" do
+      segment = Keyword.merge(@opts, topic: "segment://public/default/orders/0000-ffff-2", partition: nil, segment: 2)
+
+      assert Subscription.command(Subscription.init(Worker, segment)).metadata == []
+      assert Subscription.command(Subscription.init(Worker, @opts)).metadata == []
+    end
+  end
+
   test "ack_command/3 acknowledges as the worker's acknowledgements are configured" do
     worker = Subscription.init(Worker, Keyword.put(@opts, :ack_type, :cumulative))
     id = %Binary.MessageIdData{ledgerId: 1, entryId: 2}

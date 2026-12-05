@@ -194,13 +194,13 @@ defmodule Pulsar.ClientTest do
     end
 
     test "validates a declared queue consumer by the rules of its type" do
-      assert_raise ArgumentError, ~r/consumes scalable topics/, fn ->
+      assert_raise ArgumentError, ~r/cannot consume a non-persistent topic/, fn ->
         Client.start_link(
           name: :queue_bad_topic,
           host: "pulsar://127.0.0.1:1",
           consumers: [
             [
-              topic: "persistent://public/default/t",
+              topic: "non-persistent://public/default/t",
               consumer_type: :queue,
               subscription_name: "s",
               callback_module: MyApp.H

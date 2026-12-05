@@ -170,10 +170,16 @@ defmodule Pulsar.Topology.Root do
     existing = root |> layout_segments() |> Map.keys() |> MapSet.new()
 
     wanted = MapSet.new(segments, &{&1.id, &1.created_at})
-    removed = remove_segments(root, MapSet.difference(existing, wanted))
+    leaving = MapSet.difference(existing, wanted)
+    latches = seek_latches(root, leaving)
+    removed = remove_segments(root, leaving)
 
-    with {:ok, added} <-
-           add_segments(root, Enum.reject(segments, &MapSet.member?(existing, {&1.id, &1.created_at})), config) do
+    new =
+      segments
+      |> Enum.reject(&MapSet.member?(existing, {&1.id, &1.created_at}))
+      |> Enum.map(&Map.put(&1, :seek_latch, latches[&1.topic]))
+
+    with {:ok, added} <- add_segments(root, new, config) do
       {:ok, %{segment_count: MapSet.size(wanted), added_segments: added, removed_segments: removed}}
     end
   end
@@ -194,6 +200,20 @@ defmodule Pulsar.Topology.Root do
         into: %{} do
       {{id, created_at}, {child_id, supervisor}}
     end
+  end
+
+  # The seek latches of the legacy segments leaving the tree, by the regular topic each wraps. A
+  # migration seals a legacy segment, which starts it under another child id on the same topic:
+  # it has been sought already, and its new worker must not seek again. A segment:// topic that
+  # comes back is a scalable topic created again, which is sought anew.
+  defp seek_latches(root, segments) do
+    for {id, created_at} <- segments,
+        {:ok, spec} = :supervisor.get_childspec(root, {:segment, id, created_at}),
+        %{start: {Supervisor, :start_link, [[{_worker, opts}], _supervisor_opts]}} = spec,
+        latch = opts[:seek_latch],
+        latch != nil and not Topic.segment?(opts[:topic]),
+        into: %{},
+        do: {opts[:topic], latch}
   end
 
   def remove_segment(root, child_id) do
@@ -294,8 +314,23 @@ defmodule Pulsar.Topology.Root do
     partition_supervisor_spec({:segment, id, created_at}, config.worker, opts)
   end
 
-  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic}, %{worker: worker, opts: opts}) do
-    partition_supervisor_spec({:segment, id, created_at}, worker, segment_options(opts, id, topic))
+  # A queue consumer of a regular topic reads each of its partitions as an active legacy segment,
+  # as a classic consumer would: it may create the topic, and gives up if it is missing. A
+  # migration seals the segment and starts its worker again, which then never creates the topic:
+  # the broker deletes it once it is drained. See Pulsar.Topology.Controller.segments/3.
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{worker: worker, opts: opts}) do
+    regular? = segment[:active?] == true and not Topic.segment?(topic)
+
+    opts =
+      opts
+      |> segment_options(id, topic)
+      |> Keyword.merge(
+        regular_topic?: regular?,
+        force_create_topic: regular? and Keyword.get(opts, :force_create_topic, true)
+      )
+      |> put_kept_latch(segment[:seek_latch])
+
+    partition_supervisor_spec({:segment, id, created_at}, worker, opts)
   end
 
   defp segment_options(opts, id, topic) do
@@ -334,13 +369,16 @@ defmodule Pulsar.Topology.Root do
     }
   end
 
+  defp put_kept_latch(opts, nil), do: opts
+  defp put_kept_latch(opts, latch), do: Keyword.put(opts, :seek_latch, latch)
+
   # A durable subscription is sought once: the latch lives as long as the child specification, so
   # a restarted worker skips the seek. A non-durable one goes with its worker, so is sought anew.
   defp put_seek_latch(opts) do
     seeks? = Keyword.get(opts, :start_message_id) || Keyword.get(opts, :start_timestamp)
 
     if seeks? && Keyword.get(opts, :durable, true),
-      do: Keyword.put(opts, :seek_latch, :atomics.new(1, [])),
+      do: Keyword.put_new_lazy(opts, :seek_latch, fn -> :atomics.new(1, []) end),
       else: opts
   end
 end

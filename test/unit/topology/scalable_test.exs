@@ -107,6 +107,12 @@ defmodule Pulsar.Topology.ScalableTest do
     %Proto.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, state: state, created_at_ms: created_at}
   end
 
+  defp opts_of(opts, id), do: opts |> Map.fetch!(id) |> Map.new()
+
+  defp legacy(id, topic, state, created_at) do
+    %{segment(id, 0x0000, 0xFFFF, state, created_at) | legacy_topic_name: topic}
+  end
+
   defp update(session_id, epoch, segments) do
     %Proto.CommandScalableTopicUpdate{
       session_id: session_id,
@@ -492,6 +498,97 @@ defmodule Pulsar.Topology.ScalableTest do
     assert GenServer.call(controller, :status) == {:ready, :scalable}
   end
 
+  # The broker gives an active legacy segment the time of each lookup as its creation time.
+  test "a queue consumer of a regular topic keeps the worker of each partition until a migration seals it" do
+    regular = "persistent://public/default/orders"
+    partition = regular <> "-partition-0"
+    broker = fake_broker()
+    {root, controller} = start_scalable([{:ok, broker, 1}], topic: regular, consumer_type: :queue)
+    assert_receive {:watched, ^regular, ^controller, _opts, _answer}
+
+    push(controller, broker, update(1, 0, [legacy(0, partition, :ACTIVE, 1_000)]))
+    [{0, worker}] = Topology.partitions(root)
+    assert %{topic: ^partition, regular_topic?: true, force_create_topic: true} = root |> segment_opts() |> opts_of(0)
+
+    push(controller, broker, update(1, 0, [legacy(0, partition, :ACTIVE, 3_000)]))
+    assert [{0, ^worker}] = Topology.partitions(root)
+
+    migrated = [legacy(0, partition, :SEALED, 5_000), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+    push(controller, broker, update(1, 0, migrated))
+
+    assert root |> Topology.partitions() |> Enum.map(&elem(&1, 0)) |> Enum.sort() == [0, 1, 2]
+    refute {0, worker} in Topology.partitions(root)
+    opts = segment_opts(root)
+    assert %{topic: ^partition, regular_topic?: false, force_create_topic: false} = opts_of(opts, 0)
+    assert %{regular_topic?: false, force_create_topic: false} = opts_of(opts, 1)
+  end
+
+  test "a legacy segment's worker restarted by a migration does not seek again" do
+    regular = "persistent://public/default/orders"
+    broker = fake_broker()
+
+    {root, controller} =
+      start_scalable([{:ok, broker, 1}], topic: regular, consumer_type: :queue, start_timestamp: 1_000)
+
+    push(controller, broker, update(1, 0, [legacy(0, regular, :ACTIVE, 1_000)]))
+    latch = root |> segment_opts() |> opts_of(0) |> Map.fetch!(:seek_latch)
+
+    push(controller, broker, update(1, 0, [legacy(0, regular, :SEALED, 5_000), segment(1, 0x0000, 0xFFFF)]))
+
+    opts = segment_opts(root)
+    assert %{seek_latch: ^latch} = opts_of(opts, 0)
+    refute opts_of(opts, 1).seek_latch == latch
+  end
+
+  test "watches a migrated regular topic by its scalable name from then on" do
+    regular = "persistent://public/default/orders"
+    broker = fake_broker()
+    {_root, controller} = start_scalable([{:ok, broker, 1}, {:ok, broker, 2}], topic: regular, consumer_type: :queue)
+    assert_receive {:watched, ^regular, ^controller, _opts, _answer}
+
+    push(controller, broker, update(1, 0, [legacy(0, regular, :ACTIVE, 1_000)]))
+    send(controller, {:scalable_topic_session_lost, broker, 1})
+    assert_receive {:watched, ^regular, ^controller, _opts, _answer}, 1_000
+
+    push(controller, broker, update(2, 0, [legacy(0, regular, :SEALED, 5_000), segment(1, 0x0000, 0xFFFF)]))
+    send(controller, {:scalable_topic_session_lost, broker, 2})
+    assert_receive {:watched, @topic, ^controller, _opts, _answer}, 1_000
+  end
+
+  test "replaces a legacy segment's worker when its id comes back wrapping another topic" do
+    regular = "persistent://public/default/orders"
+    broker = fake_broker()
+    {root, controller} = start_scalable([{:ok, broker, 1}], topic: regular, consumer_type: :queue)
+    push(controller, broker, update(1, 0, [legacy(0, regular, :ACTIVE, 1_000)]))
+    [{0, worker}] = Topology.partitions(root)
+
+    push(controller, broker, update(1, 0, [legacy(0, regular <> "-partition-0", :ACTIVE, 1_000)]))
+
+    assert [{0, replaced}] = Topology.partitions(root)
+    assert replaced != worker
+    assert %{topic: "persistent://public/default/orders-partition-0"} = root |> segment_opts() |> opts_of(0)
+  end
+
+  test "refuses a layout whose segments it cannot name, without a resolved topic" do
+    regular = "persistent://public/default/orders"
+    broker = fake_broker()
+    {_root, controller} = start_scalable([{:ok, broker, 1}], topic: regular, consumer_type: :queue)
+    ref = Process.monitor(controller)
+
+    update = %{update(1, 0, [segment(0, 0x0000, 0xFFFF)]) | resolved_topic_name: nil}
+    send(controller, {:scalable_topic_update, broker, update})
+
+    assert_receive {:DOWN, ^ref, :process, ^controller, :malformed_scalable_topic_update}, 1_000
+  end
+
+  test "a sealed legacy segment's worker never creates its topic" do
+    broker = fake_broker()
+    {root, controller} = start_scalable([{:ok, broker, 1}])
+    push(controller, broker, update(1, 0, [legacy(0, "persistent://public/default/orders", :SEALED, 1_000)]))
+
+    assert root |> segment_opts() |> Map.fetch!(0) |> Keyword.fetch!(:force_create_topic) == false
+  end
+
   test "stops consuming a segment once it leaves the layout" do
     broker = fake_broker()
     {root, controller} = start_scalable([{:ok, broker, 1}])
@@ -613,7 +710,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
     capture_log(fn ->
       send(controller, {:scalable_topic_update, broker, layout})
-      assert_receive {:DOWN, ^ref, :process, ^controller, :malformed_scalable_topic_update}
+      assert_receive {:DOWN, ^ref, :process, ^controller, :malformed_scalable_topic_update}, 1_000
     end)
   end
 

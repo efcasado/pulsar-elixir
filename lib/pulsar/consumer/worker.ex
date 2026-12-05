@@ -25,6 +25,8 @@ defmodule Pulsar.Consumer.Worker do
     :base_topic,
     :partition,
     :segment,
+    # A segment that wraps a regular topic, which is read as a classic consumer reads it.
+    {:regular_topic?, false},
     :connection_slot,
     :subscription_name,
     :subscription_type,
@@ -68,6 +70,7 @@ defmodule Pulsar.Consumer.Worker do
           base_topic: String.t(),
           partition: non_neg_integer() | nil,
           segment: non_neg_integer() | nil,
+          regular_topic?: boolean(),
           connection_slot: non_neg_integer(),
           subscription_name: String.t(),
           subscription_type: atom(),
