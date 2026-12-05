@@ -3,6 +3,8 @@ defmodule Pulsar.Test.Support.Utils do
   import ExUnit.Assertions, only: [flunk: 1]
   import ExUnit.Callbacks, only: [start_supervised!: 1]
 
+  alias Pulsar.Topology.Controller
+
   @doc """
   Starts a client of its own for a resource that is expected to be refused.
 
@@ -13,6 +15,17 @@ defmodule Pulsar.Test.Support.Utils do
     start_supervised!(Supervisor.child_spec({Pulsar.Client, name: name, host: broker.service_url}, id: name))
 
     name
+  end
+
+  @doc """
+  Returns the controller of a consumer's or producer's root: the process that follows its
+  topic's partitions or, for a scalable topic, its layout.
+  """
+  def controller(root) do
+    [controller] =
+      for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
+
+    controller
   end
 
   @default_timeout 10_000
@@ -50,7 +63,7 @@ defmodule Pulsar.Test.Support.Utils do
     name = Keyword.get_lazy(opts, :producer, fn -> "#{topic}-seed" end)
     # A scalable topic is published to by a scalable producer only.
     type = if Pulsar.Topic.scalable?(topic), do: [producer_type: :scalable], else: []
-    producer_opts = type ++ Keyword.get(opts, :producer_opts, [])
+    producer_opts = Keyword.merge(type, Keyword.get(opts, :producer_opts, []))
 
     {:ok, producer} = Pulsar.Producer.start(topic, [client: client, name: name] ++ producer_opts)
 

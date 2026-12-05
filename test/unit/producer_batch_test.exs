@@ -9,7 +9,10 @@ defmodule Pulsar.Producer.BatchTest do
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.ProducerState
 
-  @at_time 1_900_000_000_000
+  @deliver_at_time 1_900_000_000_000
+  @payload_of_60_bytes String.duplicate("x", 60)
+  # The broker divides each segment's entry hashes into four equal buckets.
+  @entry_bucket_splits [16_384, 32_768, 49_152]
 
   setup do
     broker = start_supervised!({BrokerStub, self()})
@@ -18,51 +21,55 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   describe "the entry a batch is published as" do
-    test "carries the key its messages share", ctx do
-      flush(ctx.state, [[partition_key: "tenant-1"], [partition_key: "tenant-1"]])
+    test "carries the key its messages share", %{state: state} do
+      flush(state, [[partition_key: "tenant-1"], [partition_key: "tenant-1"]])
 
       assert [entry] = published()
       assert entry.metadata.partition_key == "tenant-1"
     end
 
-    test "carries the ordering key its messages share", ctx do
-      flush(ctx.state, [[ordering_key: "order-1"], [ordering_key: "order-1"]])
+    test "carries the ordering key its messages share", %{state: state} do
+      flush(state, [[ordering_key: "order-1"], [ordering_key: "order-1"]])
 
       assert [entry] = published()
       assert entry.metadata.ordering_key == "order-1"
     end
 
-    test "carries no key when its messages have none", ctx do
-      flush(ctx.state, [[], []])
+    test "carries no key when its messages have none", %{state: state} do
+      flush(state, [[], []])
 
       assert [entry] = published()
       assert entry.metadata.partition_key == nil
       assert entry.metadata.ordering_key == nil
     end
 
-    # What Java and Go do. Only key-based batching would give the rest of the entry their own.
-    test "carries the first message's key when they differ", ctx do
-      flush(ctx.state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
+    test "carries the first message's key when they differ, as the Java and Go clients do", %{state: state} do
+      flush(state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
 
       assert [entry] = published()
       assert entry.metadata.partition_key == "tenant-1"
     end
 
-    test "leaves each message its own key", ctx do
-      flush(ctx.state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
+    test "leaves each message its own key", %{state: state} do
+      flush(state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
 
       assert [entry] = published()
       assert keys_in_batch(entry.payload) == ["tenant-1", "tenant-2"]
     end
+
+    test "carries no entry hashes for a partition", %{state: state} do
+      flush(state, [[partition_key: "a"]])
+
+      assert [entry] = published()
+      assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {nil, nil}
+    end
   end
 
   describe "the bytes a batch holds" do
-    @payload String.duplicate("x", 60)
-
-    test "are flushed before a message that would take them past :batch_max_bytes", ctx do
-      state = %{ctx.state | batch_max_bytes: 100}
-      {:noreply, state} = send_message(state, @payload, [])
-      {:noreply, state} = send_message(state, @payload, [])
+    test "are flushed before a message that would take them past :batch_max_bytes", %{state: state} do
+      state = %{state | batch_max_bytes: 100}
+      {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
+      {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 1
@@ -70,35 +77,35 @@ defmodule Pulsar.Producer.BatchTest do
       assert state.batch_bytes == 60
     end
 
-    test "are flushed once they reach :batch_max_bytes", ctx do
-      state = %{ctx.state | batch_max_bytes: 120}
-      {:noreply, state} = send_message(state, @payload, [])
-      {:noreply, state} = send_message(state, @payload, [])
+    test "are flushed once they reach :batch_max_bytes", %{state: state} do
+      state = %{state | batch_max_bytes: 120}
+      {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
+      {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 2
       assert state.batch == [] and state.batch_bytes == 0
     end
 
-    test "take a message larger than :batch_max_bytes on its own, as a batch of one", ctx do
-      {:noreply, state} = send_message(%{ctx.state | batch_max_bytes: 10}, @payload, [])
+    test "take a message larger than :batch_max_bytes on its own, as a batch of one", %{state: state} do
+      {:noreply, state} = send_message(%{state | batch_max_bytes: 10}, @payload_of_60_bytes, [])
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 1
       assert state.batch == []
     end
 
-    test "are counted as payload, whatever the keys and properties", ctx do
+    test "are counted as payload, whatever the keys and properties", %{state: state} do
       opts = [partition_key: String.duplicate("k", 500), properties: %{"p" => String.duplicate("v", 500)}]
-      {:noreply, state} = send_message(%{ctx.state | batch_max_bytes: 100}, @payload, opts)
+      {:noreply, state} = send_message(%{state | batch_max_bytes: 100}, @payload_of_60_bytes, opts)
 
       assert published() == []
       assert state.batch_bytes == 60
     end
 
-    test "count only what is left after a message times out", ctx do
-      state = %{ctx.state | send_timeout: 1_000}
-      {:noreply, state} = send_message(state, @payload, [])
+    test "count only what is left after a message times out", %{state: state} do
+      state = %{state | send_timeout: 1_000}
+      {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
       {:noreply, state} = send_message(state, "short", [])
 
       [{short, short_from}, {old, old_from}] = state.batch
@@ -111,9 +118,8 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   describe "an entry the broker would refuse" do
-    test "is split in two, in order, when its messages could each be published", ctx do
-      # 10 bytes of payload is within 60, but not once each message and the entry are framed.
-      state = %{ctx.state | batch_max_bytes: false, broker_max_message_size: 60}
+    test "is split in two, in order, when its messages could each be published", %{state: state} do
+      state = %{state | batch_max_bytes: false, broker_max_message_size: 60}
       flush(state, [[], []])
 
       assert [first, second] = published()
@@ -122,15 +128,15 @@ defmodule Pulsar.Producer.BatchTest do
       assert {first.command.sequence_id, second.command.sequence_id} == {1, 2}
     end
 
-    test "splits again a half that still does not fit", ctx do
-      state = %{ctx.state | batch_max_bytes: false, broker_max_message_size: 60}
+    test "splits again a half that still does not fit", %{state: state} do
+      state = %{state | batch_max_bytes: false, broker_max_message_size: 60}
       flush(state, [[], [], [], []])
 
       assert Enum.map(published(), &payloads_in_batch(&1.payload)) == [["msg-0"], ["msg-1"], ["msg-2"], ["msg-3"]]
     end
 
-    test "stamps each half of a scalable topic's entry with the hashes it holds", ctx do
-      state = %{ctx.state | segment: 0, entry_bucket_splits: [], batch_max_bytes: false, broker_max_message_size: 60}
+    test "stamps each half of a scalable topic's entry with the hashes it holds", %{state: state} do
+      state = %{state | segment: 0, entry_bucket_splits: [], batch_max_bytes: false, broker_max_message_size: 60}
       flush(state, [[partition_key: "orders-1"], [partition_key: "a"]])
 
       assert [first, second] = published()
@@ -138,28 +144,23 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.metadata.entry_hash_min, second.metadata.entry_hash_max} == {27_058, 27_058}
     end
 
-    test "is published as is when it holds one message", ctx do
-      state = %{ctx.state | broker_max_message_size: 50}
-      {:noreply, _state} = send_message(%{state | batch_size: 1}, @payload, [])
+    test "is published as is when it holds one message", %{state: state} do
+      state = %{state | broker_max_message_size: 50}
+      {:noreply, _state} = send_message(%{state | batch_size: 1}, @payload_of_60_bytes, [])
 
-      # The connection refuses it, which the broker stub here does not.
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 1
     end
   end
 
-  # Entry hashes from the Pulsar 5.0.1 test vectors in hash_test.exs, in the four buckets a new
-  # segment is given.
-  @splits [16_384, 32_768, 49_152]
-
   describe "a scalable topic's segment" do
-    setup ctx do
+    setup %{state: state} do
       topic = Pulsar.Topic.segment("topic://public/default/batch", 0, 0xFFFF, 0)
-      %{state: %{ctx.state | topic: topic, segment: 0, entry_bucket_splits: @splits}}
+      %{state: %{state | topic: topic, segment: 0, entry_bucket_splits: @entry_bucket_splits}}
     end
 
-    test "publishes one entry per entry bucket, stamped with the hashes its messages span", ctx do
-      flush(ctx.state, [
+    test "publishes one entry per entry bucket, stamped with the hashes its messages span", %{state: state} do
+      flush(state, [
         [partition_key: "orders-1"],
         [partition_key: "a"],
         [partition_key: "tenant-42"],
@@ -173,8 +174,8 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.metadata.entry_hash_min, second.metadata.entry_hash_max} == {27_058, 27_204}
     end
 
-    test "puts messages without a key in the first bucket", ctx do
-      flush(ctx.state, [[], [partition_key: "hello"], []])
+    test "puts messages without a key in the first bucket", %{state: state} do
+      flush(state, [[], [partition_key: "hello"], []])
 
       assert [keyless, keyed] = published()
       assert payloads_in_batch(keyless.payload) == ["msg-0", "msg-2"]
@@ -182,61 +183,54 @@ defmodule Pulsar.Producer.BatchTest do
       assert {keyed.metadata.entry_hash_min, keyed.metadata.entry_hash_max} == {64_071, 64_071}
     end
 
-    test "gives its entry no key, so that a message without one reads as having none", ctx do
-      flush(ctx.state, [[partition_key: "orders-1"], []])
+    test "gives its entry no key, so that a message without one reads as having none", %{state: state} do
+      flush(state, [[partition_key: "orders-1"], []])
 
       assert [entry] = published()
       assert {entry.metadata.partition_key, entry.metadata.ordering_key} == {nil, nil}
       assert keys_in_batch(entry.payload) == ["orders-1", nil]
     end
 
-    test "buckets a message by its ordering key when it carries one", ctx do
-      flush(ctx.state, [[ordering_key: "a", partition_key: "hello"], [partition_key: "key"]])
+    test "buckets a message by its ordering key when it carries one", %{state: state} do
+      flush(state, [[ordering_key: "a", partition_key: "hello"], [partition_key: "key"]])
 
       assert [entry] = published()
       assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {27_058, 27_204}
     end
 
-    test "gives its entry the first message's key when it is a partition of a regular topic", ctx do
-      flush(%{ctx.state | topic: "persistent://public/default/batch-partition-0"}, [[partition_key: "orders-1"], []])
+    test "gives its entry the first message's key when it is a partition of a regular topic", %{state: state} do
+      flush(%{state | topic: "persistent://public/default/batch-partition-0"}, [[partition_key: "orders-1"], []])
 
       assert [entry] = published()
       assert entry.metadata.partition_key == "orders-1"
       assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {0, 8_698}
     end
 
-    test "publishes one stamped entry when its segment has a single bucket", ctx do
-      flush(%{ctx.state | entry_bucket_splits: []}, [[partition_key: "orders-1"], [partition_key: "hello"]])
+    test "publishes one stamped entry when its segment has a single bucket", %{state: state} do
+      flush(%{state | entry_bucket_splits: []}, [[partition_key: "orders-1"], [partition_key: "hello"]])
 
       assert [entry] = published()
       assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {8_698, 64_071}
     end
 
-    test "batches by bucket whatever its batch builder", ctx do
-      flush(key_based(ctx.state), [[partition_key: "a"], [partition_key: "key"]])
+    test "batches by bucket whatever its batch builder", %{state: state} do
+      flush(key_based(state), [[partition_key: "a"], [partition_key: "key"]])
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 2
     end
 
-    test "counts a batch's deadline from the oldest send its router took", ctx do
+    test "counts a batch's deadline from the oldest send its router took", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
-      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at}, ctx.state)
+      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at}, state)
 
       assert state.batch_started_at == taken_at
     end
   end
 
-  test "a partition's batch carries no entry hashes", ctx do
-    flush(ctx.state, [[partition_key: "a"]])
-
-    assert [entry] = published()
-    assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {nil, nil}
-  end
-
   describe "key-based batching" do
-    test "publishes one entry per key, each carrying its own", ctx do
-      flush(key_based(ctx.state), [
+    test "publishes one entry per key, each carrying its own", %{state: state} do
+      flush(key_based(state), [
         [partition_key: "tenant-1"],
         [partition_key: "tenant-2"],
         [partition_key: "tenant-1"]
@@ -250,15 +244,15 @@ defmodule Pulsar.Producer.BatchTest do
       assert second.metadata.num_messages_in_batch == 1
     end
 
-    test "orders entries by the key that appeared first", ctx do
-      flush(key_based(ctx.state), [[partition_key: "b"], [partition_key: "a"]])
+    test "orders entries by the key that appeared first", %{state: state} do
+      flush(key_based(state), [[partition_key: "b"], [partition_key: "a"]])
 
       assert [first, second] = published()
       assert {first.metadata.partition_key, second.metadata.partition_key} == {"b", "a"}
     end
 
-    test "gives each entry a sequence id range of its own", ctx do
-      flush(key_based(ctx.state), [
+    test "gives each entry a sequence id range of its own", %{state: state} do
+      flush(key_based(state), [
         [partition_key: "tenant-1"],
         [partition_key: "tenant-2"],
         [partition_key: "tenant-1"]
@@ -269,8 +263,8 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.command.sequence_id, second.command.highest_sequence_id} == {3, 3}
     end
 
-    test "groups on the ordering key when a message carries one", ctx do
-      flush(key_based(ctx.state), [
+    test "groups on the ordering key when a message carries one", %{state: state} do
+      flush(key_based(state), [
         [ordering_key: "shared", partition_key: "tenant-1"],
         [ordering_key: "shared", partition_key: "tenant-2"]
       ])
@@ -280,8 +274,8 @@ defmodule Pulsar.Producer.BatchTest do
       assert entry.metadata.num_messages_in_batch == 2
     end
 
-    test "keeps keyless messages together in one entry", ctx do
-      flush(key_based(ctx.state), [[], [partition_key: "tenant-1"], []])
+    test "keeps keyless messages together in one entry", %{state: state} do
+      flush(key_based(state), [[], [partition_key: "tenant-1"], []])
 
       assert [keyless, keyed] = published()
       assert keyless.metadata.partition_key == nil
@@ -289,57 +283,47 @@ defmodule Pulsar.Producer.BatchTest do
       assert keyed.metadata.partition_key == "tenant-1"
     end
 
-    test "leaves the whole batch as one entry when it is off", ctx do
-      flush(ctx.state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
+    test "leaves the whole batch as one entry when it is off", %{state: state} do
+      flush(state, [[partition_key: "tenant-1"], [partition_key: "tenant-2"]])
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 2
     end
 
-    # "msg-1" was sent before "msg-2" and is published after it.
-    test "keeps order within a key, not across them", ctx do
-      flush(key_based(ctx.state), [[partition_key: "a"], [partition_key: "b"], [partition_key: "a"]])
+    test "keeps order within a key, not across them", %{state: state} do
+      flush(key_based(state), [[partition_key: "a"], [partition_key: "b"], [partition_key: "a"]])
 
       assert [first, second] = published()
       assert payloads_in_batch(first.payload) == ["msg-0", "msg-2"]
       assert payloads_in_batch(second.payload) == ["msg-1"]
     end
 
-    test "an entry the broker refuses fails its own callers and leaves the rest alone", ctx do
-      # The second entry published is the one carrying "b".
-      broker = start_supervised!({BrokerStub, {self(), [1]}}, id: :refusing_broker)
-      state = %{key_based(ctx.state) | broker_pid: broker, batch_size: 3}
+    test "an entry the broker refuses fails its own callers and leaves the rest alone", %{state: state} do
+      refuses_second_entry = start_supervised!({BrokerStub, {self(), [1]}}, id: :refuses_second_entry)
+      state = %{key_based(state) | broker_pid: refuses_second_entry, batch_size: 3}
+      first_a = {self(), make_ref()}
+      b = {self(), make_ref()}
+      second_a = {self(), make_ref()}
 
-      froms = Enum.map(0..2, fn _ -> {self(), make_ref()} end)
-
-      state =
-        [froms, ["a", "b", "a"], 0..2]
-        |> Enum.zip()
-        |> Enum.reduce(state, fn {from, key, index}, acc ->
-          {:noreply, next} = Worker.handle_cast({:send_message, "msg-#{index}", [partition_key: key], from}, acc)
-          next
-        end)
+      {:noreply, state} = Worker.handle_cast({:send_message, "msg-0", [partition_key: "a"], first_a}, state)
+      {:noreply, state} = Worker.handle_cast({:send_message, "msg-1", [partition_key: "b"], b}, state)
+      {:noreply, state} = Worker.handle_cast({:send_message, "msg-2", [partition_key: "a"], second_a}, state)
 
       assert [entry] = published()
       assert payloads_in_batch(entry.payload) == ["msg-0", "msg-2"]
-
-      # Ids 1 and 2 went to the entry that landed; the refused one claimed none.
       assert state.sequence_id == 2
       assert map_size(state.pending_frames) == 1
-
-      # Only "b" hears about it. The others are still waiting on the receipt for their entry.
-      [{_, a_ref}, {_, b_ref}, _] = froms
-      assert_received {^b_ref, {:error, :message_too_large}}
-      refute_received {^a_ref, _reply}
+      assert_replied(b, {:error, :message_too_large})
+      refute_replied(first_a)
+      refute_replied(second_a)
     end
 
-    test "keeps the ids of a refused entry for the next one, having sent nothing", ctx do
-      broker = start_supervised!({BrokerStub, {self(), [0]}}, id: :refusing_first)
-      state = %{key_based(ctx.state) | broker_pid: broker}
+    test "keeps the ids of a refused entry for the next one, having sent nothing", %{state: state} do
+      refuses_first_entry = start_supervised!({BrokerStub, {self(), [0]}}, id: :refuses_first_entry)
+      state = %{key_based(state) | broker_pid: refuses_first_entry}
 
       state = flush(state, [[partition_key: "a"], [partition_key: "b"]])
 
-      # The refused entry claimed nothing, so the one after it starts where it would have.
       assert [entry] = published()
       assert entry.command.sequence_id == 1
       assert state.sequence_id == 1
@@ -348,27 +332,26 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   describe "a delayed message on a batching producer" do
-    test "carries the delay the caller asked for", ctx do
-      send_message(ctx.state, "later", deliver_at_time: @at_time)
+    test "carries the delay the caller asked for", %{state: state} do
+      send_message(state, "later", deliver_at_time: @deliver_at_time)
 
       assert [sent] = published()
-      assert sent.metadata.deliver_at_time == @at_time
+      assert sent.metadata.deliver_at_time == @deliver_at_time
     end
 
-    test "goes out on its own, so the delay applies to it alone", ctx do
-      send_message(ctx.state, "later", deliver_at_time: @at_time)
+    test "goes out on its own, unbatched, so the delay applies to it alone", %{state: state} do
+      send_message(state, "later", deliver_at_time: @deliver_at_time)
 
-      # Batch framing would have wrapped the payload in a SingleMessageMetadata.
       assert [sent] = published()
       assert sent.payload == "later"
     end
 
-    test "publishes what was already batched first, so it does not overtake it", ctx do
-      {:noreply, state} = send_message(ctx.state, "first", [])
+    test "publishes what was already batched first, so it does not overtake it", %{state: state} do
+      {:noreply, state} = send_message(state, "first", [])
       {:noreply, state} = send_message(state, "second", [])
       assert [] == published(), "batched messages wait for a flush"
 
-      send_message(state, "later", deliver_at_time: @at_time)
+      send_message(state, "later", deliver_at_time: @deliver_at_time)
 
       assert [batch, delayed] = published()
       assert batch.metadata.num_messages_in_batch == 2
@@ -376,11 +359,11 @@ defmodule Pulsar.Producer.BatchTest do
       assert delayed.metadata.deliver_at_time
     end
 
-    test "takes a sequence id after the batch it flushed", ctx do
-      {:noreply, state} = send_message(ctx.state, "first", [])
+    test "takes a sequence id after the batch it flushed", %{state: state} do
+      {:noreply, state} = send_message(state, "first", [])
       {:noreply, state} = send_message(state, "second", [])
 
-      {:noreply, state} = send_message(state, "later", deliver_at_time: @at_time)
+      {:noreply, state} = send_message(state, "later", deliver_at_time: @deliver_at_time)
 
       assert [batch, delayed] = published()
       assert {batch.command.sequence_id, batch.command.highest_sequence_id} == {1, 2}
@@ -388,8 +371,8 @@ defmodule Pulsar.Producer.BatchTest do
       assert state.sequence_id == 3
     end
 
-    test "leaves the batch alone when no delay was asked for", ctx do
-      {:noreply, state} = send_message(ctx.state, "a", properties: %{"k" => "v"})
+    test "leaves the batch alone when no delay was asked for", %{state: state} do
+      {:noreply, state} = send_message(state, "a", properties: %{"k" => "v"})
 
       assert [] == published()
       assert state.batched == 1
@@ -397,15 +380,13 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   describe "a delayed message on a producer that is not batching" do
-    test "carries the delay, as it always did", ctx do
-      send_message(%{ctx.state | batch_enabled: false}, "later", deliver_at_time: @at_time)
+    test "carries the delay, as it always did", %{state: state} do
+      send_message(%{state | batch_enabled: false}, "later", deliver_at_time: @deliver_at_time)
 
       assert [sent] = published()
-      assert sent.metadata.deliver_at_time == @at_time
+      assert sent.metadata.deliver_at_time == @deliver_at_time
     end
   end
-
-  ## Helpers
 
   defp send_message(state, payload, opts) do
     Worker.handle_cast({:send_message, payload, opts, {self(), make_ref()}}, state)
@@ -413,7 +394,6 @@ defmodule Pulsar.Producer.BatchTest do
 
   defp key_based(state), do: %{state | batch_builder: :key_based}
 
-  # Fills the batch so the last send flushes it.
   defp flush(state, sends) do
     sends
     |> Enum.with_index()
@@ -422,6 +402,9 @@ defmodule Pulsar.Producer.BatchTest do
       next
     end)
   end
+
+  defp assert_replied({_pid, ref}, reply), do: assert_received({^ref, ^reply})
+  defp refute_replied({_pid, ref}), do: refute_received({^ref, _reply})
 
   defp keys_in_batch(payload), do: Enum.map(messages_in_batch(payload), &elem(&1, 0))
 
