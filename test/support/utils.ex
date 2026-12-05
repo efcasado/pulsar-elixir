@@ -50,7 +50,7 @@ defmodule Pulsar.Test.Support.Utils do
     name = Keyword.get_lazy(opts, :producer, fn -> "#{topic}-seed" end)
     # A scalable topic is published to by a scalable producer only.
     type = if Pulsar.Topic.scalable?(topic), do: [producer_type: :scalable], else: []
-    producer_opts = type ++ Keyword.get(opts, :producer_opts, [])
+    producer_opts = Keyword.merge(type, Keyword.get(opts, :producer_opts, []))
 
     {:ok, producer} = Pulsar.Producer.start(topic, [client: client, name: name] ++ producer_opts)
 
