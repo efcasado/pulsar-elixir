@@ -52,18 +52,18 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     :ok = System.create_scalable_topic(topic, 1)
 
     start_consumer(topic, "test", manual_ack: true)
-    assert_receive {:consumer_started, predecessor_worker, %{segment: 0}}, @receive_timeout
+    assert_receive {:consumer_started, predecessor, %{segment: 0, subscription_type: :exclusive}}, @receive_timeout
     publish(topic, [{"key", "before-split"}])
-    assert_receive {:consumer, ^predecessor_worker, %{payload: "before-split"} = before_split}, @receive_timeout
+    assert_receive {:consumer, ^predecessor, %{payload: "before-split"} = before_split}, @receive_timeout
 
     :ok = System.split_scalable_segment(topic, 0)
     publish(topic, [{"key", "after-split"}])
     refute_receive {:consumer, _worker, %{payload: "after-split"}}, @quiet_period
 
-    :ok = Consumer.ack(predecessor_worker, before_split.message_id)
-    assert_receive {:consumer, successor_worker, %{payload: "after-split"} = after_split}, @receive_timeout
-    refute successor_worker == predecessor_worker
-    assert :ok = Consumer.ack(successor_worker, after_split.message_id)
+    :ok = Consumer.ack(predecessor, before_split.message_id)
+    assert_receive {:consumer, successor, %{payload: "after-split"} = after_split}, @receive_timeout
+    refute successor == predecessor
+    assert :ok = Consumer.ack(successor, after_split.message_id)
   end
 
   test "replays a failed delivery before the next message for its key, without logging its payload",
@@ -100,7 +100,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     topic = System.topic(namespace, "scalable-stream-conflict", "topic")
     :ok = System.create_scalable_topic(topic, 1)
     start_consumer(topic, "test", manual_ack: true)
-    assert_receive {:consumer_started, holder, %{subscription_type: :exclusive}}, @receive_timeout
+    assert_receive {:consumer_started, holder, %{segment: 0, subscription_type: :exclusive}}, @receive_timeout
 
     holder_state = :sys.get_state(holder)
     contender_id = :erlang.unique_integer([:positive, :monotonic])
