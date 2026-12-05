@@ -43,7 +43,9 @@ defmodule Pulsar.Consumer.Options do
       required: true,
       doc: """
       Topic to subscribe to: a `persistent://` or `non-persistent://` topic for a `:classic`
-      consumer, a Pulsar 5 scalable topic (`topic://`) for a `:queue` or `:stream` one.
+      consumer, a Pulsar 5 scalable topic (`topic://`) for a `:queue` or `:stream` one. A
+      `:queue` consumer also takes a whole regular topic, `persistent://` or without a scheme,
+      to consume it through the scalable path before and after it is migrated.
       """
     ],
     consumer_type: [
@@ -53,7 +55,8 @@ defmodule Pulsar.Consumer.Options do
       How the consumer subscribes. `:classic` subscribes to each partition of a topic, or to a
       non-partitioned topic. `:queue` and `:stream` consume a scalable topic: a queue consumer
       reads every segment in no particular order, and a stream consumer reads the segments the
-      broker assigns it in key order. See [Consumer types](#module-consumer-types).
+      broker assigns it in key order. A queue consumer can also consume a regular topic that is
+      to be migrated to a scalable one. See [Consumer types](#module-consumer-types).
       """
     ],
     subscription_name: [
@@ -157,7 +160,8 @@ defmodule Pulsar.Consumer.Options do
       default: true,
       doc: """
       Create the topic if it does not exist, subject to the broker's auto-creation policy. A
-      queue or stream consumer never creates segment topics.
+      queue or stream consumer never creates segment topics. A queue consumer of a regular topic
+      creates it as a non-partitioned topic.
       """
     ],
     ack_type: [
@@ -395,28 +399,45 @@ defmodule Pulsar.Consumer.Options do
   # A segment topic is the broker's to create and delete, and is consumed through the scalable
   # topic it belongs to.
   defp validate_topic!(topic, type) do
-    scalable? = Pulsar.Topic.scalable?(topic)
+    if Pulsar.Topic.segment?(topic) do
+      raise ArgumentError,
+            "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
+              "with consumer_type: :queue or :stream, got: #{inspect(topic)}"
+    end
 
+    validate_topic!(topic, type, Pulsar.Topic.scalable?(topic))
+  end
+
+  defp validate_topic!(topic, :classic, true = _scalable?) do
+    raise ArgumentError,
+          "a scalable topic (topic://) is consumed with consumer_type: :queue or :stream, got: #{inspect(topic)}"
+  end
+
+  defp validate_topic!(topic, :stream, false) do
+    raise ArgumentError,
+          "a stream consumer consumes scalable topics (topic://), got: #{inspect(topic)}. " <>
+            "Leave out :consumer_type for other topics."
+  end
+
+  # A queue consumer reads a regular topic through the scalable path, which the broker serves for
+  # a whole persistent topic only.
+  defp validate_topic!(topic, :queue, false) do
     cond do
-      Pulsar.Topic.segment?(topic) ->
+      String.starts_with?(topic, "non-persistent://") ->
         raise ArgumentError,
-              "a segment topic (segment://) belongs to a scalable topic: consume that topic:// topic " <>
-                "with consumer_type: :queue or :stream, got: #{inspect(topic)}"
+              "a queue consumer cannot consume a non-persistent topic, which has no scalable form, " <>
+                "got: #{inspect(topic)}. Leave out :consumer_type for it."
 
-      type == :classic and scalable? ->
+      Regex.match?(~r/-partition-(0|[1-9]\d*)$/, topic) ->
         raise ArgumentError,
-              "a scalable topic (topic://) is consumed with consumer_type: :queue or :stream, " <>
-                "got: #{inspect(topic)}"
-
-      type != :classic and not scalable? ->
-        raise ArgumentError,
-              "a #{type} consumer consumes scalable topics (topic://), got: #{inspect(topic)}. " <>
-                "Leave out :consumer_type for other topics."
+              "a queue consumer consumes a whole regular topic, not one of its partitions, got: #{inspect(topic)}"
 
       true ->
         :ok
     end
   end
+
+  defp validate_topic!(_topic, _type, _scalable?), do: :ok
 
   defp validate_flow!(opts) do
     if Keyword.fetch!(opts, :flow_policy) == :auto and Keyword.fetch!(opts, :flow_initial) == 0 do

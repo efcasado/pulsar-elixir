@@ -40,7 +40,15 @@ defmodule Pulsar.Topology.Controller do
   # What every strategy shares, and a field for each strategy's own state, which its init/3 sets.
   @enforce_keys [:topology, :config, :topic, :client, :strategy, :watcher, :create_if_missing, :layout_timeout]
   defstruct @enforce_keys ++
-              [session: nil, status: :initializing, discovery_backoff: 0, partitions: nil, producer: nil, stream: nil]
+              [
+                session: nil,
+                status: :initializing,
+                discovery_backoff: 0,
+                migrated_to: nil,
+                partitions: nil,
+                producer: nil,
+                stream: nil
+              ]
 
   @type t :: %__MODULE__{
           topology: pid(),
@@ -54,6 +62,7 @@ defmodule Pulsar.Topology.Controller do
           session: map() | nil,
           status: :initializing | {:ready, term()},
           discovery_backoff: non_neg_integer(),
+          migrated_to: String.t() | nil,
           partitions: map() | nil,
           producer: map() | nil,
           stream: map() | nil
@@ -84,6 +93,7 @@ defmodule Pulsar.Topology.Controller do
 
   defp strategy(%{kind: kind, opts: opts}, topic) do
     cond do
+      kind == :consumers and opts[:consumer_type] == :queue -> QueueLayout
       not Topic.scalable?(topic) -> Partitions
       kind == :producers -> ProducerLayout
       opts[:consumer_type] == :stream -> StreamAssignment
@@ -167,6 +177,7 @@ defmodule Pulsar.Topology.Controller do
 
   defp apply_update(state, %{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update)
        when is_integer(epoch) do
+    state = follow_migration(state, dag, update)
     state.strategy.handle_layout(state, dag, update)
   end
 
@@ -176,6 +187,17 @@ defmodule Pulsar.Topology.Controller do
 
   # The broker closes the session itself once this controller exits.
   defp apply_update(state, _update), do: fail_discovery(state, :layout, :malformed_scalable_topic_update)
+
+  # A regular topic is scalable once a layout has a segment of its own, not one that wraps the
+  # regular topic: it has been migrated. The controller watches it by its scalable name from then
+  # on, since the broker deletes the regular topic, and what was granted on it, once drained.
+  defp follow_migration(%{migrated_to: nil, topic: topic} = state, dag, %{resolved_topic_name: "topic://" <> _ = name}) do
+    if not Topic.scalable?(topic) and Enum.any?(dag.segments, &is_nil(&1.legacy_topic_name)),
+      do: %{state | migrated_to: name},
+      else: state
+  end
+
+  defp follow_migration(state, _dag, _update), do: state
 
   ## Shared by the strategies
 
@@ -211,21 +233,42 @@ defmodule Pulsar.Topology.Controller do
       %Binary.SegmentInfoProto{segment_id: id, hash_start: first, hash_end: last, created_at_ms: created_at} = segment,
       {:ok, acc}
       when is_integer(id) and is_integer(first) and is_integer(last) and is_integer(created_at) ->
-        segment = %{
-          id: id,
-          created_at: created_at,
-          topic: segment.legacy_topic_name || Topic.segment(parent, first, last, id),
-          hash_range: {first, last},
-          entry_bucket_splits: segment.entry_bucket_splits,
-          active?: segment.state == :ACTIVE
-        }
+        case segment_topic(parent, segment) do
+          nil ->
+            {:halt, {:error, :malformed_scalable_topic_update}}
 
-        {:cont, {:ok, [segment | acc]}}
+          topic ->
+            segment = %{
+              id: id,
+              created_at: identity(segment),
+              topic: topic,
+              hash_range: {first, last},
+              entry_bucket_splits: segment.entry_bucket_splits,
+              active?: segment.state == :ACTIVE
+            }
+
+            {:cont, {:ok, [segment | acc]}}
+        end
 
       _segment, _acc ->
         {:halt, {:error, :malformed_scalable_topic_update}}
     end)
   end
+
+  defp segment_topic(_parent, %{legacy_topic_name: topic}) when is_binary(topic), do: topic
+
+  defp segment_topic("topic://" <> _ = parent, segment) do
+    Topic.segment(parent, segment.hash_start, segment.hash_end, segment.segment_id)
+  end
+
+  defp segment_topic(_parent, _segment), do: nil
+
+  # The broker makes up an active legacy segment for each partition of a regular topic at every
+  # lookup, with the lookup's time as its creation time, so it is known by the topic it wraps
+  # instead. A migration seals it, which makes it a segment of its own, with a creation time
+  # that lasts, and starts its worker again as a sealed segment's.
+  defp identity(%{legacy_topic_name: topic, state: :ACTIVE}) when is_binary(topic), do: :erlang.phash2(topic)
+  defp identity(%{created_at_ms: created_at}), do: created_at
 
   # A layout or assignment has been applied: the session has answered, and its epoch is the one a
   # later one must not be older than.
@@ -265,7 +308,7 @@ defmodule Pulsar.Topology.Controller do
   end
 
   defp call_watcher(state, watch_opts) do
-    case state.watcher.(state.topic, self(), watch_opts) do
+    case state.watcher.(state.migrated_to || state.topic, self(), watch_opts) do
       {:ok, broker, id} -> {:ok, {broker, id}}
       {:error, _reason} = error -> error
     end

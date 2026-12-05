@@ -96,7 +96,9 @@ Start several separately named queue consumers with the same subscription to spr
 across them.
 
 A scalable topic needs a `:consumer_type`: the default `:classic` refuses it, naming the two
-types that consume one. Every type refuses the `segment://` topics behind a scalable topic.
+types that consume one. Every type refuses the `segment://` topics behind a scalable topic. A
+queue consumer also takes a regular `persistent://` topic: see
+[Migrating Regular Topics](#migrating-regular-topics).
 Consumers of every type share one registry on their client, so names are unique across them and
 `Pulsar.Client.consumers/1` lists them all.
 
@@ -160,12 +162,69 @@ follows the layout as it changes:
   The topic continues in the segments that replaced it.
 
 A callback can see which segment its process consumes in the context `init/2` receives:
-`:topic` is the `segment://` topic backing it, `:segment` its id, and `:base_topic` the
-`topic://` name the consumer was configured with. Segment ids are not stable the way partition
-indexes are, since every split and merge creates new ones.
+`:topic` is the `segment://` topic backing it, or the `persistent://` topic a legacy segment
+wraps, `:segment` its id, and `:base_topic` the name the consumer was configured with. Segment
+ids are not stable the way partition indexes are, since every split and merge creates new ones.
 
 `Pulsar.Consumer.await_ready/2` waits for a queue consumer's processes of every segment in the
 current layout.
+
+## Migrating Regular Topics
+
+Pulsar 5 can turn a regular topic, partitioned or not, into a scalable one in place, keeping its
+messages and its subscriptions' cursors:
+
+```bash
+pulsar-admin scalable-topics migrate tenant/namespace/orders
+```
+
+Clients move to the scalable path first, while the topic is still regular. A queue consumer
+does so when it is given the whole regular topic, `persistent://` or without a scheme, with
+`consumer_type: :queue`. A partition's name is refused. Leaving out `:consumer_type` keeps a
+classic consumer, for which nothing changes. A stream consumer still needs a `topic://` topic,
+and `non-persistent://` topics cannot be migrated.
+
+Until the migration, the broker presents the topic as one *legacy segment* per partition, or
+one for a non-partitioned topic, each wrapping its `persistent://` topic. The consumer runs one
+process per legacy segment, which subscribes to that topic as a classic consumer would:
+
+- The broker refuses the migration while a consumer or producer that is not on the scalable
+  path is attached, as a classic consumer is. A queue consumer's processes mark their
+  subscriptions as managed by the scalable path, so they do not hold it up.
+- The migration seals the legacy segments and adds active ones that take what is published
+  from then on. The consumer starts processes for the new segments, and starts the processes of
+  the legacy segments again, as those of sealed segments, to deliver what their topics still
+  hold. A message the legacy processes had delivered but not acknowledged is delivered again.
+  The restarted processes do not seek to `:start_timestamp` again, but one whose callback had
+  stopped it starts again too.
+- `:force_create_topic` creates a missing regular topic, as a non-partitioned one, as it would
+  for a classic consumer. With `force_create_topic: false`, a consumer of a missing regular
+  topic gives up as a classic one does.
+
+Things to know:
+
+- Messages are not delivered in order, before or after the migration, as with any queue
+  consumer.
+- On Pulsar 5.0.1, the new segments have no cursor for the subscription until the consumer
+  subscribes to them, so with `initial_position: :latest`, the default, messages published to
+  them in between are skipped: see [Initial Position](#initial-position). Where the broker does
+  not create subscriptions automatically, the consumer cannot subscribe to the new segments
+  until an administrator creates the subscription on the migrated topic.
+- Partitions added to the topic before the migration are not consumed until the consumer opens
+  a new session with the broker, after a reconnect for instance, or the migration wraps them.
+- A queue consumer never reports the end of a terminated regular topic to
+  `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`, whether or not the topic is being
+  migrated, since a migration terminates the topic's partitions too.
+- A classic and a queue consumer of the same topic and subscription would both default to the
+  name `"<topic>-<subscription_name>"`: give one of them a `:name`.
+
+Once the topic is migrated, configure the consumer with its `topic://` name. A running consumer
+follows the topic to its scalable name by itself, but one started again, after a deploy for
+instance, looks it up by the name it is given, and the broker deletes the regular topic, with
+what was granted on it, once it is drained.
+
+A `Pulsar.Producer` of a regular topic is not on the scalable path yet, so it holds the
+migration up. Once the topic is migrated, publish to its `topic://` name.
 
 ## Initial Position
 

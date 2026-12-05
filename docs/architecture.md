@@ -259,6 +259,19 @@ topic deleted and created again numbers its segments from zero: the same id is t
 segment. `Pulsar.Topology.partitions/1` answers each segment's worker at its id, so
 readiness, listings and stopping need no special case.
 
+A queue consumer of a regular topic is the same resource. The broker presents the topic as one
+*legacy segment* per partition, or one for a non-partitioned topic, whose worker subscribes to
+the `persistent://` topic it wraps. Until the topic is migrated, these legacy segments are
+active, and the broker makes them up at every lookup, giving them the lookup's time as their
+creation time. Their child id carries a hash of the wrapped topic in its place, so a new session
+keeps their workers, while a topic created again with another shape replaces them. Such a
+worker reads its topic as a classic consumer would: it creates it if `:force_create_topic`
+allows, and gives up if it is missing. A migration seals the legacy segments, which gives them
+a creation time of their own, and so starts their workers again as those of sealed segments,
+which neither create their topic nor give up when it is gone. The migration's reconciliation
+therefore reports the legacy segments as both removed and added. A worker started again this
+way keeps the seek latch of the one it replaces, since it reads the same topic.
+
 What differs is how the controller learns the shape, and that the shape can shrink.
 
 **The layout is pushed, not polled.** The controller looks the topic up and opens a session on
@@ -285,7 +298,11 @@ without creating the topic, since one recreated after the broker deleted it woul
 messages are gone. A worker that finds its segment's topic gone, because the broker deleted it
 before the layout dropping the segment arrived, stops normally rather than failing, and stays
 stopped until that layout removes it. A drained sealed segment is not reported to the callback as
-the end of a topic; the topic continues in the segments that replaced it.
+the end of a topic; the topic continues in the segments that replaced it. Nor is the end of an
+active legacy segment's topic: a migration terminates it, and the end can reach its worker
+before the layout that seals the segment does. Once a layout of a regular topic has a segment of
+its own, the controller watches the topic by its scalable name, since the broker deletes the
+regular topic, and what was granted on it, once it is drained.
 
 A layout the controller cannot apply, or a lookup the broker refuses for good, such as a missing
 topic that may not be created, stops the controller like a terminal metadata failure. A session

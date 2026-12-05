@@ -23,11 +23,14 @@ defmodule Pulsar.Consumer do
   - `:classic`, the default, subscribes to each partition of a `persistent://` or
     `non-persistent://` topic, or to a non-partitioned one, and shares the subscription as
     `:subscription_type` says.
-  - `:queue` consumes a Pulsar 5 scalable topic (`topic://`) as a queue. Each message goes to
+  - `:queue` consumes a Pulsar 5 scalable topic (`topic://`), or a regular `persistent://`
+    topic through the scalable path, as a queue. Each message goes to
     one consumer on the subscription and is acknowledged on its own. Messages are not delivered
     in order, not even for one key. A queue consumer reads every segment of the topic and
     follows the topic as the broker splits and merges them. Start several separately named
-    queue consumers on one subscription to spread its load.
+    queue consumers on one subscription to spread its load. A queue consumer of a regular
+    `persistent://` topic keeps running when the topic is migrated to a scalable one: see
+    [Migrating Regular Topics](scalable_topics.md#migrating-regular-topics).
   - `:stream` consumes a scalable topic in key order. Separately named stream consumers can use
     the same subscription: the broker assigns segments to them and can share a segment by key
     buckets, and a stream consumer can be ready with an empty assignment. Each segment runs its
@@ -391,7 +394,8 @@ defmodule Pulsar.Consumer do
   a partitioned base topic returns that base topic.
 
   A worker returns its resolved topic, which is the concrete partition for a partitioned
-  consumer, and the `segment://` topic of its segment for a queue or stream consumer.
+  consumer, and the `segment://` topic of its segment for a queue or stream consumer, or the
+  `persistent://` topic a legacy segment wraps.
   """
   @spec topic(pid()) :: String.t() | {:error, :not_found}
   def topic(consumer) do

@@ -366,10 +366,10 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   ## Subscription
 
-  # A stream worker only ever holds a segment, so one whose topic is gone stops normally, even if
-  # its assignment carried no segment id.
+  # A stream worker only ever holds a segment, so one whose topic is gone stops normally, and one
+  # on a legacy segment is marked as managed, even if its assignment carried no segment id.
   defp attempt_subscribe(state, backoff, deadline) do
-    fields = [keySharedMeta: bucket_dispatch(state.bucket_ranges), metadata: managed_metadata(state.topic)]
+    fields = [keySharedMeta: bucket_dispatch(state.bucket_ranges), metadata: Subscription.managed_metadata(state.topic)]
     opts = [segment?: true, retry_in: &retry_in(state, &1, &2, &3)]
 
     case Subscription.attempt(state, fields, backoff, deadline, opts) do
@@ -414,10 +414,6 @@ defmodule Pulsar.Consumer.StreamWorker do
   defp bucket_dispatch(ranges) do
     %Binary.KeySharedMeta{keySharedMode: :STICKY, hashRanges: ranges, entryBucketDispatch: true}
   end
-
-  # A legacy segment topic is a persistent:// topic the controller manages.
-  defp managed_metadata("persistent://" <> _), do: [%Binary.KeyValue{key: "__pulsar.v5.managed", value: "true"}]
-  defp managed_metadata(_topic), do: []
 
   ## Delivery
 

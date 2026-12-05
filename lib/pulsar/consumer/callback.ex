@@ -201,6 +201,8 @@ defmodule Pulsar.Consumer.Callback do
 
   In a queue or stream consumer, each process consumes one segment:
   `:topic` is the `segment://` topic backing it, `:segment` its id, and `:partition` is `nil`.
+  A legacy segment, which wraps a regular topic or one of its partitions, has that
+  `persistent://` topic as its `:topic`.
   Segments come and go as the topic is split and merged, so a segment id is not a stable key the
   way a partition index is. See the [Scalable Topics](scalable_topics.md) guide.
 
@@ -239,7 +241,8 @@ defmodule Pulsar.Consumer.Callback do
   `reached_end_of_topic/1` is called when the consumer has read to the end of a topic that
   has been terminated, meaning no further message will ever be published to it. A segment of a
   scalable topic that is sealed by a split or merge is not reported: the topic continues in the
-  segments that replaced it. The default
+  segments that replaced it. Nor is the end of a regular topic a queue consumer reads, which a
+  migration terminates as it seals it. The default
   implementation keeps the consumer running, which is what a partitioned consumer wants:
   each partition reaches its end separately, and the others still have messages to deliver.
 

@@ -238,34 +238,44 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     assert 2 |> started_segments() |> Map.keys() |> Enum.sort() == [0, 1]
   end
 
-  test "a segment's worker finishes normally once the segment's topic is gone", %{topic: base_topic} do
-    topic = base_topic <> "-gone"
+  # A sealed legacy segment's topic is a persistent:// one, which the broker deletes as it deletes
+  # a segment's.
+  for {kind, suffix} <- [segment: "-gone", legacy: "-gone-legacy"] do
+    test "a #{kind} segment's worker finishes normally once the segment's topic is gone", %{topic: base_topic} do
+      topic = base_topic <> unquote(suffix)
 
-    opts =
-      [
-        topic: topic,
-        consumer_type: :queue,
-        subscription_name: "gone-sub",
-        callback_module: DummyConsumer,
-        client: @client
-      ]
-      |> Options.validate!()
-      |> Options.to_worker_options()
-      |> Keyword.merge(
-        topic: Pulsar.Topic.segment(topic, 0x0000, 0xFFFF, 0),
-        base_topic: topic,
-        partition: nil,
-        segment: 0,
-        force_create_topic: false,
-        name: "gone-segment-0-1",
-        connection_slot: 0,
-        init_args: [forward_to: self()]
-      )
+      segment_topic =
+        case unquote(kind) do
+          :segment -> Pulsar.Topic.segment(topic, 0x0000, 0xFFFF, 0)
+          :legacy -> Pulsar.Topic.partition(String.replace_prefix(topic, "topic://", "persistent://"), 0)
+        end
 
-    {:ok, worker} = GenServer.start(Worker, opts)
-    ref = Process.monitor(worker)
+      opts =
+        [
+          topic: topic,
+          consumer_type: :queue,
+          subscription_name: "gone-sub",
+          callback_module: DummyConsumer,
+          client: @client
+        ]
+        |> Options.validate!()
+        |> Options.to_worker_options()
+        |> Keyword.merge(
+          topic: segment_topic,
+          base_topic: topic,
+          partition: nil,
+          segment: 0,
+          force_create_topic: false,
+          name: "gone-segment-0-1",
+          connection_slot: 0,
+          init_args: [forward_to: self()]
+        )
 
-    assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 10_000
+      {:ok, worker} = GenServer.start(Worker, opts)
+      ref = Process.monitor(worker)
+
+      assert_receive {:DOWN, ^ref, :process, ^worker, :normal}, 10_000
+    end
   end
 
   # A migration seals each partition as a legacy segment that wraps it, keeping the subscription's
@@ -297,6 +307,108 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
     since = receive_messages(length(@payloads))
     assert since |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
     assert since |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [2, 3]
+  end
+
+  test "consumes a partitioned regular topic, one worker per partition", %{topic: base_topic} do
+    topic = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-regular"
+    :ok = System.create_topic(topic, 2)
+    start_consumer(topic, "regular-sub")
+
+    started = started_segments(2)
+    assert Enum.map(0..1, &started[&1].topic) == [Pulsar.Topic.partition(topic, 0), Pulsar.Topic.partition(topic, 1)]
+
+    publish_keyed(topic, @payloads)
+    deliveries = receive_messages(length(@payloads))
+    assert deliveries |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    assert deliveries |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [0, 1]
+  end
+
+  test "consumes a non-partitioned regular topic named without its scheme", %{topic: base_topic} do
+    regular = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-short"
+    :ok = System.create_topic(regular)
+    topic = String.replace_prefix(regular, "persistent://", "")
+    start_consumer(topic, "short-sub")
+
+    assert %{0 => %{topic: ^regular, base_topic: ^topic}} = started_segments(1)
+
+    publish(regular, @payloads)
+    assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+  end
+
+  test "creates a missing regular topic", %{topic: base_topic} do
+    regular = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-missing"
+    start_consumer(regular, "missing-sub")
+    assert %{0 => %{topic: ^regular}} = started_segments(1)
+
+    publish(regular, @payloads)
+    assert @payloads |> length() |> receive_messages() |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+  end
+
+  # The broker answers for a missing regular topic as for an empty non-partitioned one, so it is
+  # the worker that finds it missing, as a classic consumer's does.
+  test "gives up on a missing regular topic with force_create_topic: false", %{topic: base_topic, broker: broker} do
+    regular = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-not-created"
+    client = Utils.start_isolated_client(:queue_not_created, broker)
+
+    {:ok, consumer} =
+      Consumer.start(regular, "not-created-sub", DummyConsumer,
+        consumer_type: :queue,
+        client: client,
+        force_create_topic: false
+      )
+
+    ref = Process.monitor(consumer)
+    assert_receive {:DOWN, ^ref, :process, ^consumer, :shutdown}, 5_000
+    refute consumer in Pulsar.Client.consumers(client)
+  end
+
+  # The Java CLI publishes the backlog: it closes its producer before it exits, so no client that
+  # is not V5-managed is attached by the time the migration runs.
+  test "keeps consuming a regular topic through its migration, which it does not hold up", %{topic: base_topic} do
+    topic = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-migrating"
+    :ok = System.create_topic(topic, 2)
+    start_consumer(topic, "migrating-sub")
+    %{0 => _, 1 => _} = started_segments(2)
+
+    :ok = System.produce_messages(topic, Enum.map(@payloads, &{&1, &1}))
+    before = receive_messages(length(@payloads))
+    assert before |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+
+    :ok = System.migrate_topic(topic)
+    # The migration seals the legacy segments, whose consumers start again as sealed ones'.
+    started = started_segments(4)
+    assert started |> Map.keys() |> Enum.sort() == [0, 1, 2, 3]
+
+    scalable = String.replace_prefix(topic, "persistent://", "topic://")
+    publish_keyed(scalable, @payloads)
+    since = receive_messages(length(@payloads))
+    assert since |> Enum.map(& &1.payload) |> Enum.sort() == @payloads
+    assert since |> Enum.map(& &1.segment) |> Enum.uniq() |> Enum.sort() == [2, 3]
+  end
+
+  test "a classic consumer on a regular topic holds up its migration", %{topic: base_topic} do
+    topic = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-held"
+    :ok = System.create_topic(topic, 2)
+    start_consumer(topic, "held-sub", consumer_type: :classic)
+
+    error = assert_raise RuntimeError, fn -> System.migrate_topic(topic) end
+    assert error.message =~ "legacy v4 client connection(s) still attached"
+  end
+
+  # The broker pushes no new layout when a regular topic gains partitions: the migration's is the
+  # first to wrap them.
+  test "consumes a partition added before a migration once the migration wraps it", %{topic: base_topic} do
+    topic = String.replace_prefix(base_topic, "topic://", "persistent://") <> "-grown"
+    :ok = System.create_topic(topic, 2)
+    start_consumer(topic, "grown-sub")
+    %{0 => _, 1 => _} = started_segments(2)
+
+    :ok = System.update_partitions(topic, 3)
+    :ok = System.migrate_topic(topic)
+
+    started = started_segments(6)
+    assert started[2].topic == Pulsar.Topic.partition(topic, 2)
+    assert started |> Map.keys() |> Enum.sort() == [0, 1, 2, 3, 4, 5]
   end
 
   # Without keys, so each goes to whichever active segment the producer picks.
