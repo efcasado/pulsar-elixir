@@ -29,6 +29,7 @@ defmodule Pulsar.Integration.Topology.ScalableTopicsTest do
       :ok = System.create_scalable_topic(topic, 2)
 
       assert %{"epoch" => 0, "segments" => segments} = System.scalable_topic_metadata(topic)
+      assert segments |> Map.values() |> Enum.count(&(&1["state"] == "ACTIVE")) == 2
       assert %{"state" => "ACTIVE"} = segments[0]
       assert %{"start" => 0x0000, "end" => 0x7FFF} = segments[0]["hashRange"]
       assert %{"state" => "ACTIVE"} = segments[1]
