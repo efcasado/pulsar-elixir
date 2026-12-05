@@ -11,6 +11,7 @@ defmodule Pulsar.Producer.BatchTest do
 
   @deliver_at_time 1_900_000_000_000
   @payload_of_60_bytes String.duplicate("x", 60)
+  # The broker divides each segment's entry hashes into four equal buckets.
   @entry_bucket_splits [16_384, 32_768, 49_152]
 
   setup do

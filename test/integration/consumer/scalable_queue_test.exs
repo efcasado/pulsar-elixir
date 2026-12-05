@@ -18,6 +18,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   describe "a scalable topic" do
     test "consumes each segment with its own worker", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-segments", "topic")
+      # A segment is named after its hash range and its id.
       lower_segment = System.topic(namespace, "scalable-queue-segments/0000-7fff-0", "segment")
       upper_segment = System.topic(namespace, "scalable-queue-segments/8000-ffff-1", "segment")
       :ok = System.create_scalable_topic(topic, 2)
@@ -363,6 +364,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       partition_0 = System.topic(namespace, "scalable-queue-grown-partition-0")
       partition_1 = System.topic(namespace, "scalable-queue-grown-partition-1")
       partition_2 = System.topic(namespace, "scalable-queue-grown-partition-2")
+      # The migration divides the hash range in three, one segment per partition.
       first_segment = System.topic(namespace, "scalable-queue-grown/0000-5554-3", "segment")
       second_segment = System.topic(namespace, "scalable-queue-grown/5555-aaa9-4", "segment")
       third_segment = System.topic(namespace, "scalable-queue-grown/aaaa-ffff-5", "segment")
