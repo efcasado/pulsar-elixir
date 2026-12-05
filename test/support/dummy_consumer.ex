@@ -16,9 +16,9 @@ defmodule Pulsar.Test.Support.DummyConsumer do
 
   The only thing it decides for itself is what to answer with: `fail_all: true` rejects every
   message, so redelivery and dead lettering have something to act on, and
-  `fail_once: :atomics.new(1, [])` rejects only the first message any of its workers receives,
-  so a replacement worker can take it again. `manual_ack: true` leaves every message for the
-  test to acknowledge. `finish_at_end_of_topic: true` finishes only the worker that receives the
+  `fail_once: :atomics.new(1, [])` rejects a single message, whichever of its workers handles one
+  first, so a replacement worker can take it again. `manual_ack: true` leaves every valid message
+  for the test to acknowledge. `finish_at_end_of_topic: true` finishes only the worker that receives the
   notification.
   `stop_at_end_of_topic: true` stops the whole consumer once a worker reaches the end of one,
   through `Pulsar.Consumer.stop/2`, the way a coordinator would.

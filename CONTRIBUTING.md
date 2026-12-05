@@ -62,19 +62,19 @@ Tests document how the library behaves, so write them to be read by someone new 
   it instead. Keep a one-line comment for a number whose origin the reader cannot see, such as a
   broker default.
 - Assert on what callers can observe: the messages `Pulsar.Test.Support.DummyConsumer` sends,
-  telemetry, and public functions. Read process state only when that state is the behavior under
-  test.
+  telemetry, and public functions. Assert on process state only when that state is the behavior
+  under test.
 - Name the values a test expects, such as the topics its workers start on and the messages each
   one receives.
 - Reuse and extend the modules in `test/support` before writing a fake of your own. Define a
   module inline only when it fakes the contract of the module under test.
 - Synchronize on messages, monitors, telemetry, or readiness functions, not on sleeps or polling.
-- Do not assert on an order the system does not guarantee. When expectations depend on how keys
-  hash, add a test that pins the hashes of the keys they use.
+- Do not assert on an order the system does not guarantee. When a test only means something if
+  its keys hash apart, assert that they do.
 - Start a resource that is expected to fail on a client of its own, with
   `Utils.start_isolated_client/2`, so its failure cannot reach other tests.
-- A change that makes a test easier to read keeps every assertion it had. Compare the test with
-  its previous version before submitting.
+- A change that makes a test easier to read keeps checking everything it checked. Compare the
+  test with its previous version before submitting.
 
 ## Conventional Commits
 
