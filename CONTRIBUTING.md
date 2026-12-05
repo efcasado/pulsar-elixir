@@ -53,6 +53,29 @@ help explain the change.
 Make sure new or existing tests cover behavior changes. Review the documentation and examples,
 and update them where needed.
 
+## Writing tests
+
+Tests document how the library behaves, so write them to be read by someone new to the feature.
+
+- Name each test for the behavior it checks, and each `describe` for its subject, such as
+  `"a sealed segment's worker"`. If a test needs a comment to be understood, rename or restructure
+  it instead. Keep a one-line comment for a number whose origin the reader cannot see, such as a
+  broker default.
+- Assert on what callers can observe: the messages `Pulsar.Test.Support.DummyConsumer` sends,
+  telemetry, and public functions. Read process state only when that state is the behavior under
+  test.
+- Name the values a test expects, such as the topics its workers start on and the messages each
+  one receives.
+- Reuse and extend the modules in `test/support` before writing a fake of your own. Define a
+  module inline only when it fakes the contract of the module under test.
+- Synchronize on messages, monitors, telemetry, or readiness functions, not on sleeps or polling.
+- Do not assert on an order the system does not guarantee. When expectations depend on how keys
+  hash, add a test that pins the hashes of the keys they use.
+- Start a resource that is expected to fail on a client of its own, with
+  `Utils.start_isolated_client/2`, so its failure cannot reach other tests.
+- A change that makes a test easier to read keeps every assertion it had. Compare the test with
+  its previous version before submitting.
+
 ## Conventional Commits
 
 We use [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) for commit
@@ -184,6 +207,7 @@ changes to tracked files, use `git diff HEAD --` in place of the branch diff. Us
 review_prompt='Challenge the proposed changes in the supplied diff. Look for
 regressions, edge cases, and gaps in test coverage. For OTP changes, read
 docs/architecture.md and check process ownership, restart behavior, and recovery.
+For test changes, check them against the Writing tests section of CONTRIBUTING.md.
 Return actionable findings with file and line references.'
 ```
 

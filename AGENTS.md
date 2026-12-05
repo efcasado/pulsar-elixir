@@ -159,11 +159,12 @@ Before handing off integration test changes, run the relevant integration direct
 the focused test. Isolated runs can miss randomized test-order dependencies and state retained
 by `setup_all`.
 
-Add or update tests for behavioral changes. Prefer externally observable behavior over internal
-tree assertions unless the tree itself is the behavior under test. For OTP and supervision changes,
-consider startup and shutdown, unexpected child termination, restart exhaustion, transient versus
-terminal errors, lookup races, branch or client restarts, stable logical identity, and isolation
-between consumer and producer branches.
+Add or update tests for behavioral changes, written as
+[Writing tests](CONTRIBUTING.md#writing-tests) describes. Prefer externally observable behavior
+over internal tree assertions unless the tree itself is the behavior under test. For OTP and
+supervision changes, consider startup and shutdown, unexpected child termination, restart
+exhaustion, transient versus terminal errors, lookup races, branch or client restarts, stable
+logical identity, and isolation between consumer and producer branches.
 
 Avoid tests whose correctness depends mainly on arbitrary sleeps. Prefer messages, monitors,
 telemetry, readiness functions, or other observable synchronization.
