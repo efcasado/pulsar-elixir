@@ -52,7 +52,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     :ok = System.create_scalable_topic(topic, 1)
 
     start_consumer(topic, "test", ManualAck, name: :first)
-    assert_receive {:consumer_started, exclusive_worker, %{subscription_type: :exclusive}}, @receive_timeout
+    assert_receive {:consumer_started, exclusive_worker, %{segment: 0, subscription_type: :exclusive}}, @receive_timeout
     publish(topic, [{"key", "before-rebalance"}])
     assert_receive {:consumer, ^exclusive_worker, %{payload: "before-rebalance"} = unacknowledged}, @receive_timeout
     ref = Process.monitor(exclusive_worker)
@@ -67,8 +67,9 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     :ok = Consumer.ack(exclusive_worker, unacknowledged.message_id)
     assert_receive {:DOWN, ^ref, :process, ^exclusive_worker, :shutdown}, @receive_timeout
-    assert_receive {:consumer_started, shared_worker_1, %{subscription_type: :key_shared}}, @receive_timeout
-    assert_receive {:consumer_started, shared_worker_2, %{subscription_type: :key_shared}}, @receive_timeout
+    assert_receive {:consumer_started, shared_worker_1, %{segment: 0, subscription_type: :key_shared}}, @receive_timeout
+    assert_receive {:consumer_started, shared_worker_2, %{segment: 0, subscription_type: :key_shared}}, @receive_timeout
+    refute shared_worker_1 == shared_worker_2
 
     publish(topic, [{"key", "first"}, {"key", "second"}])
     assert_receive {:consumer, worker, first}, @receive_timeout
@@ -76,6 +77,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     assert worker in [shared_worker_1, shared_worker_2]
     assert {first.payload, second.payload} == {"first", "second"}
+    assert :ok = Consumer.ack(worker, second.message_id)
     refute_receive {:consumer, _worker, %{payload: "before-rebalance"}}, 300
   end
 
@@ -93,8 +95,9 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     refute_receive {:consumer, _worker, %{payload: "after-split"}}, 500
 
     :ok = Consumer.ack(predecessor_worker, before_split.message_id)
-    assert_receive {:consumer, successor_worker, %{payload: "after-split"}}, @receive_timeout
+    assert_receive {:consumer, successor_worker, %{payload: "after-split"} = after_split}, @receive_timeout
     refute successor_worker == predecessor_worker
+    assert :ok = Consumer.ack(successor_worker, after_split.message_id)
   end
 
   test "replays a failed delivery before the next message for its key, without logging its payload",
@@ -115,6 +118,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
                        @receive_timeout
 
         assert_receive {:consumer_started, replacement_worker, %{segment: 0}}, @receive_timeout
+        refute replacement_worker == failing_worker
         assert_receive {:consumer, ^replacement_worker, replayed}, @receive_timeout
         assert_receive {:consumer, ^replacement_worker, %{payload: "second"}}, @receive_timeout
 
