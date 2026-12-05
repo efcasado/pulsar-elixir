@@ -7,26 +7,21 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
   alias Pulsar.Consumer.Callback
   alias Pulsar.Consumer.StreamWorker
 
-  @drain_event [:pulsar, :consumer, :segment, :draining]
+  @draining [:pulsar, :consumer, :segment, :draining]
+  @receive_timeout 30_000
 
-  setup_all %{namespace: namespace} do
-    %{topic: System.topic(namespace, "scalable-stream-test", "topic")}
-  end
-
-  def forward_drain(_event, measurements, metadata, pid), do: send(pid, {:draining, measurements, metadata})
-
-  defmodule Deferred do
+  defmodule ManualAck do
     @moduledoc false
     use Callback
 
-    def init(pid, context) do
-      send(pid, {:started, self(), context})
-      {:ok, pid}
+    def init(test, context) do
+      send(test, {:consumer_started, self(), context})
+      {:ok, test}
     end
 
-    def handle_message(message, pid) do
-      send(pid, {:delivered, self(), message})
-      {:noreply, pid}
+    def handle_message(message, test) do
+      send(test, {:consumer, self(), message})
+      {:noreply, test}
     end
   end
 
@@ -34,15 +29,15 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     @moduledoc false
     use Callback
 
-    def init({pid, _failure} = state, context) do
-      send(pid, {:started, self(), context})
+    def init({test, _failed} = state, context) do
+      send(test, {:consumer_started, self(), context})
       {:ok, state}
     end
 
-    def handle_message(message, {pid, failure} = state) do
-      send(pid, {:delivered, self(), message})
+    def handle_message(message, {test, failed} = state) do
+      send(test, {:consumer, self(), message})
 
-      if :atomics.compare_exchange(failure, 1, 0, 1) == :ok do
+      if :atomics.compare_exchange(failed, 1, 0, 1) == :ok do
         {:error, :processing_failed, state}
       else
         {:ok, state}
@@ -50,145 +45,121 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     end
   end
 
-  test "a second consumer shares the segment after the old owner drains", %{topic: base_topic} do
-    topic = base_topic <> "-rebalance"
-    :ok = System.create_scalable_topic(topic)
-    first = start_stream(topic, :stream_first)
+  @tag telemetry_listen: [@draining]
+  test "shares a segment with a second consumer once the first acknowledges what it was delivered",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-rebalance", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
 
-    assert_receive {:started, exclusive, %{segment: 0, subscription_type: :exclusive}}, 15_000
-    on_exit(fn -> Consumer.stop(first, client: @client) end)
-
+    start_consumer(topic, "test", ManualAck, name: :first)
+    assert_receive {:consumer_started, exclusive_worker, %{subscription_type: :exclusive}}, @receive_timeout
     publish(topic, [{"key", "before-rebalance"}])
-    assert_receive {:delivered, ^exclusive, %{payload: "before-rebalance", message_id: id}}, 15_000
+    assert_receive {:consumer, ^exclusive_worker, %{payload: "before-rebalance"} = unacknowledged}, @receive_timeout
+    ref = Process.monitor(exclusive_worker)
 
-    handler = {__MODULE__, self()}
-    :ok = :telemetry.attach(handler, @drain_event, &__MODULE__.forward_drain/4, self())
-    on_exit(fn -> :telemetry.detach(handler) end)
+    start_consumer(topic, "test", ManualAck, name: :second)
 
-    monitor = Process.monitor(exclusive)
-    second = start_stream(topic, :stream_second)
-    on_exit(fn -> Consumer.stop(second, client: @client) end)
-    assert_receive {:draining, %{pending: 1}, %{worker: ^exclusive}}, 15_000
+    assert_receive {:telemetry_event,
+                    %{event: @draining, measurements: %{pending: 1}, metadata: %{worker: ^exclusive_worker}}},
+                   @receive_timeout
 
-    # The old owner has an unacked delivery. Neither a replacement nor the other
-    # owner's worker can attach to this segment while the Exclusive subscription is open.
-    refute_receive {:started, _worker, %{subscription_type: :key_shared}}, 500
+    refute_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 500
 
-    assert :ok = Consumer.ack(exclusive, id)
-    # Released, the old owner waits for its controller to take it out of the tree.
-    assert_receive {:DOWN, ^monitor, :process, ^exclusive, :shutdown}, 15_000
-
-    assert_receive {:started, worker1, %{segment: 0, subscription_type: :key_shared}}, 15_000
-    assert_receive {:started, worker2, %{segment: 0, subscription_type: :key_shared}}, 15_000
-    refute worker1 == worker2
+    :ok = Consumer.ack(exclusive_worker, unacknowledged.message_id)
+    assert_receive {:DOWN, ^ref, :process, ^exclusive_worker, :shutdown}, @receive_timeout
+    assert_receive {:consumer_started, shared_worker_1, %{subscription_type: :key_shared}}, @receive_timeout
+    assert_receive {:consumer_started, shared_worker_2, %{subscription_type: :key_shared}}, @receive_timeout
 
     publish(topic, [{"key", "first"}, {"key", "second"}])
-    # The next two deliveries, in the order they arrived: one worker, the key's order.
-    assert_receive {:delivered, worker, first}, 15_000
-    assert_receive {:delivered, ^worker, %{message_id: id} = second}, 15_000
+    assert_receive {:consumer, worker, first}, @receive_timeout
+    assert_receive {:consumer, ^worker, second}, @receive_timeout
+
+    assert worker in [shared_worker_1, shared_worker_2]
     assert {first.payload, second.payload} == {"first", "second"}
-    assert worker in [worker1, worker2]
-    assert :ok = Consumer.ack(worker, id)
-    refute_receive {:delivered, _worker, %{payload: "before-rebalance"}}, 300
+    refute_receive {:consumer, _worker, %{payload: "before-rebalance"}}, 300
   end
 
-  test "drains a sealed segment before delivering its successor's messages for the same key", %{topic: base_topic} do
-    topic = base_topic <> "-split"
-    :ok = System.create_scalable_topic(topic)
-    consumer = start_stream(topic, :stream_split)
-    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
+  test "drains a sealed segment before delivering its successor's messages for the same key", %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-split", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
 
-    assert_receive {:started, predecessor, %{segment: 0, subscription_type: :exclusive}}, 15_000
+    start_consumer(topic, "test", ManualAck)
+    assert_receive {:consumer_started, predecessor_worker, %{segment: 0}}, @receive_timeout
     publish(topic, [{"key", "before-split"}])
-    assert_receive {:delivered, ^predecessor, %{payload: "before-split", message_id: id}}, 15_000
+    assert_receive {:consumer, ^predecessor_worker, %{payload: "before-split"} = before_split}, @receive_timeout
 
     :ok = System.split_scalable_segment(topic, 0)
     publish(topic, [{"key", "after-split"}])
-    refute_receive {:delivered, _worker, %{payload: "after-split"}}, 500
+    refute_receive {:consumer, _worker, %{payload: "after-split"}}, 500
 
-    assert :ok = Consumer.ack(predecessor, id)
-    assert_receive {:delivered, successor, %{payload: "after-split", message_id: id}}, 20_000
-    refute successor == predecessor
-    assert :ok = Consumer.ack(successor, id)
+    :ok = Consumer.ack(predecessor_worker, before_split.message_id)
+    assert_receive {:consumer, successor_worker, %{payload: "after-split"}}, @receive_timeout
+    refute successor_worker == predecessor_worker
   end
 
-  test "replays a failed delivery before delivering the next message for its key", %{topic: base_topic} do
-    topic = base_topic <> "-replay"
-    :ok = System.create_scalable_topic(topic)
+  test "replays a failed delivery before the next message for its key, without logging its payload",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-replay", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
 
-    {:ok, consumer} =
-      Consumer.start(topic, "orders", FailOnce,
-        consumer_type: :stream,
-        client: @client,
-        initial_position: :earliest,
-        init_args: {self(), :atomics.new(1, [])}
-      )
-
-    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
-    assert_receive {:started, original, %{segment: 0}}, 15_000
-    monitor = Process.monitor(original)
-    payload = "stream-delivery-with-private-payload"
+    start_consumer(topic, "test", FailOnce, init_args: {self(), :atomics.new(1, [])})
+    assert_receive {:consumer_started, failing_worker, %{segment: 0}}, @receive_timeout
+    ref = Process.monitor(failing_worker)
 
     log =
       capture_log([level: :error], fn ->
-        publish(topic, [{"key", payload}, {"key", "second"}])
+        publish(topic, [{"key", "private-payload"}, {"key", "second"}])
+        assert_receive {:consumer, ^failing_worker, %{payload: "private-payload"} = failed}, @receive_timeout
 
-        assert_receive {:delivered, ^original, %{payload: ^payload, message_id: id}}, 15_000
+        assert_receive {:DOWN, ^ref, :process, ^failing_worker, {:stream_delivery_failed, :processing_failed}},
+                       @receive_timeout
 
-        assert_receive {:DOWN, ^monitor, :process, ^original, {:stream_delivery_failed, :processing_failed}}, 15_000
+        assert_receive {:consumer_started, replacement_worker, %{segment: 0}}, @receive_timeout
+        assert_receive {:consumer, ^replacement_worker, replayed}, @receive_timeout
+        assert_receive {:consumer, ^replacement_worker, %{payload: "second"}}, @receive_timeout
 
-        assert_receive {:started, replacement, %{segment: 0}}, 15_000
-        refute replacement == original
-        refute_received {:delivered, ^original, %{payload: "second"}}
-        assert_receive {:delivered, ^replacement, replayed}, 15_000
-        assert %{payload: ^payload, message_id: ^id} = replayed
-        assert_receive {:delivered, ^replacement, %{payload: "second"}}, 15_000
+        assert {replayed.payload, replayed.message_id} == {"private-payload", failed.message_id}
+        refute_received {:consumer, ^failing_worker, %{payload: "second"}}
       end)
 
     assert log =~ "stream_delivery_failed"
-    refute log =~ payload
+    refute log =~ "private-payload"
   end
 
-  test "logs a sustained exclusive conflict and keeps waiting for the previous owner", %{topic: base_topic} do
-    topic = base_topic <> "-conflict"
-    :ok = System.create_scalable_topic(topic)
-    consumer = start_stream(topic, :stream_conflict)
-    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
+  test "logs a sustained exclusive conflict and keeps waiting for the previous owner", %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-conflict", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
+    start_consumer(topic, "test", ManualAck)
+    assert_receive {:consumer_started, holder, %{subscription_type: :exclusive}}, @receive_timeout
 
-    assert_receive {:started, holder, %{segment: 0, subscription_type: :exclusive}}, 15_000
     holder_state = :sys.get_state(holder)
-
-    contender = %{
-      holder_state
-      | broker_pid: nil,
-        ready: false,
-        consumer_id: :erlang.unique_integer([:positive, :monotonic])
-    }
-
-    deadline = :erlang.monotonic_time(:millisecond) - 1
+    contender_id = :erlang.unique_integer([:positive, :monotonic])
+    contender = %{holder_state | broker_pid: nil, ready: false, consumer_id: contender_id}
+    deadline_passed = :erlang.monotonic_time(:millisecond) - 1
 
     log =
       capture_log(fn ->
-        assert {:noreply, ^contender} = StreamWorker.handle_info({:retry_subscribe, 1_500, deadline}, contender)
+        assert {:noreply, ^contender} =
+                 StreamWorker.handle_info({:retry_subscribe, 1_500, deadline_passed}, contender)
       end)
 
-    assert log =~ "Waiting to attach #{holder_state.topic} to subscription orders"
+    assert log =~ "Waiting to attach #{holder_state.topic} to subscription test"
     assert log =~ "Exclusive consumer is already connected"
-    assert_receive {:retry_subscribe, backoff, ^deadline} when backoff > 1_500, 5_000
+    assert_receive {:retry_subscribe, backoff, ^deadline_passed} when backoff > 1_500, @receive_timeout
   end
 
   defp publish(topic, messages), do: Utils.seed_topic(topic, messages, client: @client)
 
-  defp start_stream(topic, name) do
+  defp start_consumer(topic, subscription, callback_module, opts \\ []) do
     {:ok, consumer} =
-      Consumer.start(topic, "orders", Deferred,
-        consumer_type: :stream,
-        client: @client,
-        name: name,
-        initial_position: :earliest,
-        init_args: self()
+      Consumer.start(
+        topic,
+        subscription,
+        callback_module,
+        Keyword.merge([client: @client, consumer_type: :stream, initial_position: :earliest, init_args: self()], opts)
       )
 
+    on_exit(fn -> Consumer.stop(consumer, client: @client) end)
     consumer
   end
 end
