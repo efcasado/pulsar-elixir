@@ -72,7 +72,13 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp start_producer(answers) do
-    start_root(SegmentWorker, :producers, answers, [send_timeout: 30_000, max_pending_messages: 10], [])
+    start_root(
+      SegmentWorker,
+      :producers,
+      answers,
+      [producer_type: :scalable, send_timeout: 30_000, max_pending_messages: 10],
+      []
+    )
   end
 
   defp start_root(worker, kind, answers, opts, controller_opts) do
@@ -97,6 +103,9 @@ defmodule Pulsar.Topology.ScalableTest do
   defp router(root), do: Topology.router(root)
 
   defp routed(root), do: root |> router() |> :sys.get_state() |> Map.fetch!(:segments) |> Map.keys() |> Enum.sort()
+
+  defp ranges(root),
+    do: root |> router() |> :sys.get_state() |> Map.fetch!(:segments) |> Enum.map(&elem(&1, 1).range) |> Enum.sort()
 
   defp controller(root) do
     [pid] = for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
@@ -853,6 +862,39 @@ defmodule Pulsar.Topology.ScalableTest do
                [{0, 1_000}, {1, 1_000}]
     end
 
+    test "tells its router the partitions of a regular topic, until a migration seals them" do
+      regular = "persistent://public/default/orders"
+      broker = fake_broker()
+      opts = [topic: regular, producer_type: :scalable, send_timeout: 30_000, max_pending_messages: 10]
+      {root, controller} = start_root(SegmentWorker, :producers, [{:ok, broker, 1}], opts, [])
+      partitions = for index <- 0..1, do: Pulsar.Topic.partition(regular, index)
+
+      push(controller, broker, update(1, 0, Enum.with_index(partitions, &legacy(&2, &1, :ACTIVE, 1_000))))
+      assert :ok = Topology.await_ready(root, 1_000)
+      assert ranges(root) == [{:partition, 0}, {:partition, 1}]
+
+      sealed = Enum.with_index(partitions, &legacy(&2, &1, :SEALED, 5_000))
+      push(controller, broker, update(1, 1, sealed ++ [segment(2, 0x0000, 0x7FFF), segment(3, 0x8000, 0xFFFF)]))
+      assert ranges(root) == [{0x0000, 0x7FFF}, {0x8000, 0xFFFF}]
+    end
+
+    # Both have epoch 0: the session's first snapshot, overtaken by the migration, comes last.
+    test "watches again a layout from before a migration it has applied" do
+      regular = "persistent://public/default/orders"
+      broker = fake_broker()
+      opts = [topic: regular, producer_type: :scalable, send_timeout: 30_000, max_pending_messages: 10]
+      {root, controller} = start_root(SegmentWorker, :producers, [{:ok, broker, 1}, {:ok, broker, 2}], opts, [])
+      assert_receive {:watched, ^regular, ^controller, _opts, _answer}
+
+      migrated = [legacy(0, regular, :SEALED, 5_000), segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)]
+      push(controller, broker, update(1, 0, migrated))
+      assert ranges(root) == [{0x0000, 0x7FFF}, {0x8000, 0xFFFF}]
+
+      push(controller, broker, update(1, 0, [legacy(0, regular, :ACTIVE, 1_000)]))
+      assert_receive {:watched, @topic, ^controller, _opts, _answer}, 1_000
+      assert ranges(root) == [{0x0000, 0x7FFF}, {0x8000, 0xFFFF}]
+    end
+
     test "gives each segment's worker the entry buckets its layout splits it into" do
       broker = fake_broker()
       {root, controller} = start_producer([{:ok, broker, 1}])
@@ -900,7 +942,7 @@ defmodule Pulsar.Topology.ScalableTest do
     test "logs that it is ready once, not on each layout" do
       broker = fake_broker()
 
-      opts = [topic: @topic <> "-ready", send_timeout: 30_000, max_pending_messages: 10]
+      opts = [topic: @topic <> "-ready", producer_type: :scalable, send_timeout: 30_000, max_pending_messages: 10]
       {root, controller} = start_root(SegmentWorker, :producers, [{:ok, broker, 1}], opts, [])
 
       log = capture_log(fn -> push(controller, broker, update(1, 0, [segment(0, 0x0000, 0xFFFF)])) end)

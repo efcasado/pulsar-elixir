@@ -9,6 +9,18 @@ defmodule Pulsar.Producer.Options do
       required: true,
       doc: "Topic to publish to."
     ],
+    producer_type: [
+      type: {:in, [:classic, :scalable]},
+      type_doc: "`:classic | :scalable`",
+      default: :classic,
+      doc: """
+      How the producer publishes. `:classic` publishes to each partition of a topic, or to a
+      non-partitioned one. `:scalable` publishes to a Pulsar 5 scalable topic (`topic://`), which
+      needs it. Given for a regular `persistent://` topic, or one without a scheme, it publishes
+      to it through the scalable path, so that it keeps publishing when the topic is migrated to a
+      scalable one: see [Migrating Regular Topics](scalable_topics.md#migrating-regular-topics).
+      """
+    ],
     client: [
       type: :atom,
       default: :default,
@@ -101,8 +113,8 @@ defmodule Pulsar.Producer.Options do
       suits a small key space: `:batch_size` caps the whole batch, so mostly unique keys leave
       an entry per message and batching only adds overhead.
 
-      A scalable topic (`topic://`) batches by entry bucket instead, and takes only `:default`:
-      see the [Scalable Topics](scalable_topics.md) guide.
+      A scalable producer batches by entry bucket instead, and takes only `:default`: see the
+      [Scalable Topics](scalable_topics.md) guide.
       """
     ],
     flush_interval: [
@@ -211,16 +223,37 @@ defmodule Pulsar.Producer.Options do
     end
   end
 
-  # A segment topic is one segment of a scalable topic, which only the broker routes to.
+  # A segment topic is one segment of a scalable topic, which only the broker routes to. A
+  # scalable topic is published to through the scalable path, whether or not the type says so.
   defp validate_topic(opts) do
     topic = Keyword.fetch!(opts, :topic)
 
-    cond do
-      Pulsar.Topic.segment?(topic) ->
-        refuse(:topic, topic, "a segment topic (segment://) belongs to a scalable topic: publish to that topic:// topic")
+    if Pulsar.Topic.segment?(topic),
+      do:
+        refuse(:topic, topic, "a segment topic (segment://) belongs to a scalable topic: publish to that topic:// topic"),
+      else: validate_type(opts, topic, Pulsar.Topic.scalable?(topic), Keyword.fetch!(opts, :producer_type))
+  end
 
-      Pulsar.Topic.scalable?(topic) ->
-        validate_scalable(opts)
+  defp validate_type(_opts, _topic, true = _scalable?, :classic) do
+    refuse(:producer_type, :classic, "a scalable topic (topic://) is published to with producer_type: :scalable")
+  end
+
+  defp validate_type(opts, _topic, true, :scalable), do: validate_scalable(opts)
+
+  defp validate_type(opts, topic, false, :scalable) do
+    with {:ok, opts} <- validate_regular(opts, topic), do: validate_scalable(opts)
+  end
+
+  defp validate_type(opts, _topic, false, :classic), do: {:ok, opts}
+
+  # The broker serves a regular topic through the scalable path for a whole persistent topic only.
+  defp validate_regular(opts, topic) do
+    cond do
+      String.starts_with?(topic, "non-persistent://") ->
+        refuse(:topic, topic, "a non-persistent topic has no scalable form: leave out producer_type: :scalable")
+
+      Regex.match?(~r/-partition-(0|[1-9]\d*)$/, topic) ->
+        refuse(:topic, topic, "a scalable producer publishes to a whole regular topic, not one of its partitions")
 
       true ->
         {:ok, opts}
@@ -231,20 +264,21 @@ defmodule Pulsar.Producer.Options do
   # segment, which an exclusive access mode would make one producer per segment rather than per
   # topic. It batches by entry bucket, so that a batch never mixes the buckets a stream consumer
   # can be assigned, rather than by the batch builder. The chunks of a message without a key would
-  # fall in different entry buckets, so a stream consumer could not put them back together.
+  # fall in different entry buckets, so a stream consumer could not put them back together. A
+  # regular topic is routed by the broker's layout too, as its partitioned producers route it.
   defp validate_scalable(opts) do
     cond do
       opts[:hashing_scheme] != Hash.default_scheme() ->
-        refuse(:hashing_scheme, opts[:hashing_scheme], "a scalable topic (topic://) routes keys by its own hash")
+        refuse(:hashing_scheme, opts[:hashing_scheme], "a scalable producer routes keys by the topic's own hash")
 
       opts[:access_mode] != :shared ->
-        refuse(:access_mode, opts[:access_mode], "a scalable topic (topic://) is published to with :shared access only")
+        refuse(:access_mode, opts[:access_mode], "a scalable producer publishes with :shared access only")
 
       opts[:batch_enabled] and opts[:batch_builder] != :default ->
-        refuse(:batch_builder, opts[:batch_builder], "a scalable topic (topic://) batches by entry bucket")
+        refuse(:batch_builder, opts[:batch_builder], "a scalable producer batches by entry bucket")
 
       opts[:chunking_enabled] ->
-        refuse(:chunking_enabled, true, "chunking is not supported on a scalable topic (topic://) yet")
+        refuse(:chunking_enabled, true, "chunking is not supported by a scalable producer yet")
 
       true ->
         {:ok, opts}

@@ -1,8 +1,9 @@
 defmodule Pulsar.Producer.Router do
   @moduledoc false
 
-  # Routes the sends of a producer on a Pulsar 5 scalable topic (`topic://`) to the workers of its
-  # segments, as the Java client's ScalableTopicProducer does.
+  # Routes the sends of a scalable producer to the workers of its topic's segments, as the Java
+  # client's ScalableTopicProducer does. A regular topic's partitions are segments too, until it is
+  # migrated: see route/2.
   #
   # Every send goes through this one process, so a send and a change of layout are never
   # concurrent: each send is routed by the layout in force when this process takes it. That is
@@ -37,8 +38,9 @@ defmodule Pulsar.Producer.Router do
     :controller,
     :timer,
     {:layout?, false},
-    # Each active segment by {id, created_at}: its hash range, its supervisor, and its worker
-    # once found, with a monitor on it.
+    # Each active segment by {id, created_at}: its range, its supervisor, and its worker once
+    # found, with a monitor on it. A range is the segment's hash range, or `{:partition, index}`
+    # for a partition of a regular topic.
     {:segments, %{}},
     # Each sealed segment whose worker has not handed back yet, by its worker.
     {:draining, %{}},
@@ -81,7 +83,7 @@ defmodule Pulsar.Producer.Router do
   end
 
   def handle_cast({:route, payload, opts, from, caller}, state) do
-    send = %{from: from, caller: caller, payload: payload, opts: opts, hash: hash(opts), taken_at: now()}
+    send = %{from: from, caller: caller, payload: payload, opts: opts, key: opts[:partition_key], taken_at: now()}
     {:noreply, state |> dispatch(send) |> schedule_expiry()}
   end
 
@@ -155,7 +157,7 @@ defmodule Pulsar.Producer.Router do
   # worker is restarting. Sends with the same key are routed alike at any one moment, and those
   # that wait are released in order, so a key's messages keep the order this process took them in.
   defp dispatch(state, send) do
-    case route(state, send.hash) do
+    case route(state, send.key) do
       {:ok, worker} -> forward(state, worker, send)
       :wait -> hold(state, send)
     end
@@ -168,9 +170,21 @@ defmodule Pulsar.Producer.Router do
     end
   end
 
-  defp route(state, hash) do
+  # A key picks a partition of a regular topic as a classic producer's default routing does, and
+  # keeps it when a producer turns scalable. The ranges the broker gives the partitions are not
+  # where their keys are, so any partition may hold a key's earlier messages. The broker makes
+  # them sealed segments at once when it migrates the topic, so they are never active beside
+  # segments of its own, and while one is still handed back, every key waits.
+  defp route(state, key) do
+    hash = Hash.segment_hash(key)
     draining? = Enum.any?(state.draining, fn {_worker, %{range: range}} -> covers?(range, hash) end)
-    segment = Enum.find_value(state.segments, fn {_key, segment} -> covers?(segment.range, hash) && segment end)
+
+    owns? =
+      if state.segments != %{} and Enum.all?(state.segments, &match?({_key, %{range: {:partition, _index}}}, &1)),
+        do: &(&1 == {:partition, Hash.partition(:murmur3_32, key, map_size(state.segments))}),
+        else: &covers?(&1, hash)
+
+    segment = Enum.find_value(state.segments, fn {_key, segment} -> owns?.(segment.range) && segment end)
 
     case segment do
       %{worker: worker} when is_pid(worker) and not draining? -> {:ok, worker}
@@ -342,13 +356,7 @@ defmodule Pulsar.Producer.Router do
 
   ## Helpers
 
-  defp hash(opts) do
-    case Keyword.get(opts, :partition_key) do
-      nil -> nil
-      key -> Hash.segment_hash(key)
-    end
-  end
-
+  defp covers?({:partition, _index}, _hash), do: true
   defp covers?({first, last}, hash), do: hash >= first and hash <= last
   defp covers?(nil, _hash), do: false
 

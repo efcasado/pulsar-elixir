@@ -71,9 +71,9 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  # A producer on a scalable topic routes its sends through one process: see Pulsar.Producer.Router.
+  # A scalable producer routes its sends through one process: see Pulsar.Producer.Router.
   defp router_child(%{kind: :producers, opts: opts}) do
-    if Topic.scalable?(Keyword.fetch!(opts, :topic)), do: [{Router, opts}], else: []
+    if opts[:producer_type] == :scalable, do: [{Router, opts}], else: []
   end
 
   defp router_child(_config), do: []

@@ -357,14 +357,25 @@ worker abnormally. The broker connection closes the subscription and outstanding
 can be replayed when a worker reattaches to the segment. A delivery that fails on every replay
 can exhaust the segment's restart budget and eventually restart the client's consumer branch.
 
-**A producer routes through one process.** A `Pulsar.Producer` of a scalable topic watches the
-layout as a queue consumer does. Its root has a `Pulsar.Producer.Router` beside the controller,
+**A producer routes through one process.** A scalable `Pulsar.Producer` watches the layout as a
+queue consumer does. Its root has a `Pulsar.Producer.Router` beside the controller,
 and a supervisor and worker for each active segment, with the child id
 `{:segment, id, created_at}`, as a queue consumer's. Every send goes to the router, which forwards it to a
 segment's worker: a key to the active segment whose range holds its hash, a message without one
 to any active segment. The Java client's `ScalableTopicProducer` routes through one object in the
 same way. A send and a change of layout are never concurrent, so each send is routed by the
 layout in force when the router takes it.
+
+A producer of a regular topic given `producer_type: :scalable` is the same resource, with a
+worker on each legacy segment, as a queue consumer of one has. The range the broker gives a
+legacy segment does not say which keys a classic producer sent it, so the controller tells the
+router one as `{:partition, index}` rather than by its range.
+While every active segment is one, the router sends a key to the partition that a classic
+producer's default routing picks: the key's 31-bit Murmur3 hash modulo the partition count. A
+migration seals them all at once, and the router holds every key until each has handed back, as
+below. Their workers mark their producers as managed by the scalable path, as a queue
+consumer's mark their subscriptions, and keep the first message's key on a batch, as a classic
+producer does, where a segment's batch carries none.
 
 The router keeps every send it forwards until the worker answers it, and relays the answer to the
 caller, who waits on the router. A segment's worker owns a send's deadline and its pending limit,

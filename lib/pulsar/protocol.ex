@@ -393,6 +393,17 @@ defmodule Pulsar.Protocol do
     if missing_required?(command), do: {:error, :malformed_command}, else: {:ok, command}
   end
 
+  @doc """
+  The metadata that marks a segment worker's producer or subscription on `topic` as V5-managed.
+
+  The broker refuses to migrate a regular topic while a producer or consumer without it is
+  attached, as it would any client that knows nothing of scalable topics. Only a legacy segment,
+  a `persistent://` topic, needs it.
+  """
+  @spec managed_metadata(String.t()) :: [Binary.KeyValue.t()]
+  def managed_metadata("persistent://" <> _), do: [%Binary.KeyValue{key: "__pulsar.v5.managed", value: "true"}]
+  def managed_metadata(_topic), do: []
+
   @spec to_key_value_list(map() | nil) :: [Binary.KeyValue.t()]
   def to_key_value_list(nil), do: []
 

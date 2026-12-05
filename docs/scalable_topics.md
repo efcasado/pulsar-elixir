@@ -20,9 +20,12 @@ run.
 
 ## Producing
 
-A producer of a scalable topic is started like any other:
+A scalable topic is published to by a scalable producer, which is chosen with
+`producer_type: :scalable`, as a consumer's type is. A producer is classic unless told, and a
+classic one refuses a scalable topic:
 
-    {:ok, producer} = Pulsar.Producer.start("topic://public/default/orders", name: :orders)
+    {:ok, producer} =
+      Pulsar.Producer.start("topic://public/default/orders", name: :orders, producer_type: :scalable)
     {:ok, message_id} = Pulsar.Producer.send(:orders, "payload", partition_key: "customer-42")
 
 It keeps a producer on each active segment, named after its own, as in `orders-segment-3`. A
@@ -59,9 +62,9 @@ without a key is in the first bucket. A delayed message is never batched: it is 
 own, and the broker places one without a key by its producer and sequence id. A key's messages are in one bucket, so they stay in order within a
 batch, but a flushed batch is published one bucket at a time, so messages with keys in different
 buckets can be published in another order than they were sent. With batching on,
-`:batch_builder` is therefore refused: a scalable topic always batches by bucket.
+`:batch_builder` is therefore refused: a scalable producer always batches by bucket.
 
-A scalable topic's producer does not chunk messages yet, and refuses `:chunking_enabled`: the
+A scalable producer does not chunk messages yet, and refuses `:chunking_enabled`: the
 chunks of a message without a key would fall in different buckets. It routes keys by the segment
 hash, so it refuses a `:hashing_scheme`, and it publishes with `:shared` access only. A
 `segment://` topic is refused: publish to the scalable topic it belongs to.
@@ -180,17 +183,20 @@ pulsar-admin scalable-topics migrate tenant/namespace/orders
 
 Clients move to the scalable path first, while the topic is still regular. A queue consumer
 does so when it is given the whole regular topic, `persistent://` or without a scheme, with
-`consumer_type: :queue`. A partition's name is refused. Leaving out `:consumer_type` keeps a
-classic consumer, for which nothing changes. A stream consumer still needs a `topic://` topic,
-and `non-persistent://` topics cannot be migrated.
+`consumer_type: :queue`, and a producer with `producer_type: :scalable`. A partition's name is
+refused. Leaving out the type keeps a classic consumer or producer, for which nothing changes. A
+stream consumer still needs a `topic://` topic, and `non-persistent://` topics cannot be
+migrated.
 
 Until the migration, the broker presents the topic as one *legacy segment* per partition, or
-one for a non-partitioned topic, each wrapping its `persistent://` topic. The consumer runs one
-process per legacy segment, which subscribes to that topic as a classic consumer would:
+one for a non-partitioned topic, each wrapping its `persistent://` topic. A queue consumer or
+scalable producer runs one process per legacy segment, which subscribes to or publishes on that
+topic as a classic consumer or producer would:
 
 - The broker refuses the migration while a consumer or producer that is not on the scalable
-  path is attached, as a classic consumer is. A queue consumer's processes mark their
-  subscriptions as managed by the scalable path, so they do not hold it up.
+  path is attached, as a classic one is. The processes of a queue consumer or scalable producer
+  mark their subscriptions and producers as managed by the scalable path, so they do not hold
+  it up.
 - The migration seals the legacy segments and adds active ones that take what is published
   from then on. The consumer starts processes for the new segments, and starts the processes of
   the legacy segments again, as those of sealed segments, to deliver what their topics still
@@ -199,7 +205,19 @@ process per legacy segment, which subscribes to that topic as a classic consumer
   stopped it starts again too.
 - `:force_create_topic` creates a missing regular topic, as a non-partitioned one, as it would
   for a classic consumer. With `force_create_topic: false`, a consumer of a missing regular
-  topic gives up as a classic one does.
+  topic gives up as a classic one does. A producer publishes to a missing regular topic, which
+  the broker creates where it allows, as a non-partitioned one, and gives up where it does not.
+  A classic producer would have the broker create it with the namespace's default topic type,
+  which can be partitioned.
+- The producer sends a key to the partition a classic producer would, by its default
+  `:murmur3_32` hashing scheme, so a key keeps its partition when a producer turns scalable, and
+  a message without a key to any partition. Once the topic is migrated, it sends a key to the
+  new segment whose range holds its hash, as on any scalable topic. At the migration it holds
+  every send with a key until each partition's process has handed back what the broker had not
+  stored, as at a split, so a key's messages keep their order.
+- With `:batch_enabled`, a producer batches as on a scalable topic, each partition being one
+  entry bucket, so `:batch_builder` is refused. A batch keeps its first message's key, as a
+  classic producer's does.
 
 Things to know:
 
@@ -210,21 +228,24 @@ Things to know:
   them in between are skipped: see [Initial Position](#initial-position). Where the broker does
   not create subscriptions automatically, the consumer cannot subscribe to the new segments
   until an administrator creates the subscription on the migrated topic.
-- Partitions added to the topic before the migration are not consumed until the consumer opens
-  a new session with the broker, after a reconnect for instance, or the migration wraps them.
+- Partitions added to the topic before the migration are not consumed or published to until
+  the consumer or producer opens a new session with the broker, after a reconnect for instance,
+  or the migration wraps them. Until then, a producer sends a key to a partition by the number
+  of partitions it knows of. Once it knows of more, a key can move to another partition, as with
+  a classic producer, and its messages sent around then can be stored out of order.
 - A queue consumer never reports the end of a terminated regular topic to
   `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`, whether or not the topic is being
-  migrated, since a migration terminates the topic's partitions too.
+  migrated, since a migration terminates the topic's partitions too. For the same reason, a
+  scalable producer holds a send that a terminated regular topic refuses, and answers it
+  `{:error, :send_timeout}` once its `:send_timeout` has passed, where a classic producer fails
+  it at once.
 - A classic and a queue consumer of the same topic and subscription would both default to the
   name `"<topic>-<subscription_name>"`: give one of them a `:name`.
 
-Once the topic is migrated, configure the consumer with its `topic://` name. A running consumer
-follows the topic to its scalable name by itself, but one started again, after a deploy for
-instance, looks it up by the name it is given, and the broker deletes the regular topic, with
-what was granted on it, once it is drained.
-
-A `Pulsar.Producer` of a regular topic is not on the scalable path yet, so it holds the
-migration up. Once the topic is migrated, publish to its `topic://` name.
+Once the topic is migrated, configure the consumer and producer with its `topic://` name. A
+running one follows the topic to its scalable name by itself, but one started again, after a
+deploy for instance, looks it up by the name it is given, and the broker deletes the regular
+topic, with what was granted on it, once it is drained.
 
 ## Initial Position
 

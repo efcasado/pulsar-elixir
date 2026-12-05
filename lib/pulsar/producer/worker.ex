@@ -12,6 +12,7 @@ defmodule Pulsar.Producer.Worker do
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
+  alias Pulsar.Topic
   alias Pulsar.Topology.Resolver
 
   require Logger
@@ -240,31 +241,45 @@ defmodule Pulsar.Producer.Worker do
       {:ok, new_state} ->
         {:noreply, new_state, {:continue, :monitor_broker}}
 
-      # A sealed segment takes no more messages. What its worker holds goes back to its router,
-      # which is told of the seal by the layout that replaces the segment.
-      # One the broker has since dropped is gone too, whether the lookup or the registration finds
-      # out: its layout reaches the router once the watch catches up, as after missing the seal.
-      {:error, {:lookup_failed, :TopicNotFound}} when is_integer(state.segment) ->
-        await_hand_back(state)
-
-      {:error, {error, _msg}} when is_integer(state.segment) and error in [:TopicTerminatedError, :TopicNotFound] ->
-        await_hand_back(state)
-
-      {:error, {:ProducerFenced, _msg} = reason} ->
-        EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
-        Logger.error("Producer #{state.producer_name} for #{state.topic} was fenced")
-        {:stop, reason, fail_pending(state, reason)}
-
       {:error, reason} ->
-        case Backoff.retry_in(reason, backoff, deadline) do
-          {:retry, wait, next} ->
-            Process.send_after(self(), {:retry_register, next, deadline}, wait)
-            {:noreply, state}
+        if segment_gone?(state, reason),
+          do: await_hand_back(state),
+          else: register_failed(state, reason, backoff, deadline)
+    end
+  end
 
-          :give_up ->
-            Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
-            {:stop, reason, fail_pending(state, reason)}
-        end
+  # A sealed segment takes no more messages. What its worker holds goes back to its router,
+  # which is told of the seal by the layout that replaces the segment.
+  # One the broker has since dropped is gone too, whether the lookup or the registration finds
+  # out: its layout reaches the router once the watch catches up, as after missing the seal.
+  # A regular topic's partition that is missing is not: it gives up, as a classic producer's
+  # does. A migration terminates it, but deletes it only once its layout has sealed it.
+  defp segment_gone?(%__MODULE__{segment: segment} = state, reason) when is_integer(segment) do
+    case reason do
+      {:TopicTerminatedError, _msg} -> true
+      {:lookup_failed, :TopicNotFound} -> Topic.segment?(state.topic)
+      {:TopicNotFound, _msg} -> Topic.segment?(state.topic)
+      _other -> false
+    end
+  end
+
+  defp segment_gone?(_state, _reason), do: false
+
+  defp register_failed(state, {:ProducerFenced, _msg} = reason, _backoff, _deadline) do
+    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
+    Logger.error("Producer #{state.producer_name} for #{state.topic} was fenced")
+    {:stop, reason, fail_pending(state, reason)}
+  end
+
+  defp register_failed(state, reason, backoff, deadline) do
+    case Backoff.retry_in(reason, backoff, deadline) do
+      {:retry, wait, next} ->
+        Process.send_after(self(), {:retry_register, next, deadline}, wait)
+        {:noreply, state}
+
+      :give_up ->
+        Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
+        {:stop, reason, fail_pending(state, reason)}
     end
   end
 
@@ -1082,10 +1097,14 @@ defmodule Pulsar.Producer.Worker do
   # The range of entry hashes an entry of a scalable topic's segment carries, for the broker to
   # dispatch it by. An entry holds one bucket, so the range lies within it. It carries no key of
   # its own: the broker dispatches it by the range, and a bucket can hold messages with different
-  # keys or none, which would otherwise read as having the first message's.
-  defp stamp_entry_hashes(metadata, batch, %__MODULE__{segment: segment}) when is_integer(segment) do
+  # keys or none, which would otherwise read as having the first message's. A partition of a
+  # regular topic keeps the key, as a classic producer's entry does: a classic Key_Shared
+  # consumer dispatches it by that.
+  defp stamp_entry_hashes(metadata, batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
     {first, last} = batch |> Enum.map(&entry_hash/1) |> Enum.min_max()
-    %{metadata | entry_hash_min: first, entry_hash_max: last, partition_key: nil, ordering_key: nil}
+    metadata = %{metadata | entry_hash_min: first, entry_hash_max: last}
+
+    if Topic.segment?(state.topic), do: %{metadata | partition_key: nil, ordering_key: nil}, else: metadata
   end
 
   defp stamp_entry_hashes(metadata, _batch, _state), do: metadata
@@ -1426,7 +1445,8 @@ defmodule Pulsar.Producer.Worker do
       producer_name: producer_name,
       producer_access_mode: Protocol.to_producer_access_mode(state.access_mode),
       topic_epoch: state.topic_epoch,
-      schema: Schema.to_binary(state.schema)
+      schema: Schema.to_binary(state.schema),
+      metadata: if(is_integer(state.segment), do: Protocol.managed_metadata(state.topic), else: [])
     }
 
     Pulsar.Broker.send_request(broker_pid, producer_command)

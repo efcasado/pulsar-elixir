@@ -41,7 +41,7 @@ defmodule Pulsar.Consumer.Subscription do
   The command that subscribes `worker`, with `fields` set on top of what every worker sends.
 
   The worker of a legacy segment, the `persistent://` topic a scalable topic's layout wraps,
-  says that this client's scalable path manages it: see `managed_metadata/1`.
+  says that this client's scalable path manages it: see `Pulsar.Protocol.managed_metadata/1`.
   """
   @spec command(worker(), keyword()) :: Binary.CommandSubscribe.t()
   def command(worker, fields \\ []) do
@@ -57,22 +57,11 @@ defmodule Pulsar.Consumer.Subscription do
         force_topic_creation: worker.force_create_topic,
         read_compacted: worker.read_compacted,
         schema: Schema.to_binary(worker.schema),
-        metadata: if(is_integer(worker.segment), do: managed_metadata(worker.topic), else: [])
+        metadata: if(is_integer(worker.segment), do: Protocol.managed_metadata(worker.topic), else: [])
       },
       fields
     )
   end
-
-  @doc """
-  The metadata that marks a segment worker's subscription to `topic` as V5-managed.
-
-  The broker refuses to migrate a regular topic while a consumer without it is attached, as it
-  would any client that knows nothing of scalable topics. Only a legacy segment, a
-  `persistent://` topic, needs it.
-  """
-  @spec managed_metadata(String.t()) :: [Binary.KeyValue.t()]
-  def managed_metadata("persistent://" <> _), do: [%Binary.KeyValue{key: "__pulsar.v5.managed", value: "true"}]
-  def managed_metadata(_topic), do: []
 
   defp initial_position(:latest), do: :Latest
   defp initial_position(:earliest), do: :Earliest
