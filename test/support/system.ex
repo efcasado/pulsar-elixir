@@ -56,15 +56,36 @@ defmodule Pulsar.Test.Support.System do
 
   def create_namespace(namespace), do: namespace_admin(["create", namespace])
 
-  def delete_namespace(namespace), do: namespace_admin(["delete", "--force", namespace])
+  # Pulsar 5.0.1 can race two deletes of one scalable topic while deleting a namespace, and
+  # fail the delete though the topic is gone (#305). Another attempt finds nothing to race on.
+  def delete_namespace(namespace, attempts \\ 3) do
+    case namespace_admin_result(["delete", "--force", namespace]) do
+      :ok ->
+        :ok
+
+      {:error, _message} when attempts > 1 ->
+        Process.sleep(1_000)
+        delete_namespace(namespace, attempts - 1)
+
+      {:error, message} ->
+        raise message
+    end
+  end
 
   defp namespace_admin(args) do
+    case namespace_admin_result(args) do
+      :ok -> :ok
+      {:error, message} -> raise message
+    end
+  end
+
+  defp namespace_admin_result(args) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "namespaces" | args]
 
     case docker_exec(broker.container, command) do
       {_output, 0} -> :ok
-      {output, code} -> raise "pulsar-admin namespaces #{Enum.join(args, " ")} failed (exit #{code}): #{output}"
+      {output, code} -> {:error, "pulsar-admin namespaces #{Enum.join(args, " ")} failed (exit #{code}): #{output}"}
     end
   end
 
