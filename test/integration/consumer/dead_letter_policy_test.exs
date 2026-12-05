@@ -7,6 +7,9 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
   alias Pulsar.Topology
 
   @messages Enum.map(1..3, &"Message #{&1}")
+  @diverted [:pulsar, :consumer, :dead_letter, :diverted]
+  @receive_timeout 30_000
+  @quiet_period 1_000
 
   setup_all %{namespace: namespace} do
     %{topic: System.topic(namespace, "dlq-test-topic")}
@@ -411,5 +414,128 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     [worker] = Topology.workers(replacement)
 
     assert_receive {:consumer, ^worker, %Pulsar.Message{payload: ^payload}}, 15_000
+  end
+
+  @tag telemetry_listen: [@diverted]
+  test "a queue consumer diverts to the scalable dead letter topic named after its subscription, creating it",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-queue", "topic")
+    dlq_topic = System.topic(namespace, "dlq-queue-failing-DLQ", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
+    start_failing_queue_consumer(topic, max_redelivery: 2)
+    assert_receive {:consumer_started, failing_worker, %{base_topic: ^topic}}, @receive_timeout
+
+    Utils.seed_topic(topic, [{"customer-1", "keeps failing"}], client: @client)
+    assert_receive {:consumer, ^failing_worker, %{payload: "keeps failing"}}, @receive_timeout
+    assert_receive {:consumer, ^failing_worker, %{payload: "keeps failing"}}, @receive_timeout
+
+    assert_receive {:telemetry_event, %{event: @diverted, metadata: %{base_topic: ^topic, redelivery_count: 2}}},
+                   @receive_timeout
+
+    refute_receive {:consumer, ^failing_worker, _message}, @quiet_period
+
+    start_consumer(dlq_topic, "inspection", consumer_type: :queue, force_create_topic: false)
+    assert_receive {:consumer_started, dlq_worker, %{base_topic: ^dlq_topic}}, @receive_timeout
+    assert_receive {:consumer, ^dlq_worker, diverted}, @receive_timeout
+
+    assert {diverted.payload, Pulsar.Message.key(diverted)} == {"keeps failing", "customer-1"}
+    assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
+  end
+
+  @tag telemetry_listen: [@diverted]
+  test "a queue consumer of a regular topic names the topic it consumes, not a partition, as the origin",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-queue-regular")
+    dlq_topic = System.topic(namespace, "dlq-queue-regular-failing-DLQ")
+    :ok = System.create_topic(topic, 2)
+    start_failing_queue_consumer(topic, max_redelivery: 1)
+
+    Utils.seed_topic(topic, ["keeps failing"], client: @client, producer_opts: [producer_type: :scalable])
+
+    assert_receive {:telemetry_event, %{event: @diverted, metadata: %{base_topic: ^topic, segment: segment}}},
+                   @receive_timeout
+
+    assert segment in [0, 1]
+    start_consumer(dlq_topic, "inspection", force_create_topic: false)
+    assert_receive {:consumer_started, dlq_worker, %{topic: ^dlq_topic}}, @receive_timeout
+    assert_receive {:consumer, ^dlq_worker, %{payload: "keeps failing"} = diverted}, @receive_timeout
+    assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
+  end
+
+  @tag telemetry_listen: [@diverted]
+  test "a queue consumer diverts a message that keeps failing on a segment split meanwhile",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-queue-split", "topic")
+    dlq_topic = System.topic(namespace, "dlq-queue-split-failing-DLQ", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
+    start_failing_queue_consumer(topic, max_redelivery: 3)
+    assert_receive {:consumer_started, sealed_worker, %{segment: 0}}, @receive_timeout
+
+    Utils.seed_topic(topic, [{"customer-1", "keeps failing"}], client: @client)
+    assert_receive {:consumer, ^sealed_worker, %{payload: "keeps failing"}}, @receive_timeout
+    :ok = System.split_scalable_segment(topic, 0)
+    assert_receive {:consumer, ^sealed_worker, %{payload: "keeps failing"}}, @receive_timeout
+    assert_receive {:consumer, ^sealed_worker, %{payload: "keeps failing"}}, @receive_timeout
+
+    assert_receive {:telemetry_event, %{event: @diverted, metadata: %{base_topic: ^topic, segment: 0}}},
+                   @receive_timeout
+
+    refute_receive {:consumer, _worker, %{payload: "keeps failing"}}, @quiet_period
+    start_consumer(dlq_topic, "inspection", consumer_type: :queue, force_create_topic: false)
+    assert_receive {:consumer_started, dlq_worker, %{base_topic: ^dlq_topic}}, @receive_timeout
+    assert_receive {:consumer, ^dlq_worker, diverted}, @receive_timeout
+    assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
+  end
+
+  test "a classic consumer diverts to a scalable dead letter topic", %{namespace: namespace} do
+    topic = System.topic(namespace, "dlq-classic-to-scalable")
+    dlq_topic = System.topic(namespace, "dlq-classic-parked", "topic")
+    :ok = System.create_scalable_topic(dlq_topic, 1)
+
+    start_consumer(topic, "failing",
+      subscription_type: :shared,
+      redelivery_interval: 100,
+      dead_letter_policy: [max_redelivery: 1, topic: dlq_topic],
+      init_args: [fail_all: true, forward_to: self()]
+    )
+
+    start_consumer(dlq_topic, "inspection", consumer_type: :queue)
+    assert_receive {:consumer_started, failing_worker, %{topic: ^topic}}, @receive_timeout
+    assert_receive {:consumer_started, dlq_worker, %{base_topic: ^dlq_topic}}, @receive_timeout
+
+    Utils.seed_topic(topic, ["keeps failing"], client: @client)
+    assert_receive {:consumer, ^failing_worker, %{payload: "keeps failing"}}, @receive_timeout
+    assert_receive {:consumer, ^dlq_worker, %{payload: "keeps failing"} = diverted}, @receive_timeout
+    assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
+  end
+
+  # Waits for the dead letter producer too, so the first message to divert finds it ready.
+  defp start_failing_queue_consumer(topic, policy) do
+    consumer =
+      start_consumer(topic, "failing",
+        consumer_type: :queue,
+        redelivery_interval: 100,
+        dead_letter_policy: policy,
+        init_args: [fail_all: true, forward_to: self()]
+      )
+
+    {:ok, producer} = DeadLetter.producer(consumer)
+    :ok = Pulsar.Producer.await_ready(producer)
+    consumer
+  end
+
+  defp origin(diverted), do: Map.take(Pulsar.Message.properties(diverted), ["REAL_TOPIC", "REAL_SUBSCRIPTION"])
+
+  defp start_consumer(topic, subscription, opts) do
+    {:ok, consumer} =
+      Pulsar.Consumer.start(
+        topic,
+        subscription,
+        DummyConsumer,
+        Keyword.merge([client: @client, initial_position: :earliest, init_args: [forward_to: self()]], opts)
+      )
+
+    on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
+    consumer
   end
 end

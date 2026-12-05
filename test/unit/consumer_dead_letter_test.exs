@@ -74,6 +74,24 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer-string"
     end
 
+    test "publishes to a scalable dead letter topic through the scalable path" do
+      scalable_dlq = "topic://public/default/parked"
+
+      assert {_opts, [%{start: {_module, _fun, [producer_opts]}}]} =
+               attach(dead_letter_policy: [max_redelivery: 3, topic: scalable_dlq])
+
+      assert Keyword.fetch!(producer_opts, :producer_type) == :scalable
+    end
+
+    test "publishes to a regular dead letter topic as its producer options say" do
+      assert {_opts, [%{start: {_module, _fun, [classic_opts]}}]} = attach()
+      refute Keyword.has_key?(classic_opts, :producer_type)
+
+      policy = [max_redelivery: 3, producer: [producer_type: :scalable]]
+      assert {_opts, [%{start: {_module, _fun, [scalable_opts]}}]} = attach(dead_letter_policy: policy)
+      assert Keyword.fetch!(scalable_opts, :producer_type) == :scalable
+    end
+
     test "distinct consumer registry names get distinct dead letter producer names" do
       {_opts, [%{start: {_, _, [atom_opts]}}]} = attach(name: :orders)
       {_opts, [%{start: {_, _, [string_opts]}}]} = attach(name: "orders")
@@ -82,7 +100,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     end
   end
 
-  describe "origin_properties/2" do
+  describe "origin_properties/3" do
     defp message(message_id, properties \\ []) do
       %Pulsar.Message{
         payload: "payload",
@@ -96,19 +114,25 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     end
 
     test "names the topic the message was consumed from" do
-      properties = DeadLetter.origin_properties("orders-partition-2", message(message_id()))
+      properties = DeadLetter.origin_properties("orders-partition-2", "billing", message(message_id()))
 
       assert properties["REAL_TOPIC"] == "orders-partition-2"
     end
 
+    test "names the subscription the message was consumed on" do
+      properties = DeadLetter.origin_properties("orders", "billing", message(message_id()))
+
+      assert properties["REAL_SUBSCRIPTION"] == "billing"
+    end
+
     test "names the message it came from" do
-      properties = DeadLetter.origin_properties("orders", message(message_id(partition: 3)))
+      properties = DeadLetter.origin_properties("orders", "billing", message(message_id(partition: 3)))
 
       assert properties["ORIGIN_MESSAGE_ID"] == "7:42:3"
     end
 
     test "adds to the origin's properties rather than replacing them" do
-      properties = DeadLetter.origin_properties("orders", message(message_id(), [{"tenant", "acme"}]))
+      properties = DeadLetter.origin_properties("orders", "billing", message(message_id(), [{"tenant", "acme"}]))
 
       assert properties["tenant"] == "acme"
       assert Map.has_key?(properties, "REAL_TOPIC")

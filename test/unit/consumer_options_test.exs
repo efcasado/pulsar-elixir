@@ -224,13 +224,41 @@ defmodule Pulsar.Consumer.OptionsTest do
         validate!(topic: "topic://public/default/t")
       end
     end
+  end
 
-    test "refuses a scalable dead letter topic, which the dead letter producer could not publish to" do
-      for topic <- ["topic://public/default/dlq", "segment://public/default/dlq/0000-ffff-0"] do
-        assert_raise ArgumentError, ~r/dead letter topic cannot be a scalable topic/, fn ->
-          validate!(dead_letter_policy: [max_redelivery: 3, topic: topic])
+  for type <- [:classic, :queue] do
+    describe "validate!/1 with the dead letter policy of a #{type} consumer" do
+      test "accepts a scalable dead letter topic" do
+        policy = [max_redelivery: 3, topic: "topic://public/default/dlq"]
+
+        assert validate!(consumer_type: unquote(type), dead_letter_policy: policy)[:dead_letter_policy] == policy
+      end
+
+      test "refuses a segment as the dead letter topic, pointing to the scalable topic it belongs to" do
+        policy = [max_redelivery: 3, topic: "segment://public/default/dlq/0000-ffff-0"]
+
+        assert_raise ArgumentError, ~r/publish to that topic:\/\/ topic/, fn ->
+          validate!(consumer_type: unquote(type), dead_letter_policy: policy)
         end
       end
+
+      test "refuses producer options the scalable path does not offer for a scalable dead letter topic" do
+        for producer <- [[producer_type: :classic], [chunking_enabled: true]] do
+          policy = [max_redelivery: 3, topic: "topic://public/default/dlq", producer: producer]
+
+          assert_raise ArgumentError, ~r/dead letter producer cannot publish to "topic:\/\/public\/default\/dlq"/, fn ->
+            validate!(consumer_type: unquote(type), dead_letter_policy: policy)
+          end
+        end
+      end
+    end
+  end
+
+  test "validate!/1 checks the dead letter producer against the default dead letter topic of a scalable topic" do
+    policy = [max_redelivery: 3, producer: [chunking_enabled: true]]
+
+    assert_raise ArgumentError, ~r/"topic:\/\/public\/default\/t-s-DLQ": chunking is not supported/, fn ->
+      validate!(topic: "topic://public/default/t", consumer_type: :queue, dead_letter_policy: policy)
     end
   end
 

@@ -446,7 +446,7 @@ defmodule Pulsar.Consumer.Worker do
 
     state =
       Enum.reduce(messages, state, fn %Pulsar.Message{} = message, acc_state ->
-        :ok = DeadLetter.divert(producer, message, acc_state.topic)
+        :ok = DeadLetter.divert(producer, message, origin_topic(acc_state), acc_state.subscription_name)
         ack_message_ids(acc_state, List.wrap(message.message_id), Decoder.wire_validation_error(message))
       end)
 
@@ -458,6 +458,11 @@ defmodule Pulsar.Consumer.Worker do
 
     state
   end
+
+  # A partition is the topic a classic consumer's message was published to. A segment comes and
+  # goes with splits and merges, so a queue consumer's message names the topic it consumes.
+  defp origin_topic(%__MODULE__{segment: segment} = state) when is_integer(segment), do: state.base_topic
+  defp origin_topic(%__MODULE__{} = state), do: state.topic
 
   defp dead_letter_metadata(state, redelivery_count) do
     state
