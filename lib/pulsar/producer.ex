@@ -10,9 +10,11 @@ defmodule Pulsar.Producer do
       {:ok, message_id} = Pulsar.Producer.send(:audit, "payload")
 
   A partitioned topic needs nothing special at the call site: messages are routed across
-  partitions, honouring a message's `:partition_key` when one is set. Neither does a Pulsar 5
-  scalable topic (`topic://`), whose segments a producer follows as they split and merge. See
-  the [Scalable Topics](scalable_topics.md) guide.
+  partitions, honouring a message's `:partition_key` when one is set. A Pulsar 5 scalable topic
+  (`topic://`) needs a scalable producer, `producer_type: :scalable`, which follows its segments
+  as they split and merge. A scalable producer of a regular topic publishes to it the same way,
+  and keeps publishing when the topic is migrated to a scalable one. See the
+  [Scalable Topics](scalable_topics.md) guide.
 
   `start/1` adds a producer to a running client and `stop/2` removes it. Operations target
   the logical producer by its stable root or registered name without exposing its partition
@@ -382,7 +384,7 @@ defmodule Pulsar.Producer do
     end
   end
 
-  # A scalable topic's sends all go through its router, which keeps a key's messages in order
+  # A scalable producer's sends all go through its router, which keeps a key's messages in order
   # while its segments split and merge. A key is checked here, so that a bad one fails its caller
   # rather than the router.
   defp route_scalable(router, opts) do

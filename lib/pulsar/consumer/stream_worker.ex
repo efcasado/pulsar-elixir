@@ -27,6 +27,7 @@ defmodule Pulsar.Consumer.StreamWorker do
   alias Pulsar.Consumer.Dispatch
   alias Pulsar.Consumer.Flow
   alias Pulsar.Consumer.Subscription
+  alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   require Logger
@@ -369,7 +370,11 @@ defmodule Pulsar.Consumer.StreamWorker do
   # A stream worker only ever holds a segment, so one whose topic is gone stops normally, and one
   # on a legacy segment is marked as managed, even if its assignment carried no segment id.
   defp attempt_subscribe(state, backoff, deadline) do
-    fields = [keySharedMeta: bucket_dispatch(state.bucket_ranges), metadata: Subscription.managed_metadata(state.topic)]
+    fields = [
+      keySharedMeta: bucket_dispatch(state.bucket_ranges),
+      metadata: Protocol.managed_metadata(state.topic)
+    ]
+
     opts = [segment?: true, retry_in: &retry_in(state, &1, &2, &3)]
 
     case Subscription.attempt(state, fields, backoff, deadline, opts) do

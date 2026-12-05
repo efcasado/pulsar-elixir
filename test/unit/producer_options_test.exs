@@ -113,7 +113,7 @@ defmodule Pulsar.Producer.OptionsTest do
   end
 
   describe "a scalable topic" do
-    @scalable Keyword.put(@required, :topic, "topic://public/default/t")
+    @scalable Keyword.merge(@required, topic: "topic://public/default/t", producer_type: :scalable)
 
     test "is accepted with the defaults" do
       assert {:ok, opts} = Options.validate(@scalable)
@@ -137,13 +137,20 @@ defmodule Pulsar.Producer.OptionsTest do
 
     test "refuses what it decides itself or cannot support yet" do
       for {key, value, message} <- [
-            {:hashing_scheme, :java_string_hash, ~r/routes keys by its own hash/},
+            {:hashing_scheme, :java_string_hash, ~r/routes keys by the topic's own hash/},
             {:access_mode, :exclusive, ~r/with :shared access only/},
-            {:chunking_enabled, true, ~r/chunking is not supported on a scalable topic/}
+            {:chunking_enabled, true, ~r/chunking is not supported by a scalable producer/}
           ] do
         opts = Keyword.put(@scalable, key, value)
         assert_raise NimbleOptions.ValidationError, message, fn -> Options.validate!(opts) end
         assert {:error, %NimbleOptions.ValidationError{key: ^key}} = Options.validate(opts)
+      end
+    end
+
+    test "refuses a classic producer, given or by default" do
+      for opts <- [Keyword.put(@scalable, :producer_type, :classic), Keyword.delete(@scalable, :producer_type)] do
+        assert {:error, %NimbleOptions.ValidationError{key: :producer_type, message: message}} = Options.validate(opts)
+        assert message =~ "producer_type: :scalable"
       end
     end
 
@@ -152,6 +159,36 @@ defmodule Pulsar.Producer.OptionsTest do
 
       assert_raise NimbleOptions.ValidationError, ~r/belongs to a scalable topic/, fn -> Options.validate!(opts) end
       assert {:error, %NimbleOptions.ValidationError{key: :topic}} = Options.validate(opts)
+    end
+  end
+
+  describe "a regular topic" do
+    test "is published to by a classic producer unless told otherwise" do
+      assert {:ok, opts} = Options.validate(Keyword.put(@required, :topic, "persistent://public/default/t"))
+      assert opts[:producer_type] == :classic
+    end
+
+    test "is published to through the scalable path with producer_type: :scalable, by its rules" do
+      for topic <- ["persistent://public/default/t", "public/default/t", "t-partition-01"] do
+        opts = Keyword.merge(@required, topic: topic, producer_type: :scalable)
+        assert {:ok, validated} = Options.validate(opts)
+        assert validated[:producer_type] == :scalable
+      end
+
+      opts = Keyword.merge(@required, topic: "persistent://public/default/t", producer_type: :scalable)
+
+      assert {:error, %NimbleOptions.ValidationError{key: :hashing_scheme}} =
+               Options.validate(Keyword.put(opts, :hashing_scheme, :java_string_hash))
+    end
+
+    test "refuses a scalable producer of a partition or a non-persistent topic" do
+      for {topic, message} <- [
+            {"persistent://public/default/t-partition-0", ~r/not one of its partitions/},
+            {"non-persistent://public/default/t", ~r/has no scalable form/}
+          ] do
+        opts = Keyword.merge(@required, topic: topic, producer_type: :scalable)
+        assert_raise NimbleOptions.ValidationError, message, fn -> Options.validate!(opts) end
+      end
     end
   end
 end

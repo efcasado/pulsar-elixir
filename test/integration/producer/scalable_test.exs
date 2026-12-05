@@ -15,7 +15,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
     topic = base_topic <> "-routing"
     :ok = System.create_scalable_topic(topic, 2)
 
-    producer = start_producer(topic, "scalable-routing")
+    producer = start_producer(topic, "scalable-routing", producer_type: :scalable)
     keys = Enum.map(1..6, &"key-#{&1}")
     for key <- keys, do: assert({:ok, _message_id} = Pulsar.Producer.send(producer, "elixir:" <> key, partition_key: key))
 
@@ -48,7 +48,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   # and published again behind it.
   defp split_in_order(topic, name, opts) do
     :ok = System.create_scalable_topic(topic, 1)
-    producer = start_producer(topic, name, opts)
+    producer = start_producer(topic, name, [producer_type: :scalable] ++ opts)
 
     sends = keyed_sends(1..60)
     {before, later} = Enum.split(sends, 100)
@@ -72,7 +72,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
   test "keeps each key's messages in order across a merge", %{topic: base_topic} do
     topic = base_topic <> "-merge"
     :ok = System.create_scalable_topic(topic, 2)
-    producer = start_producer(topic, "scalable-merge")
+    producer = start_producer(topic, "scalable-merge", producer_type: :scalable)
 
     sends = keyed_sends(1..60)
     {before, later} = Enum.split(sends, 100)
@@ -84,6 +84,84 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
     for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
     assert_in_order(topic, "scalable-merge", sends)
   end
+
+  describe "a regular topic" do
+    test "publishes each key to the partition a classic producer would", %{topic: base_topic} do
+      topic = regular(base_topic, "-regular-routing")
+      :ok = System.create_topic(topic, 3)
+      scalable = start_producer(topic, "regular-routing", producer_type: :scalable)
+      classic = start_producer(topic, "classic-routing")
+
+      keys = Enum.map(1..12, &"key-#{&1}")
+
+      for key <- keys, {producer, type} <- [{scalable, "scalable:"}, {classic, "classic:"}] do
+        assert {:ok, _message_id} = Pulsar.Producer.send(producer, type <> key, partition_key: key)
+      end
+
+      received = consume(topic, "regular-routing", 2 * length(keys))
+
+      for key <- keys do
+        assert received["scalable:" <> key] == received["classic:" <> key]
+        assert received["scalable:" <> key] == Pulsar.Topic.partition(topic, Hash.partition(:murmur3_32, key, 3))
+      end
+    end
+
+    # The migration is not forced: the producer's partitions say they are on the scalable path.
+    for {batching, suffix, opts} <- [{"", "", []}, {", batching", "-batched", @batching}] do
+      @tag opts: opts, suffix: suffix
+      test "keeps each key's messages in order through a migration it does not hold up#{batching}", ctx do
+        topic = regular(ctx.topic, "-regular-migrate" <> ctx.suffix)
+        :ok = System.create_topic(topic, 2)
+        producer = start_producer(topic, "regular-migrate" <> ctx.suffix, [producer_type: :scalable] ++ ctx.opts)
+
+        sends = keyed_sends(1..60)
+        {before, later} = Enum.split(sends, 100)
+
+        refs = Enum.map(before, &send_async(producer, &1))
+        :ok = System.migrate_topic(topic)
+        refs = refs ++ Enum.map(later, &send_async(producer, &1))
+
+        for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
+        assert_in_order(String.replace_prefix(topic, "persistent://", "topic://"), "regular-migrate", sends)
+      end
+    end
+
+    test "creates a missing regular topic, as a classic producer does", %{topic: base_topic} do
+      topic = regular(base_topic, "-regular-missing")
+      producer = start_producer(topic, "regular-missing", producer_type: :scalable)
+
+      assert {:ok, _message_id} = Pulsar.Producer.send(producer, "created", partition_key: "key")
+      assert [worker] = Topology.workers(producer)
+      assert :sys.get_state(worker).topic == topic
+    end
+
+    # A namespace of its own, since the broker creates topics for every other test.
+    test "gives up on a missing regular topic the broker does not create", %{namespace: namespace, broker: broker} do
+      namespace = namespace <> "-manual"
+      :ok = System.create_namespace(namespace)
+      on_exit(fn -> System.delete_namespace(namespace) end)
+      :ok = System.disable_auto_topic_creation(namespace)
+
+      client = Utils.start_isolated_client(:scalable_producer_not_created, broker)
+      topic = System.topic(namespace, "scalable-producer-test-not-created")
+      {:ok, producer} = Pulsar.Producer.start(topic, client: client, name: "not-created", producer_type: :scalable)
+
+      ref = Process.monitor(producer)
+      assert_receive {:DOWN, ^ref, :process, ^producer, :shutdown}, 5_000
+      refute producer in Pulsar.Client.producers(client)
+    end
+
+    test "a classic producer holds up the migration", %{topic: base_topic} do
+      topic = regular(base_topic, "-regular-held")
+      :ok = System.create_topic(topic, 2)
+      start_producer(topic, "regular-held")
+
+      error = assert_raise RuntimeError, fn -> System.migrate_topic(topic) end
+      assert error.message =~ "legacy v4 client connection(s) still attached"
+    end
+  end
+
+  defp regular(topic, suffix), do: String.replace_prefix(topic, "topic://", "persistent://") <> suffix
 
   # Two stream consumers share a segment by entry bucket. The broker gives each a contiguous half of
   # the segment's four buckets, and dispatches a whole entry by the bucket its producer stamped, so
@@ -106,7 +184,13 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
     sends = for number <- 1..10, key <- keys, do: {key, "#{key}:#{number}"}
 
     {:ok, producer} =
-      Pulsar.Producer.start(topic, client: @client, name: "scalable-batched", batch_enabled: true, flush_interval: 50)
+      Pulsar.Producer.start(topic,
+        client: @client,
+        name: "scalable-batched",
+        producer_type: :scalable,
+        batch_enabled: true,
+        flush_interval: 50
+      )
 
     :ok = Pulsar.Producer.await_ready(producer)
     refs = Enum.map(sends, &send_async(producer, &1))

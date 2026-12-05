@@ -152,6 +152,52 @@ defmodule Pulsar.Producer.RouterTest do
     end
   end
 
+  describe "a regular topic" do
+    setup ctx do
+      partitions = for index <- 0..2, do: {index, segment()}
+
+      layout(
+        ctx.router,
+        Map.new(partitions, fn {index, {supervisor, _worker}} -> {{index, 0}, {{:partition, index}, supervisor}} end)
+      )
+
+      %{partitions: Map.new(partitions, fn {index, {_supervisor, worker}} -> {index, worker} end)}
+    end
+
+    test "sends a key to the partition a classic producer would", ctx do
+      keys = for n <- 1..20, do: "key-#{n}"
+
+      for key <- keys do
+        send_message(ctx.router, key, key)
+        worker = Map.fetch!(ctx.partitions, Hash.partition(:murmur3_32, key, 3))
+        assert_receive {:sent, ^worker, ^key, _from}
+      end
+
+      # Not one partition only.
+      assert keys |> Enum.map(&Hash.partition(:murmur3_32, &1, 3)) |> Enum.uniq() |> length() > 1
+    end
+
+    test "holds every key while a migrated partition hands back, then routes by hash", ctx do
+      {low, low_worker} = segment()
+      {high, high_worker} = segment()
+
+      # The broker seals every partition at once, and the segments it adds span every hash.
+      layout(ctx.router, %{{3, 1} => {@lower, low}, {4, 1} => {@upper, high}}, %{})
+      for _partition <- 1..3, do: assert_receive({:sealed, _worker, _router})
+
+      send_message(ctx.router, "low", @low)
+      send_message(ctx.router, "high", @high)
+      assert held(ctx.router) == ["high", "low"]
+
+      for {_index, worker} <- Enum.take(ctx.partitions, 2), do: send(ctx.router, {:handed_back, worker})
+      assert held(ctx.router) == ["high", "low"]
+
+      for {_index, worker} <- Enum.drop(ctx.partitions, 2), do: send(ctx.router, {:handed_back, worker})
+      assert_receive {:sent, ^low_worker, "low", _from}
+      assert_receive {:sent, ^high_worker, "high", _from}
+    end
+  end
+
   test "fails a crashed worker's sends, and holds others until it is back", ctx do
     {supervisor, worker} = segment()
     layout(ctx.router, %{{0, 1} => {@whole, supervisor}})

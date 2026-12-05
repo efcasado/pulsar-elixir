@@ -58,6 +58,8 @@ defmodule Pulsar.Test.Support.System do
 
   def delete_namespace(namespace), do: namespace_admin(["delete", "--force", namespace])
 
+  def disable_auto_topic_creation(namespace), do: namespace_admin(["set-auto-topic-creation", namespace, "--disable"])
+
   defp namespace_admin(args) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "namespaces" | args]

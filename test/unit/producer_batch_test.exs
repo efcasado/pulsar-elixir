@@ -154,7 +154,8 @@ defmodule Pulsar.Producer.BatchTest do
 
   describe "a scalable topic's segment" do
     setup ctx do
-      %{state: %{ctx.state | segment: 0, entry_bucket_splits: @splits}}
+      topic = Pulsar.Topic.segment("topic://public/default/batch", 0, 0xFFFF, 0)
+      %{state: %{ctx.state | topic: topic, segment: 0, entry_bucket_splits: @splits}}
     end
 
     test "publishes one entry per entry bucket, stamped with the hashes its messages span", ctx do
@@ -194,6 +195,14 @@ defmodule Pulsar.Producer.BatchTest do
 
       assert [entry] = published()
       assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {27_058, 27_204}
+    end
+
+    test "gives its entry the first message's key when it is a partition of a regular topic", ctx do
+      flush(%{ctx.state | topic: "persistent://public/default/batch-partition-0"}, [[partition_key: "orders-1"], []])
+
+      assert [entry] = published()
+      assert entry.metadata.partition_key == "orders-1"
+      assert {entry.metadata.entry_hash_min, entry.metadata.entry_hash_max} == {0, 8_698}
     end
 
     test "publishes one stamped entry when its segment has a single bucket", ctx do

@@ -1,13 +1,14 @@
 defmodule Pulsar.Topology.Controller.ProducerLayout do
   @moduledoc false
 
-  # A producer of a scalable topic keeps a worker on each active segment, and tells its router
-  # the layout: see Pulsar.Producer.Router. A sealed segment is removed once the router reports
-  # that its worker has handed back what it held. The router is monitored, so that one restarting
-  # is told the layout again.
+  # A scalable producer keeps a worker on each active segment, and tells its router the layout:
+  # see Pulsar.Producer.Router. A sealed segment is removed once the router reports that its
+  # worker has handed back what it held. The router is monitored, so that one restarting is told
+  # the layout again.
 
   @behaviour Pulsar.Topology.Controller.Strategy
 
+  alias Pulsar.Topic
   alias Pulsar.Topology
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
@@ -71,7 +72,7 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
   defp push_layout(state) do
     layout = state.producer.layout
     {active, retiring} = state.topology |> Root.layout_segments() |> Map.split_with(&active?(layout, elem(&1, 0)))
-    active = Map.new(active, fn {key, {_child_id, supervisor}} -> {key, {layout[key].hash_range, supervisor}} end)
+    active = Map.new(active, fn {key, {_child_id, supervisor}} -> {key, {range(layout[key]), supervisor}} end)
     retiring = Map.new(retiring, fn {key, {_child_id, supervisor}} -> {key, supervisor} end)
 
     case watch_router(state) do
@@ -92,6 +93,12 @@ defmodule Pulsar.Topology.Controller.ProducerLayout do
       router when is_pid(router) -> {:ok, router, put_in(state.producer.router, {router, Process.monitor(router)})}
       _restarting -> :restarting
     end
+  end
+
+  # The range the broker gives a regular topic's partition does not say which keys it holds: the
+  # router picks a partition by the partition count, as a classic producer does.
+  defp range(%{id: id, topic: topic} = segment) do
+    if Topic.segment?(topic), do: segment.hash_range, else: {:partition, id}
   end
 
   defp active?(layout, key), do: match?(%{active?: true}, Map.get(layout, key))

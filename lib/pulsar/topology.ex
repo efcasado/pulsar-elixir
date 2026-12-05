@@ -8,7 +8,6 @@ defmodule Pulsar.Topology do
   alias Pulsar.Consumer.Worker, as: ConsumerWorker
   alias Pulsar.Hash
   alias Pulsar.Producer.Worker, as: ProducerWorker
-  alias Pulsar.Topic
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
@@ -206,7 +205,7 @@ defmodule Pulsar.Topology do
     end
   end
 
-  # How a producer routes a send, from one traversal. A scalable topic's producer sends through
+  # How a producer routes a send, from one traversal. A scalable producer sends through
   # its router: see Pulsar.Producer.Router. Any other answers each partition's supervisor and the
   # configured hashing scheme, for a producer that needs both to route a keyed message. It
   # resolves only the partition it picks through partition_worker/1, so a send costs two calls
@@ -222,10 +221,11 @@ defmodule Pulsar.Topology do
     children = supervisor_children(root)
 
     case controller_child(children) do
-      %{kind: :producers, topic: topic, scheme: scheme} ->
-        if Topic.scalable?(topic),
-          do: {:router, router_from(children)},
-          else: {:partitions, partitions_from(children), scheme}
+      %{kind: :producers, scheme: scheme} ->
+        case router_from(children) do
+          :none -> {:partitions, partitions_from(children), scheme}
+          router -> {:router, router}
+        end
 
       _not_a_producer ->
         {:error, :not_found}

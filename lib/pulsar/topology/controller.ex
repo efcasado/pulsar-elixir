@@ -94,8 +94,8 @@ defmodule Pulsar.Topology.Controller do
   defp strategy(%{kind: kind, opts: opts}, topic) do
     cond do
       kind == :consumers and opts[:consumer_type] == :queue -> QueueLayout
+      kind == :producers and opts[:producer_type] == :scalable -> ProducerLayout
       not Topic.scalable?(topic) -> Partitions
-      kind == :producers -> ProducerLayout
       opts[:consumer_type] == :stream -> StreamAssignment
       true -> QueueLayout
     end
@@ -177,8 +177,14 @@ defmodule Pulsar.Topology.Controller do
 
   defp apply_update(state, %{error: nil, dag: %Binary.ScalableTopicDAG{epoch: epoch} = dag} = update)
        when is_integer(epoch) do
-    state = follow_migration(state, dag, update)
-    state.strategy.handle_layout(state, dag, update)
+    if from_before_migration?(state, dag) do
+      Logger.debug("Layout of #{state.topic} is from before its migration; watching it again")
+      state = drop_session(state)
+      state.strategy.discover(state)
+    else
+      state = follow_migration(state, dag, update)
+      state.strategy.handle_layout(state, dag, update)
+    end
   end
 
   defp apply_update(state, %Binary.CommandScalableTopicUpdate{error: error, message: message}) when error != nil do
@@ -198,6 +204,13 @@ defmodule Pulsar.Topology.Controller do
   end
 
   defp follow_migration(state, _dag, _update), do: state
+
+  # A migration is one way, and its first layout has epoch 0, as the layout wrapping the regular
+  # topic before it has, so only its segments tell a layout from before it, which the session's
+  # first snapshot can be once a migration has overtaken it.
+  defp from_before_migration?(%{migrated_to: nil}, _dag), do: false
+  defp from_before_migration?(_state, %{segments: []}), do: false
+  defp from_before_migration?(_state, dag), do: Enum.all?(dag.segments, &is_binary(&1.legacy_topic_name))
 
   ## Shared by the strategies
 
