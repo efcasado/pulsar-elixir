@@ -12,6 +12,7 @@ defmodule Pulsar.Topology.ScalableTest do
   @regular_topic "persistent://public/default/orders"
   @name "orders-billing"
   @all_buckets [%Proto.IntRange{start: 0, end: 0xFFFF}]
+  @subscription_session 2
 
   defmodule FakeConsumerWorker do
     @moduledoc false
@@ -506,7 +507,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
       subscriber = fn url, ^broker, command, :test ->
         send(test, {:subscribed, url, command})
-        {:ok, controller_broker, 2}
+        {:ok, controller_broker, @subscription_session}
       end
 
       {root, controller} =
@@ -526,14 +527,14 @@ defmodule Pulsar.Topology.ScalableTest do
       assert_receive {:subscribed, "pulsar://controller-broker:6650",
                       %Proto.CommandScalableTopicSubscribe{topic: @topic, subscription: "orders", consumer_type: :STREAM}}
 
-      push_assignment(controller, controller_broker, 2, 3, [])
+      push_assignment(controller, controller_broker, @subscription_session, 3, [])
       assert :ok = Topology.await_ready(root, 1_000)
       assert Topology.workers(root) == []
 
-      push_assignment(controller, controller_broker, 2, 2, [assigned_segment(9, @all_buckets)])
+      push_assignment(controller, controller_broker, @subscription_session, 2, [assigned_segment(9, @all_buckets)])
       assert Topology.workers(root) == []
 
-      push_assignment(controller, controller_broker, 2, 3, [assigned_segment(9, @all_buckets)])
+      push_assignment(controller, controller_broker, @subscription_session, 3, [assigned_segment(9, @all_buckets)])
 
       assert %{9 => %{subscription_type: :key_shared, ack_type: :individual, bucket_ranges: @all_buckets}} =
                segment_opts(root)
@@ -541,11 +542,11 @@ defmodule Pulsar.Topology.ScalableTest do
       [worker] = Topology.workers(root)
       assert_receive {:assignment, ^worker, :assigned}
 
-      push_assignment(controller, controller_broker, 2, 4, [assigned_segment(9, @all_buckets)])
+      push_assignment(controller, controller_broker, @subscription_session, 4, [assigned_segment(9, @all_buckets)])
       assert Topology.workers(root) == [worker]
       refute_received {:assignment, ^worker, _status}
 
-      push_assignment(controller, controller_broker, 2, 5, [])
+      push_assignment(controller, controller_broker, @subscription_session, 5, [])
       assert_receive {:assignment, ^worker, :revoked}
       assert GenServer.call(controller, :status) == :initializing
 
@@ -616,28 +617,28 @@ defmodule Pulsar.Topology.ScalableTest do
     test "keeps a worker that completed stopped, until its segment is assigned in a new mode" do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)
-      push_assignment(controller, broker, 2, 0, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [{_key, {child, supervisor}}] = Enum.to_list(Root.stream_segments(root))
       [worker] = Topology.workers(root)
 
       GenServer.stop(worker)
       assert Topology.partition_worker(supervisor) == :undefined
 
-      push_assignment(controller, broker, 2, 1, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0)])
       assert [{_key, {^child, ^supervisor}}] = Enum.to_list(Root.stream_segments(root))
       assert Topology.workers(root) == []
 
-      push_assignment(controller, broker, 2, 2, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 2, [assigned_segment(0, @all_buckets)])
       assert %{0 => %{bucket_ranges: @all_buckets}} = segment_opts(root)
     end
 
     test "replaces a released worker in the segment's new mode" do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)
-      push_assignment(controller, broker, 2, 0, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [worker] = Topology.workers(root)
 
-      push_assignment(controller, broker, 2, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
       assert_receive {:assignment, ^worker, :revoked}
       assert GenServer.call(controller, :status) == :initializing
 
@@ -650,9 +651,9 @@ defmodule Pulsar.Topology.ScalableTest do
     test "replaces a worker that released its segment while its controller restarted" do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)
-      push_assignment(controller, broker, 2, 0, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [worker] = Topology.workers(root)
-      push_assignment(controller, broker, 2, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
       assert_receive {:assignment, ^worker, :revoked}
 
       controller_ref = Process.monitor(controller)
@@ -666,7 +667,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
       push_layout(restarted_controller, broker, 1, 0, [])
       worker_ref = Process.monitor(worker)
-      push_assignment(restarted_controller, broker, 2, 1, [assigned_segment(0)])
+      push_assignment(restarted_controller, broker, @subscription_session, 1, [assigned_segment(0)])
       assert_receive {:DOWN, ^worker_ref, :process, ^worker, :shutdown}
 
       assert :ok = Topology.await_ready(root, 1_000)
@@ -679,11 +680,11 @@ defmodule Pulsar.Topology.ScalableTest do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)
 
-      push_assignment(controller, broker, 2, 0, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       assert_receive {:reconciled, ^controller, %{epoch: 0, desired_segment_count: 1, added_segments: [0]}}
       [worker] = Topology.workers(root)
 
-      push_assignment(controller, broker, 2, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
       assert_receive {:reconciled, ^controller, %{epoch: 1, added_segments: [], removed_segments: []}}
       refute_received {:reconciled, ^controller, _metadata}
 
@@ -695,14 +696,14 @@ defmodule Pulsar.Topology.ScalableTest do
     test "tells a restarted worker the status of its segment, so that a revoked one is never attached again" do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)
-      push_assignment(controller, broker, 2, 0, [assigned_segment(0)])
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [worker] = Topology.workers(root)
       assert_receive {:assignment, ^worker, :assigned}
 
       Process.exit(worker, :kill)
       assert_receive {:assignment, restarted_worker, :assigned} when restarted_worker != worker
 
-      push_assignment(controller, broker, 2, 1, [])
+      push_assignment(controller, broker, @subscription_session, 1, [])
       assert_receive {:assignment, ^restarted_worker, :revoked}
       Process.exit(restarted_worker, :kill)
       assert_receive {:assignment, replacement, :revoked} when replacement not in [worker, restarted_worker]
@@ -958,7 +959,6 @@ defmodule Pulsar.Topology.ScalableTest do
     start_supervised!(Supervisor.child_spec({Task, fn -> Process.sleep(:infinity) end}, id: make_ref()))
   end
 
-  # Answers each watch with the next answer, and every watch after the last with the last.
   defp fake_watcher(test, answers) do
     {:ok, remaining} = Agent.start_link(fn -> answers end)
 
@@ -979,7 +979,7 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp start_stream_consumer(broker) do
-    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, 2} end
+    subscriber = fn _url, ^broker, _command, :test -> {:ok, broker, @subscription_session} end
 
     {root, controller} =
       start_consumer([{:ok, broker, 1}], [consumer_type: :stream, subscription_name: "orders"], subscriber: subscriber)
