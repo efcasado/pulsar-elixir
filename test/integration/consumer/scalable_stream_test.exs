@@ -66,6 +66,55 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert :ok = Consumer.ack(successor, after_split.message_id)
   end
 
+  test "drains every partition of a migrated topic before delivering from the segments that replaced them",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-migrated")
+    scalable_topic = System.topic(namespace, "scalable-stream-migrated", "topic")
+    partition_0 = System.topic(namespace, "scalable-stream-migrated-partition-0")
+    partition_1 = System.topic(namespace, "scalable-stream-migrated-partition-1")
+    lower_segment = System.topic(namespace, "scalable-stream-migrated/0000-7fff-2", "segment")
+    :ok = System.create_topic(topic, 2)
+    publish(topic, [{"msg-1", "msg-1 before migration"}, {"msg-5", "msg-5 before migration"}])
+    :ok = System.migrate_topic(topic)
+    publish(scalable_topic, [{"msg-1", "msg-1 after migration"}, {"msg-5", "msg-5 after migration"}])
+
+    start_consumer(scalable_topic, "test", manual_ack: true)
+    assert_receive {:consumer, partition_0_worker, %{payload: "msg-1 before migration"} = msg_1}, @receive_timeout
+    assert_receive {:consumer, partition_1_worker, %{payload: "msg-5 before migration"} = msg_5}, @receive_timeout
+    assert_received {:consumer_started, ^partition_0_worker, %{topic: ^partition_0, segment: 0}}
+    assert_received {:consumer_started, ^partition_1_worker, %{topic: ^partition_1, segment: 1}}
+
+    :ok = Consumer.ack(partition_0_worker, msg_1.message_id)
+    refute_receive {:consumer, _worker, _message}, @quiet_period
+    refute_received {:consumer_started, _worker, %{topic: ^lower_segment}}
+
+    :ok = Consumer.ack(partition_1_worker, msg_5.message_id)
+    assert_receive {:consumer, lower_worker, %{payload: "msg-1 after migration"}}, @receive_timeout
+    assert_receive {:consumer, ^lower_worker, %{payload: "msg-5 after migration"} = last}, @receive_timeout
+    assert_received {:consumer_started, ^lower_worker, %{topic: ^lower_segment, segment: 2}}
+    assert :ok = Consumer.ack(lower_worker, last.message_id)
+  end
+
+  @tag skip: "needs the broker to create a migrated topic's subscriptions on its new segments (#309)"
+  test "reads the segments a migration adds from their start, even at :latest", %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-migrated-latest")
+    scalable_topic = System.topic(namespace, "scalable-stream-migrated-latest", "topic")
+    lower_segment = System.topic(namespace, "scalable-stream-migrated-latest/0000-7fff-2", "segment")
+    upper_segment = System.topic(namespace, "scalable-stream-migrated-latest/8000-ffff-3", "segment")
+    :ok = System.create_topic(topic, 2)
+    :ok = System.create_subscription(topic, "test")
+    publish(topic, [{"msg-1", "before migration"}])
+    :ok = System.migrate_topic(topic)
+    publish(scalable_topic, [{"msg-1", "lower after migration"}, {"msg-2", "upper after migration"}])
+
+    start_consumer(scalable_topic, "test", [], initial_position: :latest)
+    assert_receive {:consumer, _worker, %{payload: "before migration"}}, @receive_timeout
+    assert_receive {:consumer, lower_worker, %{payload: "lower after migration"}}, @receive_timeout
+    assert_receive {:consumer, upper_worker, %{payload: "upper after migration"}}, @receive_timeout
+    assert_received {:consumer_started, ^lower_worker, %{topic: ^lower_segment}}
+    assert_received {:consumer_started, ^upper_worker, %{topic: ^upper_segment}}
+  end
+
   test "replays a failed delivery before the next message for its key, without logging its payload",
        %{namespace: namespace} do
     topic = System.topic(namespace, "scalable-stream-replay", "topic")
@@ -118,7 +167,9 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_receive {:retry_subscribe, backoff, ^deadline_passed} when backoff > 1_500, @receive_timeout
   end
 
-  defp publish(topic, messages), do: Utils.seed_topic(topic, messages, client: @client)
+  defp publish(topic, messages) do
+    Utils.seed_topic(topic, messages, client: @client, producer_opts: [producer_type: :scalable])
+  end
 
   defp start_consumer(topic, subscription, callback_opts, opts \\ []) do
     {:ok, consumer} =
