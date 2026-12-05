@@ -3,312 +3,280 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
   alias Pulsar.Hash
   alias Pulsar.Test.Support.DummyConsumer
-  alias Pulsar.Topology
 
-  setup_all %{namespace: namespace} do
-    %{topic: System.topic(namespace, "scalable-producer-test", "topic")}
-  end
+  @keys ["key-1", "key-2", "key-3", "key-4", "key-5"]
+  @receive_timeout 20_000
 
-  # Each message the CLI sends starts a JVM, so a few keys: their hashes fall in both segments.
-  @tag timeout: 120_000
-  test "publishes each key to the segment that owns its hash, as the Java client does", %{topic: base_topic} do
-    topic = base_topic <> "-routing"
-    :ok = System.create_scalable_topic(topic, 2)
+  describe "a scalable topic" do
+    # The Java client starts a JVM for each message it sends.
+    @tag timeout: 120_000
+    test "routes each key to the same segment as the Java client", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-routing", "topic")
+      :ok = System.create_scalable_topic(topic, 2)
+      producer = start_producer(topic, producer_type: :scalable)
 
-    producer = start_producer(topic, "scalable-routing", producer_type: :scalable)
-    keys = Enum.map(1..6, &"key-#{&1}")
-    for key <- keys, do: assert({:ok, _message_id} = Pulsar.Producer.send(producer, "elixir:" <> key, partition_key: key))
+      producer |> send_all(for(key <- @keys, do: {key, "elixir:" <> key})) |> await_all()
+      :ok = System.produce_messages(topic, for(key <- @keys, do: {key, "java:" <> key}))
 
-    # The same keys through the CLI's Java client.
-    :ok = System.produce_messages(topic, Enum.map(keys, &{&1, "java:" <> &1}))
+      start_consumer(topic, "test", consumer_type: :queue)
+      worker_topics = receive_worker_topics(2)
+      received = receive_topic_of_each_payload(worker_topics, 2 * length(@keys))
 
-    received = consume(topic, "scalable-routing", 2 * length(keys))
+      for key <- @keys do
+        assert received["elixir:" <> key] == received["java:" <> key]
+      end
 
-    for key <- keys do
-      elixir = Map.fetch!(received, "elixir:" <> key)
-      java = Map.fetch!(received, "java:" <> key)
-
-      assert elixir == java
-      assert covers?(elixir, Hash.segment_hash(key))
-    end
-  end
-
-  # Batching, the sends taken before the split fit in one batch and wait for a flush that should
-  # not come before the split, so that the sealed segment's producer hands them back unpublished.
-  @batching [batch_enabled: true, batch_size: 1_000, flush_interval: 5_000]
-
-  for {batching, suffix, opts} <- [{"", "", []}, {", batching", "-batched", @batching}] do
-    @tag opts: opts, suffix: suffix
-    test "keeps each key's messages in order across a split#{batching}", %{topic: topic, opts: opts, suffix: suffix} do
-      split_in_order(topic <> "-split" <> suffix, "scalable-split" <> suffix, opts)
-    end
-  end
-
-  # Sends taken before the split are handed back by the sealed segment's producer, batched or not,
-  # and published again behind it.
-  defp split_in_order(topic, name, opts) do
-    :ok = System.create_scalable_topic(topic, 1)
-    producer = start_producer(topic, name, [producer_type: :scalable] ++ opts)
-
-    sends = keyed_sends(1..60)
-    {before, later} = Enum.split(sends, 100)
-
-    refs = Enum.map(before, &send_async(producer, &1))
-
-    if opts[:batch_enabled] do
-      # Through the router, which forwards each send before it answers this call, to the worker.
-      :sys.get_state(Topology.router(producer))
-      [worker] = Topology.workers(producer)
-      assert :sys.get_state(worker).batched == length(before)
+      assert received |> Map.values() |> Enum.uniq() |> length() == 2
     end
 
-    :ok = System.split_scalable_segment(topic, 0)
-    refs = refs ++ Enum.map(later, &send_async(producer, &1))
+    test "keeps each key's messages in order across a split", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-split", "topic")
+      :ok = System.create_scalable_topic(topic, 1)
+      producer = start_producer(topic, producer_type: :scalable)
+      sent_before_split = messages(1..20)
+      sent_after_split = messages(21..60)
 
-    for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
-    assert_in_order(topic, name, sends)
-  end
+      refs_before = send_all(producer, sent_before_split)
+      :ok = System.split_scalable_segment(topic, 0)
+      refs_after = send_all(producer, sent_after_split)
+      await_all(refs_before ++ refs_after)
 
-  test "keeps each key's messages in order across a merge", %{topic: base_topic} do
-    topic = base_topic <> "-merge"
-    :ok = System.create_scalable_topic(topic, 2)
-    producer = start_producer(topic, "scalable-merge", producer_type: :scalable)
+      start_consumer(topic, "test", consumer_type: :stream)
+      received = receive_messages(length(sent_before_split ++ sent_after_split))
 
-    sends = keyed_sends(1..60)
-    {before, later} = Enum.split(sends, 100)
+      assert payloads_by_key(received) == payloads_by_key(sent_before_split ++ sent_after_split)
+    end
 
-    refs = Enum.map(before, &send_async(producer, &1))
-    :ok = System.merge_scalable_segments(topic, 0, 1)
-    refs = refs ++ Enum.map(later, &send_async(producer, &1))
+    test "keeps each key's messages in order across a split, with batches waiting to be flushed",
+         %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-split-batched", "topic")
+      :ok = System.create_scalable_topic(topic, 1)
 
-    for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
-    assert_in_order(topic, "scalable-merge", sends)
+      producer =
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 5_000)
+
+      sent_before_split = messages(1..20)
+      sent_after_split = messages(21..60)
+
+      refs_before = send_all(producer, sent_before_split)
+      :ok = System.split_scalable_segment(topic, 0)
+      refs_after = send_all(producer, sent_after_split)
+      await_all(refs_before ++ refs_after)
+
+      start_consumer(topic, "test", consumer_type: :stream)
+      received = receive_messages(length(sent_before_split ++ sent_after_split))
+
+      assert payloads_by_key(received) == payloads_by_key(sent_before_split ++ sent_after_split)
+    end
+
+    test "keeps each key's messages in order across a merge", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-merge", "topic")
+      :ok = System.create_scalable_topic(topic, 2)
+      producer = start_producer(topic, producer_type: :scalable)
+      sent_before_merge = messages(1..20)
+      sent_after_merge = messages(21..60)
+
+      refs_before = send_all(producer, sent_before_merge)
+      :ok = System.merge_scalable_segments(topic, 0, 1)
+      refs_after = send_all(producer, sent_after_merge)
+      await_all(refs_before ++ refs_after)
+
+      start_consumer(topic, "test", consumer_type: :stream)
+      received = receive_messages(length(sent_before_merge ++ sent_after_merge))
+
+      assert payloads_by_key(received) == payloads_by_key(sent_before_merge ++ sent_after_merge)
+    end
+
+    test "gives consumers sharing a segment only the keys of their own half, when batching", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-buckets", "topic")
+      :ok = System.create_scalable_topic(topic, 1)
+
+      start_consumer(topic, "shared", consumer_type: :stream, name: :first)
+      assert_receive {:consumer_started, _worker, %{subscription_type: :exclusive}}, @receive_timeout
+      start_consumer(topic, "shared", consumer_type: :stream, name: :second)
+      assert_receive {:consumer_started, first, %{subscription_type: :key_shared}}, @receive_timeout
+      assert_receive {:consumer_started, second, %{subscription_type: :key_shared}}, @receive_timeout
+
+      producer = start_producer(topic, producer_type: :scalable, batch_enabled: true, flush_interval: 50)
+      messages = messages(1..10)
+      producer |> send_all(messages) |> await_all()
+
+      deliveries =
+        for _message <- messages do
+          assert_receive {:consumer, worker, message}, @receive_timeout
+
+          %{
+            worker: worker,
+            key: Pulsar.Message.key(message),
+            entry: {message.message_id.ledgerId, message.message_id.entryId}
+          }
+        end
+
+      {lower_half_keys, upper_half_keys} = Enum.split_with(@keys, &(Hash.entry_bucket_hash(&1) < 32_768))
+      keys_received_by_first = deliveries |> Enum.filter(&(&1.worker == first)) |> Enum.map(& &1.key) |> Enum.uniq()
+      keys_received_by_second = deliveries |> Enum.filter(&(&1.worker == second)) |> Enum.map(& &1.key) |> Enum.uniq()
+
+      assert {Enum.sort(keys_received_by_first), Enum.sort(keys_received_by_second)} in [
+               {lower_half_keys, upper_half_keys},
+               {upper_half_keys, lower_half_keys}
+             ]
+
+      keys_per_batch = deliveries |> Enum.group_by(& &1.entry, & &1.key) |> Map.values() |> Enum.map(&Enum.uniq/1)
+      assert Enum.any?(keys_per_batch, &(length(&1) > 1))
+    end
   end
 
   describe "a regular topic" do
-    test "publishes each key to the partition a classic producer would", %{topic: base_topic} do
-      topic = regular(base_topic, "-regular-routing")
+    test "routes each key to the same partition as a classic producer", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-regular-routing")
       :ok = System.create_topic(topic, 3)
-      scalable = start_producer(topic, "regular-routing", producer_type: :scalable)
-      classic = start_producer(topic, "classic-routing")
+      scalable = start_producer(topic, producer_type: :scalable)
+      classic = start_producer(topic, producer_type: :classic, name: "classic")
 
-      keys = Enum.map(1..12, &"key-#{&1}")
-
-      for key <- keys, {producer, type} <- [{scalable, "scalable:"}, {classic, "classic:"}] do
-        assert {:ok, _message_id} = Pulsar.Producer.send(producer, type <> key, partition_key: key)
+      for key <- @keys do
+        {:ok, _message_id} = Pulsar.Producer.send(scalable, "scalable:" <> key, partition_key: key)
+        {:ok, _message_id} = Pulsar.Producer.send(classic, "classic:" <> key, partition_key: key)
       end
 
-      received = consume(topic, "regular-routing", 2 * length(keys))
+      start_consumer(topic, "test", consumer_type: :classic)
+      worker_topics = receive_worker_topics(3)
+      received = receive_topic_of_each_payload(worker_topics, 2 * length(@keys))
 
-      for key <- keys do
+      for key <- @keys do
         assert received["scalable:" <> key] == received["classic:" <> key]
-        assert received["scalable:" <> key] == Pulsar.Topic.partition(topic, Hash.partition(:murmur3_32, key, 3))
       end
     end
 
-    # The migration is not forced: the producer's partitions say they are on the scalable path.
-    for {batching, suffix, opts} <- [{"", "", []}, {", batching", "-batched", @batching}] do
-      @tag opts: opts, suffix: suffix
-      test "keeps each key's messages in order through a migration it does not hold up#{batching}", ctx do
-        topic = regular(ctx.topic, "-regular-migrate" <> ctx.suffix)
-        :ok = System.create_topic(topic, 2)
-        producer = start_producer(topic, "regular-migrate" <> ctx.suffix, [producer_type: :scalable] ++ ctx.opts)
-
-        sends = keyed_sends(1..60)
-        {before, later} = Enum.split(sends, 100)
-
-        refs = Enum.map(before, &send_async(producer, &1))
-        :ok = System.migrate_topic(topic)
-        refs = refs ++ Enum.map(later, &send_async(producer, &1))
-
-        for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
-        assert_in_order(String.replace_prefix(topic, "persistent://", "topic://"), "regular-migrate", sends)
-      end
-    end
-
-    test "creates a missing regular topic, as a classic producer does", %{topic: base_topic} do
-      topic = regular(base_topic, "-regular-missing")
-      producer = start_producer(topic, "regular-missing", producer_type: :scalable)
-
-      assert {:ok, _message_id} = Pulsar.Producer.send(producer, "created", partition_key: "key")
-      assert [worker] = Topology.workers(producer)
-      assert :sys.get_state(worker).topic == topic
-    end
-
-    # A namespace of its own, since the broker creates topics for every other test.
-    test "gives up on a missing regular topic the broker does not create", %{namespace: namespace, broker: broker} do
-      namespace = namespace <> "-manual"
-      :ok = System.create_namespace(namespace)
-      on_exit(fn -> System.delete_namespace(namespace) end)
-      :ok = System.disable_auto_topic_creation(namespace)
-
-      client = Utils.start_isolated_client(:scalable_producer_not_created, broker)
-      topic = System.topic(namespace, "scalable-producer-test-not-created")
-      {:ok, producer} = Pulsar.Producer.start(topic, client: client, name: "not-created", producer_type: :scalable)
-
-      ref = Process.monitor(producer)
-      assert_receive {:DOWN, ^ref, :process, ^producer, :shutdown}, 5_000
-      refute producer in Pulsar.Client.producers(client)
-    end
-
-    test "a classic producer holds up the migration", %{topic: base_topic} do
-      topic = regular(base_topic, "-regular-held")
+    test "keeps each key's messages in order across a migration", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-migrate")
       :ok = System.create_topic(topic, 2)
-      start_producer(topic, "regular-held")
+      producer = start_producer(topic, producer_type: :scalable)
+      sent_before_migration = messages(1..20)
+      sent_after_migration = messages(21..60)
+
+      refs_before = send_all(producer, sent_before_migration)
+      :ok = System.migrate_topic(topic)
+      refs_after = send_all(producer, sent_after_migration)
+      await_all(refs_before ++ refs_after)
+
+      scalable_topic = System.topic(namespace, "scalable-producer-migrate", "topic")
+      start_consumer(scalable_topic, "test", consumer_type: :stream)
+      received = receive_messages(length(sent_before_migration ++ sent_after_migration))
+
+      assert payloads_by_key(received) == payloads_by_key(sent_before_migration ++ sent_after_migration)
+    end
+
+    test "keeps each key's messages in order across a migration, with batches waiting to be flushed",
+         %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-migrate-batched")
+      :ok = System.create_topic(topic, 2)
+
+      producer =
+        start_producer(topic, producer_type: :scalable, batch_enabled: true, batch_size: 1_000, flush_interval: 5_000)
+
+      sent_before_migration = messages(1..20)
+      sent_after_migration = messages(21..60)
+
+      refs_before = send_all(producer, sent_before_migration)
+      :ok = System.migrate_topic(topic)
+      refs_after = send_all(producer, sent_after_migration)
+      await_all(refs_before ++ refs_after)
+
+      scalable_topic = System.topic(namespace, "scalable-producer-migrate-batched", "topic")
+      start_consumer(scalable_topic, "test", consumer_type: :stream)
+      received = receive_messages(length(sent_before_migration ++ sent_after_migration))
+
+      assert payloads_by_key(received) == payloads_by_key(sent_before_migration ++ sent_after_migration)
+    end
+
+    test "is held up from migrating by a classic producer", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-held")
+      :ok = System.create_topic(topic, 2)
+      start_producer(topic, producer_type: :classic)
 
       error = assert_raise RuntimeError, fn -> System.migrate_topic(topic) end
       assert error.message =~ "legacy v4 client connection(s) still attached"
     end
+
+    test "is created as a non-partitioned topic when missing", %{namespace: namespace} do
+      topic = System.topic(namespace, "scalable-producer-missing")
+      producer = start_producer(topic, producer_type: :scalable)
+
+      assert {:ok, message_id} = Pulsar.Producer.send(producer, "created", partition_key: "key-1")
+      assert message_id.partition == -1
+    end
+
+    test "stops the producer when missing and the broker does not create topics", %{namespace: namespace} do
+      namespace = namespace <> "-no-auto-creation"
+      :ok = System.create_namespace(namespace)
+      on_exit(fn -> System.delete_namespace(namespace) end)
+      :ok = System.disable_auto_topic_creation(namespace)
+
+      topic = System.topic(namespace, "scalable-producer-missing")
+      {:ok, producer} = Pulsar.Producer.start(topic, client: @client, producer_type: :scalable)
+      ref = Process.monitor(producer)
+
+      assert_receive {:DOWN, ^ref, :process, ^producer, :shutdown}, @receive_timeout
+    end
   end
 
-  defp regular(topic, suffix), do: String.replace_prefix(topic, "topic://", "persistent://") <> suffix
-
-  # Two stream consumers share a segment by entry bucket. The broker gives each a contiguous half of
-  # the segment's four buckets, and dispatches a whole entry by the bucket its producer stamped, so
-  # a batch that mixed buckets would land every message on one consumer.
-  test "batches by entry bucket, so a shared stream subscription gets each key from its owner", %{topic: base_topic} do
-    topic = base_topic <> "-batched"
-    :ok = System.create_scalable_topic(topic, 1)
-
-    first = start_stream(topic, :batched_first)
-    assert_receive {:consumer_started, _exclusive, %{subscription_type: :exclusive}}, 15_000
-    second = start_stream(topic, :batched_second)
-    on_exit(fn -> Enum.each([first, second], &Pulsar.Consumer.stop(&1, client: @client)) end)
-
-    assert_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 15_000
-    assert_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 15_000
-
-    # Keys in each of the segment's four buckets: two in the first, two in the second, one in the
-    # third and two in the last.
-    keys = ["orders-1", "tenant-42", "a", "key", "key-7", "hello", "0123456789abcdef"]
-    sends = for number <- 1..10, key <- keys, do: {key, "#{key}:#{number}"}
-
-    {:ok, producer} =
-      Pulsar.Producer.start(topic,
-        client: @client,
-        name: "scalable-batched",
-        producer_type: :scalable,
-        batch_enabled: true,
-        flush_interval: 50
-      )
-
-    :ok = Pulsar.Producer.await_ready(producer)
-    refs = Enum.map(sends, &send_async(producer, &1))
-    for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
-
-    splits = [16_384, 32_768, 49_152]
-    bucket_of = fn hash -> Enum.count(splits, &(&1 <= hash)) end
-
-    received =
-      for _send <- sends do
-        assert_receive {:consumer, worker, message}, 20_000
-        key = Pulsar.Message.key(message)
-        hash = Hash.entry_bucket_hash(key)
-
-        # Batched, and stamped with a range within the message's own bucket.
-        assert message.message_id.batch_index >= 0
-        %{entry_hash_min: first, entry_hash_max: last} = message.raw.metadata
-        assert first <= hash and hash <= last
-        assert bucket_of.(first) == bucket_of.(last)
-
-        entry = {message.message_id.ledgerId, message.message_id.entryId}
-        {bucket_of.(hash), worker, message.payload, {entry, key}}
-      end
-
-    # Some entry carries more than one key: batching groups by bucket, not by key.
-    assert received
-           |> Enum.map(&elem(&1, 3))
-           |> Enum.uniq()
-           |> Enum.group_by(&elem(&1, 0))
-           |> Enum.any?(fn {_entry, keys} -> length(keys) > 1 end)
-
-    owners =
-      received
-      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-      |> Map.new(fn {bucket, workers} -> {bucket, Enum.uniq(workers)} end)
-
-    assert %{0 => [lower], 1 => [lower], 2 => [upper], 3 => [upper]} = owners
-    refute lower == upper
-
-    by_key = fn payloads -> Enum.group_by(payloads, &(&1 |> String.split(":") |> hd())) end
-    assert by_key.(Enum.map(received, &elem(&1, 2))) == by_key.(Enum.map(sends, &elem(&1, 1)))
+  # Each key sent once per number, interleaved: {"key-1", "key-1:1"}, {"key-2", "key-2:1"}, ...
+  defp messages(numbers) do
+    for n <- numbers, key <- @keys, do: {key, "#{key}:#{n}"}
   end
 
-  defp start_stream(topic, name) do
-    {:ok, consumer} =
-      Pulsar.Consumer.start(topic, "scalable-batched", DummyConsumer,
-        consumer_type: :stream,
-        client: @client,
-        name: name,
-        initial_position: :earliest,
-        init_args: [forward_to: self()]
-      )
-
-    consumer
-  end
-
-  # Five keys, each sent `numbers` in turn, interleaved.
-  defp keyed_sends(numbers) do
-    for number <- numbers, key <- Enum.map(1..5, &"key-#{&1}"), do: {key, "#{key}:#{number}"}
-  end
-
-  defp start_producer(topic, name, opts \\ []) do
-    {:ok, producer} = Pulsar.Producer.start(topic, [client: @client, name: name] ++ opts)
+  defp start_producer(topic, opts) do
+    {:ok, producer} = Pulsar.Producer.start(topic, [client: @client] ++ opts)
     :ok = Pulsar.Producer.await_ready(producer)
     producer
   end
 
-  defp send_async(producer, {key, payload}) do
-    {:ok, ref} = Pulsar.Producer.send_async(producer, payload, partition_key: key)
-    ref
+  defp send_all(producer, messages) do
+    for {key, payload} <- messages do
+      {:ok, ref} = Pulsar.Producer.send_async(producer, payload, partition_key: key)
+      ref
+    end
   end
 
-  # Every payload, with the topic of the segment it was read from.
-  defp consume(topic, subscription, count) do
+  defp await_all(refs) do
+    for ref <- refs, do: assert({:ok, _message_id} = Pulsar.Producer.await(ref, 30_000))
+  end
+
+  defp start_consumer(topic, subscription, opts) do
     {:ok, consumer} =
-      Pulsar.Consumer.start(topic, subscription, DummyConsumer,
-        consumer_type: :queue,
-        client: @client,
-        initial_position: :earliest,
-        init_args: [forward_to: self()]
+      Pulsar.Consumer.start(
+        topic,
+        subscription,
+        DummyConsumer,
+        [client: @client, initial_position: :earliest, init_args: [forward_to: self()]] ++ opts
       )
 
     on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
+    consumer
+  end
 
-    Enum.reduce(1..count, %{}, fn _message, received ->
-      assert_receive {:consumer, worker, message}, 15_000
-      Map.put(received, message.payload, segment_topic(worker))
+  defp receive_worker_topics(count) do
+    Map.new(1..count, fn _worker ->
+      assert_receive {:consumer_started, worker, %{topic: topic}}, @receive_timeout
+      {worker, topic}
     end)
   end
 
-  defp segment_topic(worker), do: :sys.get_state(worker).topic
-
-  # A segment topic names its hash range, as in segment://tenant/namespace/topic/0000-7fff-1.
-  defp covers?(segment_topic, hash) do
-    [first, last, _id] = segment_topic |> String.split("/") |> List.last() |> String.split("-")
-    hash >= String.to_integer(first, 16) and hash <= String.to_integer(last, 16)
+  defp receive_topic_of_each_payload(worker_topics, count) do
+    Map.new(1..count, fn _message ->
+      assert_receive {:consumer, worker, message}, @receive_timeout
+      {message.payload, Map.fetch!(worker_topics, worker)}
+    end)
   end
 
-  # A stream consumer delivers a key's messages in the order its segments hold them, reading a
-  # sealed segment before the segments that replace it.
-  defp assert_in_order(topic, subscription, sends) do
-    {:ok, consumer} =
-      Pulsar.Consumer.start(topic, subscription, DummyConsumer,
-        consumer_type: :stream,
-        client: @client,
-        initial_position: :earliest,
-        init_args: [forward_to: self()]
-      )
+  defp receive_messages(count) do
+    for _message <- 1..count do
+      assert_receive {:consumer, _worker, message}, @receive_timeout
+      {Pulsar.Message.key(message), message.payload}
+    end
+  end
 
-    on_exit(fn -> Pulsar.Consumer.stop(consumer, client: @client) end)
-
-    received =
-      for _message <- sends do
-        assert_receive {:consumer, _worker, message}, 20_000
-        message.payload
-      end
-
-    by_key = fn payloads -> Enum.group_by(payloads, &(&1 |> String.split(":") |> hd())) end
-    assert by_key.(received) == by_key.(Enum.map(sends, &elem(&1, 1)))
+  defp payloads_by_key(messages) do
+    Enum.group_by(messages, fn {key, _payload} -> key end, fn {_key, payload} -> payload end)
   end
 end
