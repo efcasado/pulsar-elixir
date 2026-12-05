@@ -12,7 +12,7 @@ defmodule Pulsar.Topology.ScalableTest do
   @topic "topic://public/default/orders"
   @regular_topic "persistent://public/default/orders"
   @name "orders-billing"
-  @all_buckets [%Proto.IntRange{start: 0, end: 0xFFFF}]
+  @key_shared_buckets [%Proto.IntRange{start: 0, end: 0xFFFF}]
   @subscription_session 2
 
   defmodule FakeConsumerWorker do
@@ -387,7 +387,7 @@ defmodule Pulsar.Topology.ScalableTest do
       broker = fake_broker()
       controller = start_unsupervised_controller([{:ok, broker, 1}], force_create_topic: false)
       assert_receive {:watched, _topic, ^controller, watch_opts, _answer}
-      refute watch_opts[:create_if_missing]
+      assert watch_opts[:create_if_missing] == false
       ref = Process.monitor(controller)
       refused = %Proto.CommandScalableTopicUpdate{session_id: 1, error: :TopicNotFound, message: "not found"}
 
@@ -532,18 +532,19 @@ defmodule Pulsar.Topology.ScalableTest do
       assert :ok = Topology.await_ready(root, 1_000)
       assert Topology.workers(root) == []
 
-      push_assignment(controller, controller_broker, @subscription_session, 2, [assigned_segment(9, @all_buckets)])
+      shared_segment = assigned_segment(9, @key_shared_buckets)
+      push_assignment(controller, controller_broker, @subscription_session, 2, [shared_segment])
       assert Topology.workers(root) == []
 
-      push_assignment(controller, controller_broker, @subscription_session, 3, [assigned_segment(9, @all_buckets)])
+      push_assignment(controller, controller_broker, @subscription_session, 3, [shared_segment])
 
-      assert %{9 => %{subscription_type: :key_shared, ack_type: :individual, bucket_ranges: @all_buckets}} =
+      assert %{9 => %{subscription_type: :key_shared, ack_type: :individual, bucket_ranges: @key_shared_buckets}} =
                segment_opts(root)
 
       [worker] = Topology.workers(root)
       assert_receive {:assignment, ^worker, :assigned}
 
-      push_assignment(controller, controller_broker, @subscription_session, 4, [assigned_segment(9, @all_buckets)])
+      push_assignment(controller, controller_broker, @subscription_session, 4, [shared_segment])
       assert Topology.workers(root) == [worker]
       refute_received {:assignment, ^worker, _status}
 
@@ -629,8 +630,8 @@ defmodule Pulsar.Topology.ScalableTest do
       assert [{_key, {^child, ^supervisor}}] = Enum.to_list(Root.stream_segments(root))
       assert Topology.workers(root) == []
 
-      push_assignment(controller, broker, @subscription_session, 2, [assigned_segment(0, @all_buckets)])
-      assert %{0 => %{bucket_ranges: @all_buckets}} = segment_opts(root)
+      push_assignment(controller, broker, @subscription_session, 2, [assigned_segment(0, @key_shared_buckets)])
+      assert %{0 => %{bucket_ranges: @key_shared_buckets}} = segment_opts(root)
     end
 
     test "replaces a released worker in the segment's new mode" do
@@ -639,14 +640,14 @@ defmodule Pulsar.Topology.ScalableTest do
       push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [worker] = Topology.workers(root)
 
-      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @key_shared_buckets)])
       assert_receive {:assignment, ^worker, :revoked}
       assert GenServer.call(controller, :status) == :initializing
 
       release(controller, worker)
 
       assert :ok = Topology.await_ready(root, 1_000)
-      assert %{0 => %{subscription_type: :key_shared, bucket_ranges: @all_buckets}} = segment_opts(root)
+      assert %{0 => %{subscription_type: :key_shared, bucket_ranges: @key_shared_buckets}} = segment_opts(root)
     end
 
     test "replaces a worker that released its segment while its controller restarted" do
@@ -654,7 +655,7 @@ defmodule Pulsar.Topology.ScalableTest do
       {root, controller} = start_stream_consumer(broker)
       push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
       [worker] = Topology.workers(root)
-      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @key_shared_buckets)])
       assert_receive {:assignment, ^worker, :revoked}
 
       controller_ref = Process.monitor(controller)
@@ -685,7 +686,7 @@ defmodule Pulsar.Topology.ScalableTest do
       assert_receive {:reconciled, ^controller, %{epoch: 0, desired_segment_count: 1, added_segments: [0]}}
       [worker] = Topology.workers(root)
 
-      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @all_buckets)])
+      push_assignment(controller, broker, @subscription_session, 1, [assigned_segment(0, @key_shared_buckets)])
       assert_receive {:reconciled, ^controller, %{epoch: 1, added_segments: [], removed_segments: []}}
       refute_received {:reconciled, ^controller, _metadata}
 
@@ -791,6 +792,7 @@ defmodule Pulsar.Topology.ScalableTest do
 
       push_layout(controller, broker, 1, 0, [bucketed])
 
+      assert segment_ids(root) == [0]
       assert %{0 => %{entry_bucket_splits: [16_384, 32_768, 49_152]}} = segment_opts(root)
     end
 

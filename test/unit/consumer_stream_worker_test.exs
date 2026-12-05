@@ -6,7 +6,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
-  @all_buckets [%Binary.IntRange{start: 0, end: 0xFFFF}]
+  @key_shared_buckets [%Binary.IntRange{start: 0, end: 0xFFFF}]
 
   defmodule ReportingCallback do
     @moduledoc false
@@ -97,7 +97,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
       state =
         worker_state(
-          bucket_ranges: @all_buckets,
+          bucket_ranges: @key_shared_buckets,
           acks: Ack.new(ack_type: :individual),
           pending: pending_deliveries([second, first, third])
         )
