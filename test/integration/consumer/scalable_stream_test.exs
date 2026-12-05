@@ -9,6 +9,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
   @draining [:pulsar, :consumer, :segment, :draining]
   @receive_timeout 30_000
+  @quiet_period 1_000
 
   @tag telemetry_listen: [@draining]
   test "shares a segment with a second consumer once the first acknowledges what it was delivered",
@@ -28,7 +29,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
                     %{event: @draining, measurements: %{pending: 1}, metadata: %{worker: ^exclusive_worker}}},
                    @receive_timeout
 
-    refute_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, 500
+    refute_receive {:consumer_started, _worker, %{subscription_type: :key_shared}}, @quiet_period
 
     :ok = Consumer.ack(exclusive_worker, unacknowledged.message_id)
     assert_receive {:DOWN, ^ref, :process, ^exclusive_worker, :shutdown}, @receive_timeout
@@ -43,7 +44,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert worker in [shared_worker_1, shared_worker_2]
     assert {first.payload, second.payload} == {"first", "second"}
     assert :ok = Consumer.ack(worker, second.message_id)
-    refute_receive {:consumer, _worker, %{payload: "before-rebalance"}}, 300
+    refute_receive {:consumer, _worker, %{payload: "before-rebalance"}}, @quiet_period
   end
 
   test "drains a sealed segment before delivering its successor's messages for the same key", %{namespace: namespace} do
@@ -57,7 +58,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
 
     :ok = System.split_scalable_segment(topic, 0)
     publish(topic, [{"key", "after-split"}])
-    refute_receive {:consumer, _worker, %{payload: "after-split"}}, 500
+    refute_receive {:consumer, _worker, %{payload: "after-split"}}, @quiet_period
 
     :ok = Consumer.ack(predecessor_worker, before_split.message_id)
     assert_receive {:consumer, successor_worker, %{payload: "after-split"} = after_split}, @receive_timeout

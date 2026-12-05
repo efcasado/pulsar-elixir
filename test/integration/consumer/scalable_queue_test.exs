@@ -14,6 +14,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
   @partition_0_payloads ["msg-1", "msg-4", "msg-6"]
   @partition_1_payloads ["msg-2", "msg-3", "msg-5"]
   @receive_timeout 30_000
+  @quiet_period 1_000
 
   describe "a scalable topic" do
     test "consumes each segment with its own worker", %{namespace: namespace} do
@@ -50,7 +51,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
 
       assert received |> Map.values() |> List.flatten() |> Enum.sort() == @payloads
       assert Enum.all?(Map.keys(received), &(&1 in workers))
-      refute_receive {:consumer, _worker, _message}, 1_000
+      refute_receive {:consumer, _worker, _message}, @quiet_period
     end
 
     test "picks up the segments a split creates, and keeps the sealed one", %{namespace: namespace} do
@@ -157,6 +158,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
           :ok = System.split_scalable_segment(topic, 0)
           assert_receive {:consumer_started, _worker, %{topic: ^lower_segment}}, @receive_timeout
           assert_receive {:consumer_started, _worker, %{topic: ^upper_segment}}, @receive_timeout
+          # Long enough for the broker to report the sealed segment's end, which the worker logs.
           refute_receive {:consumer_end_of_topic, _worker}, 3_000
         end)
 
@@ -176,7 +178,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       publish_from_scalable_producer(topic, ["after-restart"])
 
       assert_receive {:consumer, _worker, %{payload: "after-restart"}}, @receive_timeout
-      refute_receive {:consumer, _worker, _message}, 1_000
+      refute_receive {:consumer, _worker, _message}, @quiet_period
     end
 
     test "follows the layout again once the connection of its session is lost", %{namespace: namespace} do
