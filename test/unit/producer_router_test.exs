@@ -33,6 +33,11 @@ defmodule Pulsar.Producer.RouterTest do
     end
   end
 
+  test "the keys these tests use hash into opposite halves of the range" do
+    assert Hash.segment_hash(@lower_half_key) <= 0x7FFF
+    assert Hash.segment_hash(@upper_half_key) >= 0x8000
+  end
+
   describe "before its first layout" do
     test "is not ready" do
       router = start_router()
@@ -154,13 +159,14 @@ defmodule Pulsar.Producer.RouterTest do
       GenServer.reply(stored_from, {:ok, :stored})
       send(router, {:handed_back, parent_worker})
 
-      assert_receive {:sent, ^lower_worker, %{payload: "first", from: first_from}}
-      assert_receive {:sent, ^lower_worker, %{payload: "later"}}
+      assert_receive {:sent, ^lower_worker, resent}
+      assert_receive {:sent, ^lower_worker, sent_meanwhile}
+      assert {resent.payload, sent_meanwhile.payload} == {"first", "later"}
       refute_received {:sent, _worker, %{payload: "stored"}}
       assert_receive {^stored, {:ok, :stored}}
       assert_receive {:segment_retired, {0, 1}}
 
-      GenServer.reply(first_from, {:ok, :resent})
+      GenServer.reply(resent.from, {:ok, :resent})
       assert_receive {^first, {:ok, :resent}}
       refute_received {^later, _reply}
     end
@@ -170,14 +176,16 @@ defmodule Pulsar.Producer.RouterTest do
       {parent, parent_worker} = start_segment()
       push_layout(router, %{{0, 1} => {@whole_range, parent}})
 
-      {lower, _lower_worker} = start_segment()
+      {lower, lower_worker} = start_segment()
       {upper, upper_worker} = start_segment()
       push_layout(router, %{{1, 2} => {@lower_half, lower}, {2, 2} => {@upper_half, upper}}, %{{0, 1} => parent})
 
+      send_message(router, "lower", partition_key: @lower_half_key)
       send_message(router, "upper", partition_key: @upper_half_key)
-      assert held_payloads(router) == ["upper"]
+      assert router |> held_payloads() |> Enum.sort() == ["lower", "upper"]
 
       send(router, {:handed_back, parent_worker})
+      assert_receive {:sent, ^lower_worker, %{payload: "lower"}}
       assert_receive {:sent, ^upper_worker, %{payload: "upper"}}
     end
 
