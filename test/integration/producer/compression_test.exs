@@ -61,12 +61,10 @@ defmodule Pulsar.Integration.Producer.CompressionTest do
     :ok = Pulsar.Consumer.await_ready(consumer_pid)
     [consumer] = Topology.workers(consumer_pid)
 
-    {:ok, _} = Pulsar.Producer.send("none", "Hello, world!", client: @client)
-    {:ok, _} = Pulsar.Producer.send("lz4", "Hello, world!", client: @client)
-    {:ok, _} = Pulsar.Producer.send("zstd", "Hello, world!", client: @client)
-    {:ok, _} = Pulsar.Producer.send("zlib", "Hello, world!", client: @client)
-    {:ok, _} = Pulsar.Producer.send("snappy", "Hello, world!", client: @client)
-    {:ok, _} = Pulsar.Producer.send("zstd-max", "Hello, world!", client: @client)
+    for name <- ~w(none lz4 zstd zlib snappy zstd-max) do
+      :ok = Pulsar.Producer.await_ready(name, client: @client)
+      {:ok, _} = Pulsar.Producer.send(name, "Hello, world!", client: @client)
+    end
 
     for _codec <- 1..6 do
       assert_receive {:consumer, ^consumer, %{payload: "Hello, world!"}}
