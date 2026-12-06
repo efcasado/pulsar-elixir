@@ -66,6 +66,16 @@ defmodule Pulsar.Consumer.WorkerTest do
     def reached_end_of_topic(_state), do: {:stop, {:shutdown, :drained}, :end_state}
   end
 
+  defmodule ContinuationCallback do
+    @moduledoc false
+    use Pulsar.Consumer.Callback
+
+    def handle_message(_message, state), do: {:ok, state}
+
+    def handle_info(:later, state), do: {:noreply, state, {:continue, :later}}
+    def handle_continue(:later, state), do: {:noreply, {:continued, state}}
+  end
+
   @topic "persistent://public/default/orders"
   @chunked "first second"
 
@@ -190,6 +200,15 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert told.callback_state == :active_state
       assert told.withheld_activity == nil
     end
+  end
+
+  test "hands a callback's {:continue, term} back to the callback's handle_continue/2" do
+    state = %{worker_state() | callback_module: ContinuationCallback, callback_state: :started, ready: true}
+
+    assert {:noreply, %{callback_state: :started} = informed, {:continue, {:callback, :later}}} =
+             Worker.handle_info(:later, state)
+
+    assert {:noreply, %{callback_state: {:continued, :started}}} = Worker.handle_continue({:callback, :later}, informed)
   end
 
   test "passes unrelated subscription messages through to an initialized callback" do

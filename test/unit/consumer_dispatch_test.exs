@@ -18,9 +18,21 @@ defmodule Pulsar.Consumer.DispatchTest do
 
     def handle_info(:timeout, state), do: {:noreply, state, 1_000}
     def handle_info(:stop, state), do: {:stop, :normal, state}
+    def handle_info(:continue, state), do: {:noreply, state, {:continue, :from_info}}
     def handle_call(:ask, _from, state), do: {:reply, :answer, state}
+    def handle_call(:continue, _from, state), do: {:reply, :ok, state, {:continue, :from_call}}
     def handle_cast(:tell, _state), do: {:noreply, :told}
+    def handle_cast(:continue, state), do: {:noreply, state, {:continue, :from_cast}}
     def became_active(_state), do: {:ok, :active}
+    def reached_end_of_topic(state), do: {:noreply, state, {:continue, :from_notify}}
+
+    def handle_continue(:again, state), do: {:noreply, state, {:continue, :again}}
+    def handle_continue(:stop, state), do: {:stop, :normal, state}
+
+    def handle_continue(term, {pid, context}) do
+      send(pid, {:continued, term})
+      {:noreply, {pid, context}}
+    end
 
     def terminate(:raise, _state), do: raise("cleanup failed")
     def terminate(reason, {pid, _context}), do: send(pid, {:terminated, reason})
@@ -68,6 +80,26 @@ defmodule Pulsar.Consumer.DispatchTest do
     assert {:reply, :answer, _state} = Dispatch.handle_call(:ask, self(), ready())
     assert {:noreply, %{callback_state: :told}} = Dispatch.handle_cast(:tell, ready())
     assert {:noreply, %{callback_state: :active}} = Dispatch.notify(ready(), :became_active)
+  end
+
+  test "wraps a continuation the callback returns so the worker hands it back to the callback" do
+    assert {:noreply, _state, {:continue, {:callback, :from_info}}} = Dispatch.handle_info(:continue, ready())
+
+    assert {:reply, :ok, _state, {:continue, {:callback, :from_call}}} =
+             Dispatch.handle_call(:continue, self(), ready())
+
+    assert {:noreply, _state, {:continue, {:callback, :from_cast}}} = Dispatch.handle_cast(:continue, ready())
+    assert {:noreply, _state, {:continue, {:callback, :from_notify}}} = Dispatch.notify(ready(), :reached_end_of_topic)
+  end
+
+  test "hands a continuation to the callback's handle_continue/2, wrapping one it returns again" do
+    state = ready()
+
+    assert {:noreply, ^state} = Dispatch.continue(:later, state)
+    assert_received {:continued, :later}
+
+    assert {:noreply, ^state, {:continue, {:callback, :again}}} = Dispatch.continue(:again, state)
+    assert {:stop, :normal, _state} = Dispatch.continue(:stop, state)
   end
 
   test "hands invalid messages to their own callback" do

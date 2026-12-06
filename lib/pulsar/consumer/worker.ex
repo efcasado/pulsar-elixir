@@ -279,6 +279,8 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  def handle_continue({:callback, term}, state), do: Dispatch.continue(term, state)
+
   @impl true
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
     {:stop, :broker_close_requested, state}

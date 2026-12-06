@@ -3,6 +3,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.Callback
   alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
@@ -10,7 +11,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
   defmodule ReportingCallback do
     @moduledoc false
-    use Pulsar.Consumer.Callback
+    use Callback
 
     def handle_message(%{payload: "fail"}, test), do: {:error, :processing_failed, test}
 
@@ -25,6 +26,20 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     end
 
     def terminate(reason, test), do: send(test, {:terminated, reason})
+  end
+
+  defmodule ContinuationCallback do
+    @moduledoc false
+    use Callback
+
+    def handle_message(_message, state), do: {:ok, state}
+
+    def handle_info(:release, state), do: {:noreply, state, {:continue, :release}}
+
+    def handle_continue(:release, test) do
+      send(test, {:continued, :release})
+      {:noreply, :continued}
+    end
   end
 
   describe "a waiting worker" do
@@ -86,6 +101,20 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} = StreamWorker.handle_info(delivery, state)
       refute_received {:handled, _payload}
       refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _command}}
+    end
+  end
+
+  describe "a callback continuation" do
+    test "is handed back to the callback's handle_continue/2, even when it names a worker step" do
+      state = worker_state(callback_module: ContinuationCallback, callback_state: self())
+
+      assert {:noreply, informed, {:continue, {:callback, :release}}} = StreamWorker.handle_info(:release, state)
+      assert informed.callback_state == state.callback_state
+
+      assert {:noreply, %{phase: :active, callback_state: :continued}} =
+               StreamWorker.handle_continue({:callback, :release}, informed)
+
+      assert_received {:continued, :release}
     end
   end
 
