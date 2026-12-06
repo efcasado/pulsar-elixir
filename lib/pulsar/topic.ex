@@ -1,9 +1,6 @@
 defmodule Pulsar.Topic do
   @moduledoc false
 
-  # The naming convention for the individual partitions of a partitioned topic:
-  # `"<base>-partition-<index>"`. Per-partition worker name bases follow the same convention.
-
   @separator "-partition-"
 
   @doc """

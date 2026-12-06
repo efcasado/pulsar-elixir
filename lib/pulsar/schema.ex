@@ -114,8 +114,6 @@ defmodule Pulsar.Schema do
     }
   end
 
-  # Private functions
-
   defp validate_type(nil), do: {:error, :type_required}
   defp validate_type(type) when type in @valid_types, do: {:ok, type}
   defp validate_type(type), do: {:error, {:invalid_type, type}}

@@ -10,8 +10,7 @@ defmodule Pulsar.Hash do
   # :phash2_legacy is not a Pulsar scheme and no other client can reproduce it. It is a
   # migration path off the pre-3.0 routing, not a peer of the other two.
   #
-  # Reference implementations, which test/unit/hash_test.exs pins this module against. The
-  # Java tag is the broker version the integration suite runs against.
+  # Reference implementations, which test/unit/hash_test.exs pins this module against.
   #
   # Under https://github.com/apache/pulsar/blob/v4.2.4/
   #

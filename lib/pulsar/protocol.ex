@@ -132,8 +132,6 @@ defmodule Pulsar.Protocol do
     |> Binary.BaseCommand.encode()
   end
 
-  # The counterpart of decode_message/3: the checksum covers the metadata size,
-  # metadata and payload, and nothing else.
   defp message_part(message_metadata, payload, batch?) do
     metadata = encode_message_metadata(message_metadata, batch?)
     checksummed = <<byte_size(metadata)::32, metadata::binary, payload::binary>>
@@ -374,7 +372,6 @@ defmodule Pulsar.Protocol do
     Map.fetch!(@type_by_module, module)
   end
 
-  # Encode path only: the type came from a command struct, so the field exists.
   defp field_name_from_type(type) do
     Map.fetch!(@field_by_type, type)
   end
