@@ -3,6 +3,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.Flow
@@ -509,6 +510,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert acks() == []
     end
 
+    test "acknowledges nothing when the dead letter producer has gone" do
+      state = diverting_state()
+      :ok = stop_supervised(DeadLetterProducer)
+
+      error = assert_raise MatchError, fn -> deliver(state, ["a"], redelivery_count: 1) end
+
+      assert error.term == {:error, {:producer_died, :noproc}}
+      assert acks() == []
+    end
+
     test "acknowledges the entry once every message of it has been diverted" do
       state = diverting_state()
 
@@ -600,27 +611,14 @@ defmodule Pulsar.Consumer.BatchAckTest do
   ## Helpers
 
   # A consumer whose dead letter producer is the stub above, past its redelivery limit.
-  # DeadLetter.producer/1 looks for a `{:dead_letter, topic}` child reported as a supervisor.
   defp diverting_state(opts \\ []) do
-    child = %{
-      id: {:dead_letter, "dlq"},
-      start: {DeadLetterProducer, :start_link, [{Keyword.get(opts, :refuse, []), self()}]},
-      type: :supervisor
-    }
-
-    root =
-      start_supervised!(%{
-        id: :dead_letter_root,
-        start: {Supervisor, :start_link, [[child], [strategy: :one_for_one]]}
-      })
+    producer = start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self()}})
+    table = :ets.new(:dead_letter, [:set, :protected])
+    :ets.insert(table, {:producer, producer})
+    dead_letter = %DeadLetter{topic: "dlq", subscription: "order-service", max_redelivery: 1, table: table}
 
     # A failed divert is nacked, so the consumer needs an interval for it to come back at all.
-    %{
-      worker_state(%{}, redelivery_interval: 1000)
-      | dead_letter_root: root,
-        dead_letter_topic: "dlq",
-        max_redelivery: 1
-    }
+    %{worker_state(%{}, redelivery_interval: 1000) | dead_letter: dead_letter}
   end
 
   defp diverted_payloads(acc \\ []) do

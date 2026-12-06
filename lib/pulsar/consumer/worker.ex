@@ -52,9 +52,7 @@ defmodule Pulsar.Consumer.Worker do
     :seek_latch,
     :acks,
     :redelivery_interval,
-    :max_redelivery,
-    :dead_letter_root,
-    :dead_letter_topic,
+    :dead_letter,
     {:chunked_message_contexts, %{}},
     :max_pending_chunked_messages,
     :expire_incomplete_chunked_message_after,
@@ -93,9 +91,7 @@ defmodule Pulsar.Consumer.Worker do
           seek_latch: :atomics.atomics_ref() | nil,
           acks: Ack.t(),
           redelivery_interval: non_neg_integer() | nil,
-          max_redelivery: non_neg_integer() | nil,
-          dead_letter_root: pid() | nil,
-          dead_letter_topic: String.t() | nil,
+          dead_letter: DeadLetter.t() | nil,
           chunked_message_contexts: %{optional(String.t()) => ChunkedMessageContext.t()},
           max_pending_chunked_messages: non_neg_integer(),
           expire_incomplete_chunked_message_after: non_neg_integer(),
@@ -179,12 +175,7 @@ defmodule Pulsar.Consumer.Worker do
     # child is killed outright by that - skipping terminate/2, and with it the callback's.
     Process.flag(:trap_exit, true)
 
-    # The options carried across include :dead_letter_root, resolved once for the whole consumer
-    # by Pulsar.Topology.
-    state = %{
-      Subscription.init(__MODULE__, opts)
-      | max_redelivery: max_redelivery(Keyword.get(opts, :dead_letter_policy))
-    }
+    state = Subscription.init(__MODULE__, opts)
 
     Logger.debug("Starting consumer for topic #{state.topic}")
 
@@ -417,14 +408,12 @@ defmodule Pulsar.Consumer.Worker do
   # gaps between subscribe retries both leave the worker reading its mailbox.
   def handle_info(message, state), do: Dispatch.handle_info(message, state)
 
-  # Answered before counting, so a consumer with no dead letter policy never walks a delivery.
-  defp divert(%__MODULE__{max_redelivery: nil}, _messages), do: :deliver
-  defp divert(%__MODULE__{dead_letter_root: nil}, _messages), do: :deliver
+  defp divert(%__MODULE__{dead_letter: nil}, _messages), do: :deliver
 
-  defp divert(%__MODULE__{} = state, messages) do
+  defp divert(%__MODULE__{dead_letter: dead_letter}, messages) do
     redelivery_count = batch_redelivery_count(messages)
 
-    if redelivery_count >= state.max_redelivery, do: {:divert, redelivery_count}, else: :deliver
+    if redelivery_count >= dead_letter.max_redelivery, do: {:divert, redelivery_count}, else: :deliver
   end
 
   # One delivery diverts as a whole: a batch arrives as a single broker command and a chunked
@@ -439,14 +428,12 @@ defmodule Pulsar.Consumer.Worker do
   defp send_batch_to_dead_letter(state, messages, redelivery_count) do
     Logger.warning(
       "Redelivery count of #{redelivery_count} reached max redelivery of " <>
-        "#{state.max_redelivery}, diverting to the dead letter topic"
+        "#{state.dead_letter.max_redelivery}, diverting to the dead letter topic"
     )
-
-    {:ok, producer} = DeadLetter.producer(state.dead_letter_root)
 
     state =
       Enum.reduce(messages, state, fn %Pulsar.Message{} = message, acc_state ->
-        :ok = DeadLetter.divert(producer, message, origin_topic(acc_state), acc_state.subscription_name)
+        :ok = DeadLetter.publish(acc_state.dead_letter, message, origin_topic(acc_state))
         ack_message_ids(acc_state, List.wrap(message.message_id), Decoder.wire_validation_error(message))
       end)
 
@@ -467,7 +454,7 @@ defmodule Pulsar.Consumer.Worker do
   defp dead_letter_metadata(state, redelivery_count) do
     state
     |> Subscription.metadata()
-    |> Map.merge(%{dead_letter_topic: state.dead_letter_topic, redelivery_count: redelivery_count})
+    |> Map.merge(%{dead_letter_topic: state.dead_letter.topic, redelivery_count: redelivery_count})
   end
 
   defp process_messages_normally(state, messages) when is_list(messages) do
@@ -683,10 +670,6 @@ defmodule Pulsar.Consumer.Worker do
     Process.send_after(self(), :trigger_redelivery, interval)
     :ok
   end
-
-  # Pulsar.Consumer.Options requires a positive integer here, so a policy always carries one.
-  defp max_redelivery(nil), do: nil
-  defp max_redelivery(policy) when is_list(policy), do: Keyword.fetch!(policy, :max_redelivery)
 
   defp schedule_chunk_cleanup(interval) when interval in [false, nil], do: :ok
 

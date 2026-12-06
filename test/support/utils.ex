@@ -28,6 +28,16 @@ defmodule Pulsar.Test.Support.Utils do
     controller
   end
 
+  @doc """
+  Returns a consumer's dead letter producer, found among its root's children, or `nil`.
+  """
+  def dead_letter_producer(root) do
+    Enum.find_value(Supervisor.which_children(root), fn
+      {{:dead_letter, _topic}, pid, _type, _modules} when is_pid(pid) -> pid
+      _child -> nil
+    end)
+  end
+
   @default_timeout 10_000
   @default_interval_ms 100
 

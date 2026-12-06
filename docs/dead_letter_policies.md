@@ -193,8 +193,8 @@ unreachable, the payload exceeds its maximum message size — takes the consumer
 
 This is deliberate. Dropping the message or acknowledging it without it arriving anywhere both lose data, and
 parking it quietly means a subscription that never drains and a problem nobody sees. Failing outright gets
-past the transient case — a dead letter producer that is still starting up — on the retry, and surfaces the
-persistent one instead of hiding it. `:worker_restart_intensity` is the first gate and
+past the transient case — a dead letter producer that is still starting up or restarting — on the retry,
+and surfaces the persistent one instead of hiding it. `:worker_restart_intensity` is the first gate and
 `:resource_restart_intensity` the second, both on `Pulsar.Client`.
 
 What is redelivered depends on how the messages arrived. A batched entry is acknowledged only once all of
