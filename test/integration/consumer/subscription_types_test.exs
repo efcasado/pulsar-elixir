@@ -132,6 +132,8 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
 
     :ok = Pulsar.Consumer.stop(holder, client: @client)
     :ok = Pulsar.Consumer.await_ready(contender, client: contender_client, timeout: 35_000)
+    assert_received {:consumer_started, ^worker, %{subscription_name: ^subscription}}
+    refute_received {:consumer_started, ^worker, _context}
     assert Topology.workers(contender) == [worker]
   end
 

@@ -130,7 +130,6 @@ defmodule Pulsar.Consumer.StreamWorker do
     delay = state.startup_delay_ms + jitter
 
     if delay > 0 do
-      # By timer rather than by sleeping, so that a shutdown still reaches terminate/2.
       Process.send_after(self(), :subscribe_now, delay)
       {:noreply, state}
     else
@@ -333,7 +332,6 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   defp handle_assignment(:assigned, %__MODULE__{phase: :active} = state), do: {:noreply, state}
 
-  # Nothing to hand over before the subscription exists.
   defp handle_assignment(:revoked, %__MODULE__{phase: :active, broker_pid: nil} = state), do: release(state)
 
   defp handle_assignment(:revoked, %__MODULE__{phase: :active} = state) do

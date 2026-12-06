@@ -31,6 +31,11 @@ defmodule Pulsar.Consumer.WorkerTest do
       send(pid, {:invalid, message})
       {:ok, pid}
     end
+
+    def handle_info(message, pid) do
+      send(pid, {:handled_info, message})
+      {:noreply, pid}
+    end
   end
 
   defmodule EndOfTopicCallback do
@@ -74,7 +79,8 @@ defmodule Pulsar.Consumer.WorkerTest do
       subscription_name: "order-service",
       subscription_type: :shared,
       consumer_name: "orders-order-service-partition-2-1",
-      callback_module: Callback
+      callback_module: Callback,
+      init_args: :args
     )
   end
 
@@ -134,9 +140,10 @@ defmodule Pulsar.Consumer.WorkerTest do
 
   describe "callback initialization" do
     test "hands the callback its resolved topic and subscription" do
-      assert {:noreply, state} = Worker.handle_continue({:init_callback, :args}, worker_state())
+      assert {:noreply, state} = Worker.handle_continue(:init_callback, worker_state())
 
       assert {:args, context} = state.callback_state
+      assert state.init_args == nil
 
       assert context == %{
                topic: "persistent://public/default/orders-partition-2",
@@ -152,20 +159,21 @@ defmodule Pulsar.Consumer.WorkerTest do
     test "marks the consumer ready only once the callback has initialized" do
       refute worker_state().ready
 
-      assert {:noreply, state} = Worker.handle_continue({:init_callback, :args}, worker_state())
+      assert {:noreply, state} = Worker.handle_continue(:init_callback, worker_state())
       assert state.ready
     end
 
     # After the worker is running, so a callback that refuses spends a restart rather than
     # failing Supervisor.start_child and leaving the controller retrying discovery forever.
     test "stops the worker when the callback refuses to initialize" do
-      assert {:stop, :init_refused, _state} = Worker.handle_continue({:init_callback, :refuse}, worker_state())
+      state = %{worker_state() | init_args: :refuse}
+      assert {:stop, :init_refused, _state} = Worker.handle_continue(:init_callback, state)
     end
 
     test "a nil callback state remains initialized and receives delegated calls" do
-      state = %{worker_state() | callback_module: LifecycleCallback}
+      state = %{worker_state() | callback_module: LifecycleCallback, init_args: :nil_state}
 
-      assert {:noreply, initialized} = Worker.handle_continue({:init_callback, :nil_state}, state)
+      assert {:noreply, initialized} = Worker.handle_continue(:init_callback, state)
       assert initialized.ready
       assert initialized.callback_state == nil
 
@@ -174,14 +182,41 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
 
     test "tells the callback of an active consumer change that came before it was initialized" do
-      state = %{worker_state() | callback_module: LifecycleCallback}
+      state = %{worker_state() | callback_module: LifecycleCallback, init_args: :nil_state}
       change = {:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}
 
       assert {:noreply, withheld} = Worker.handle_info(change, state)
-      assert {:stop, :normal, told} = Worker.handle_continue({:init_callback, :nil_state}, withheld)
+      assert {:stop, :normal, told} = Worker.handle_continue(:init_callback, withheld)
       assert told.callback_state == :active_state
       assert told.withheld_activity == nil
     end
+  end
+
+  test "passes unrelated subscription messages through to an initialized callback" do
+    state = reporting_state()
+
+    for message <- [{:subscribe_now, :args}, {:retry_subscribe, :args, 100}, {:timeout, nil, {:subscribe, 0}}] do
+      assert {:noreply, ^state} = Worker.handle_info(message, state)
+      assert_received {:handled_info, ^message}
+    end
+  end
+
+  test "waits for its own startup timer before subscribing" do
+    state = worker_state()
+
+    assert {:noreply, %{subscribe_timer: timer} = waiting} = Worker.handle_continue({:startup_delay, 30, 0}, state)
+
+    for message <- [
+          :subscribe_now,
+          {:subscribe_now, :args},
+          {:retry_subscribe, 0},
+          {:retry_subscribe, :args, 100},
+          {:timeout, make_ref(), {:subscribe, 0}}
+        ] do
+      assert {:noreply, ^waiting} = Worker.handle_info(message, waiting)
+    end
+
+    assert_receive {:timeout, ^timer, {:subscribe, 0}}, 500
   end
 
   describe "callback completion" do
@@ -863,14 +898,6 @@ defmodule Pulsar.Consumer.WorkerTest do
       state = %{worker_state() | callback_state: :unchanged, ready: true}
 
       assert {:noreply, ^state} = Worker.handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state)
-    end
-
-    test "waits out its startup delay by timer rather than sleeping through it" do
-      state = worker_state()
-
-      # Returning leaves it reading its mailbox, which is what lets it be shut down at all.
-      assert {:noreply, ^state} = Worker.handle_continue({:startup_delay, 30, 0, []}, state)
-      assert_receive {:subscribe_now, []}, 500
     end
 
     test "tells the callback, carries its state on, and keeps running" do

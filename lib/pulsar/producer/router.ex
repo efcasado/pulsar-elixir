@@ -29,7 +29,6 @@ defmodule Pulsar.Producer.Router do
 
   require Logger
 
-  # How soon to look again for the worker of a segment whose worker is restarting.
   @resolve_retry 100
 
   defstruct [
@@ -68,9 +67,6 @@ defmodule Pulsar.Producer.Router do
      }}
   end
 
-  # Before its first layout there is nothing to route to, as with a producer still discovering
-  # its partitions.
-  # Ready once it has a layout, and a worker for each of its active segments.
   @impl true
   def handle_call(:ready?, _from, state) do
     {:reply, state.layout? and Enum.all?(state.segments, fn {_key, segment} -> is_pid(segment.worker) end), state}
@@ -93,7 +89,7 @@ defmodule Pulsar.Producer.Router do
     state = Enum.reduce(Map.drop(state.segments, Map.keys(active)), state, &retire/2)
     state = Enum.reduce(retiring, state, &drain_unknown/2)
     state = Enum.reduce(active, state, &put_segment/2)
-    {:noreply, state |> release() |> schedule_expiry()}
+    {:noreply, release(state)}
   end
 
   def handle_info({{:relay, n}, reply}, %__MODULE__{relays: relays} = state) do
@@ -112,19 +108,17 @@ defmodule Pulsar.Producer.Router do
     Process.demonitor(monitor, [:flush])
     {handed_back, relays} = take_relays(state.relays, worker)
 
-    state = %{state | draining: draining, relays: relays}
-    state = %{state | held: state.held ++ Enum.reverse(handed_back)}
-    {:noreply, state |> retired(key) |> release() |> schedule_expiry()}
+    state = %{state | draining: draining, relays: relays, held: state.held ++ Enum.reverse(handed_back)}
+    {:noreply, state |> retired(key) |> release()}
   end
 
   def handle_info({:handed_back, _worker}, state), do: {:noreply, state}
 
-  # A worker that fails takes what it had not had acknowledged with it, as a partition's does.
   def handle_info({:DOWN, _monitor, :process, worker, reason}, %__MODULE__{draining: draining} = state)
       when is_map_key(draining, worker) do
     {%{key: key}, draining} = Map.pop!(draining, worker)
     state = fail_relays(%{state | draining: draining}, worker, reason)
-    {:noreply, state |> retired(key) |> release() |> schedule_expiry()}
+    {:noreply, state |> retired(key) |> release()}
   end
 
   def handle_info({:DOWN, monitor, :process, worker, reason}, state) do
@@ -141,7 +135,7 @@ defmodule Pulsar.Producer.Router do
 
   def handle_info({:resolve, key}, state) do
     case state.segments do
-      %{^key => %{worker: nil}} -> {:noreply, state |> resolve(key) |> release() |> schedule_expiry()}
+      %{^key => %{worker: nil}} -> {:noreply, state |> resolve(key) |> release()}
       _resolved_or_gone -> {:noreply, state}
     end
   end
@@ -152,10 +146,6 @@ defmodule Pulsar.Producer.Router do
 
   ## Routing
 
-  # A send goes to the active segment whose range holds its key's hash, and one without a key to
-  # any active segment. It waits while that range is still being handed back, or its segment's
-  # worker is restarting. Sends with the same key are routed alike at any one moment, and those
-  # that wait are released in order, so a key's messages keep the order this process took them in.
   defp dispatch(state, send) do
     case route(state, send.key) do
       {:ok, worker} -> forward(state, worker, send)
@@ -180,9 +170,12 @@ defmodule Pulsar.Producer.Router do
     draining? = Enum.any?(state.draining, fn {_worker, %{range: range}} -> covers?(range, hash) end)
 
     owns? =
-      if state.segments != %{} and Enum.all?(state.segments, &match?({_key, %{range: {:partition, _index}}}, &1)),
-        do: &(&1 == {:partition, Hash.partition(:murmur3_32, key, map_size(state.segments))}),
-        else: &covers?(&1, hash)
+      if state.segments != %{} and Enum.all?(state.segments, &match?({_key, %{range: {:partition, _index}}}, &1)) do
+        partition = Hash.partition(:murmur3_32, key, map_size(state.segments))
+        &(&1 == {:partition, partition})
+      else
+        &covers?(&1, hash)
+      end
 
     segment = Enum.find_value(state.segments, fn {_key, segment} -> owns?.(segment.range) && segment end)
 
@@ -192,8 +185,6 @@ defmodule Pulsar.Producer.Router do
     end
   end
 
-  # A worker that sent to its own producer would wait for itself, as `Pulsar.Producer.send/3`
-  # refuses for a partition's worker.
   defp forward(state, worker, %{caller: worker} = send) do
     GenServer.reply(send.from, {:error, :calling_self})
     state
@@ -224,8 +215,11 @@ defmodule Pulsar.Producer.Router do
   # What waited goes again, oldest first; a send handed back keeps its place ahead of what was
   # taken after it.
   defp release(state) do
-    held = state.held |> Enum.reverse() |> Enum.sort_by(&Map.get(&1, :n, :infinity))
-    Enum.reduce(held, %{state | held: []}, &dispatch(&2, &1))
+    state.held
+    |> Enum.reverse()
+    |> Enum.sort_by(&Map.get(&1, :n, :infinity))
+    |> Enum.reduce(%{state | held: []}, &dispatch(&2, &1))
+    |> schedule_expiry()
   end
 
   ## Segments
@@ -320,8 +314,6 @@ defmodule Pulsar.Producer.Router do
 
   ## Timeouts
 
-  # A send held here is answered once its `:send_timeout` has passed since this process first took
-  # it, as a worker answers one it holds.
   defp expire(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp expire(state) do
@@ -341,8 +333,8 @@ defmodule Pulsar.Producer.Router do
   defp schedule_expiry(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp schedule_expiry(state) do
-    oldest = state.held |> Enum.map(& &1.taken_at) |> Enum.min()
-    due_in = max(oldest + state.send_timeout - now(), 0)
+    oldest = Enum.min_by(state.held, & &1.taken_at)
+    due_in = max(oldest.taken_at + state.send_timeout - now(), 0)
 
     case state.timer && Process.read_timer(state.timer) do
       left when is_integer(left) and left <= due_in ->

@@ -14,8 +14,6 @@ defmodule Pulsar.Consumer.Dispatch do
 
   @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
-  # What the worker returns once a callback's result is folded back in. A callback may ask for a
-  # timeout, hibernation or a continuation, which the worker passes on.
   @type noreply ::
           {:noreply, worker()}
           | {:noreply, worker(), timeout() | :hibernate | {:continue, term()}}

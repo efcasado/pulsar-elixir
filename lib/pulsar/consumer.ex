@@ -137,7 +137,6 @@ defmodule Pulsar.Consumer do
     Root.start_link(worker(Keyword.fetch!(opts, :consumer_type)), [name: registration], :consumers, opts)
   end
 
-  # A stream consumer's workers attach to the segments the broker assigns them.
   defp worker(:stream), do: StreamWorker
   defp worker(_type), do: Worker
 
@@ -365,8 +364,6 @@ defmodule Pulsar.Consumer do
 
   defp grant_all([], _permits), do: {:error, :no_consumers_available}
 
-  # Granted to every worker before reporting, so one unreachable partition does not stop the
-  # rest from flowing.
   defp grant_all(workers, permits) do
     workers
     |> Enum.map(&grant(&1, permits))
@@ -432,8 +429,6 @@ defmodule Pulsar.Consumer do
     {:ready, workers, unavailable?}
   end
 
-  # Two consumers in one static supervision tree need distinct ids, so the id follows
-  # the same default as the consumer's name.
   @doc false
   def id(opts) do
     Keyword.get_lazy(opts, :name, fn ->

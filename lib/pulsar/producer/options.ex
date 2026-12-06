@@ -225,8 +225,6 @@ defmodule Pulsar.Producer.Options do
     end
   end
 
-  # A segment topic is one segment of a scalable topic, which only the broker routes to. A
-  # scalable topic is published to through the scalable path, whether or not the type says so.
   defp validate_topic(opts) do
     topic = Keyword.fetch!(opts, :topic)
 
@@ -248,7 +246,6 @@ defmodule Pulsar.Producer.Options do
 
   defp validate_type(opts, _topic, false, :classic), do: {:ok, opts}
 
-  # The broker serves a regular topic through the scalable path for a whole persistent topic only.
   defp validate_regular(opts, topic) do
     cond do
       String.starts_with?(topic, "non-persistent://") ->
@@ -262,12 +259,10 @@ defmodule Pulsar.Producer.Options do
     end
   end
 
-  # A scalable topic routes each key to a segment by its own hash, and has its own producer on each
-  # segment, which an exclusive access mode would make one producer per segment rather than per
-  # topic. It batches by entry bucket, so that a batch never mixes the buckets a stream consumer
-  # can be assigned, rather than by the batch builder. The chunks of a message without a key would
-  # fall in different entry buckets, so a stream consumer could not put them back together. A
-  # regular topic is routed by the broker's layout too, as its partitioned producers route it.
+  # A scalable topic has its own producer on each segment, which an exclusive access mode would make
+  # one producer per segment rather than per topic. The chunks of a message without a key would fall
+  # in different entry buckets, so a stream consumer could not put them back together. A regular
+  # topic is routed by the broker's layout too, as its partitioned producers route it.
   defp validate_scalable(opts) do
     cond do
       opts[:hashing_scheme] != Hash.default_scheme() ->
@@ -310,8 +305,6 @@ defmodule Pulsar.Producer.Options do
     {:error, "expected one of #{inspect(@codecs)} or a {:zstd, options} tuple, got: #{inspect(other)}"}
   end
 
-  # A batch is one entry holding many messages and a chunked message is one message spread
-  # over many entries, so a producer cannot do both at once.
   defp validate_chunking(opts) do
     if opts[:batch_enabled] and opts[:chunking_enabled] do
       {:error,

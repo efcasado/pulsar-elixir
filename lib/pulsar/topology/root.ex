@@ -59,7 +59,6 @@ defmodule Pulsar.Topology.Root do
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
 
-  # `:companions` configures this root, and is not part of what a worker is started with.
   defp attach_companions(config, root) do
     case Keyword.pop(config.opts, :companions) do
       {nil, opts} ->
@@ -71,7 +70,6 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  # A scalable producer routes its sends through one process: see Pulsar.Producer.Router.
   defp router_child(%{kind: :producers, opts: opts}) do
     if opts[:producer_type] == :scalable, do: [{Router, opts}], else: []
   end

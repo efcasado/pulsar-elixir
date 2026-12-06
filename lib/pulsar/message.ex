@@ -228,7 +228,6 @@ defmodule Pulsar.Message do
   @spec message_id_string(t()) :: String.t() | nil
   def message_id_string(%__MODULE__{message_id: message_id}), do: format_message_id(message_id)
 
-  # A chunked message carries one id per chunk; the first is where it began.
   defp format_message_id([message_id | _rest]), do: format_message_id(message_id)
   defp format_message_id([]), do: nil
   defp format_message_id(nil), do: nil
@@ -316,7 +315,6 @@ defmodule Pulsar.Message do
     length(ids)
   end
 
-  # A payload that failed after its metadata was decoded keeps its batch count.
   def num_broker_messages(%__MODULE__{validation_error: error, raw: %{metadata: %{num_messages_in_batch: count}}})
       when not is_nil(error) and is_integer(count) and count > 0 do
     count

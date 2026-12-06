@@ -358,8 +358,6 @@ defmodule Pulsar.Consumer.Options do
     validate_type!(opts, Keyword.fetch!(opts, :consumer_type))
   end
 
-  # In the order each type checked them before they shared a module, so the same mistakes are
-  # reported first.
   defp validate_type!(opts, :classic) do
     opts = opts |> validate_flow!() |> validate_ack_type!()
     validate_topic!(Keyword.fetch!(opts, :topic), :classic)
@@ -403,8 +401,6 @@ defmodule Pulsar.Consumer.Options do
     "#{inspect(key)} is decided by a #{type} consumer, which always uses #{inspect(value)}"
   end
 
-  # A segment topic is the broker's to create and delete, and is consumed through the scalable
-  # topic it belongs to.
   defp validate_topic!(topic, type) do
     if Pulsar.Topic.segment?(topic) do
       raise ArgumentError,
@@ -426,8 +422,6 @@ defmodule Pulsar.Consumer.Options do
             "Leave out :consumer_type for other topics."
   end
 
-  # A queue consumer reads a regular topic through the scalable path, which the broker serves for
-  # a whole persistent topic only.
   defp validate_topic!(topic, :queue, false) do
     cond do
       String.starts_with?(topic, "non-persistent://") ->
