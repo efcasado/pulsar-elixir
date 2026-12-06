@@ -209,6 +209,17 @@ defmodule Pulsar.BrokerTest do
     end
   end
 
+  test "closes a producer on the server and keeps it registered" do
+    {client, server} = socket_pair()
+    registration = {self(), make_ref()}
+    broker = %Broker{socket_module: :gen_tcp, socket: client, producers: %{3 => registration}}
+
+    assert {:keep_state, updated} = Broker.connected(:cast, {:close_producer, 3}, broker)
+    assert updated.producers == %{3 => registration}
+    assert {:ok, %Proto.CommandCloseProducer{producer_id: 3, request_id: request_id}} = read_command(server)
+    assert %{^request_id => {:closed, _sent_at}} = updated.requests
+  end
+
   describe "a monitored process exiting" do
     setup do
       {client, server} = socket_pair()

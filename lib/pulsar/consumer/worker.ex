@@ -36,6 +36,8 @@ defmodule Pulsar.Consumer.Worker do
     :broker_pid,
     :broker_monitor,
     {:ready, false},
+    # A change of the active consumer that came before the callback could be told of it.
+    :withheld_activity,
     :flow_policy,
     :flow_initial,
     :flow_threshold,
@@ -80,6 +82,7 @@ defmodule Pulsar.Consumer.Worker do
           broker_pid: pid(),
           broker_monitor: reference(),
           ready: boolean(),
+          withheld_activity: :became_active | :became_passive | nil,
           flow_policy: :auto | flow_mfa(),
           flow_initial: non_neg_integer(),
           flow_threshold: non_neg_integer(),
@@ -284,7 +287,8 @@ defmodule Pulsar.Consumer.Worker do
 
   def handle_continue({:init_callback, init_args}, state) do
     case Dispatch.init(state, init_args) do
-      {:ok, state} -> {:noreply, state}
+      {:ok, %__MODULE__{withheld_activity: nil} = state} -> {:noreply, state}
+      {:ok, state} -> Dispatch.notify(%{state | withheld_activity: nil}, state.withheld_activity)
       {:error, reason} -> {:stop, reason, state}
     end
   end
@@ -297,13 +301,13 @@ defmodule Pulsar.Consumer.Worker do
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, state) do
     Logger.info("Consumer #{state.consumer_id} became the active consumer for subscription #{state.subscription_name}")
 
-    Dispatch.notify(state, :became_active)
+    notify_activity(state, :became_active)
   end
 
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, state) do
     Logger.info("Consumer #{state.consumer_id} became a passive consumer for subscription #{state.subscription_name}")
 
-    Dispatch.notify(state, :became_passive)
+    notify_activity(state, :became_passive)
   end
 
   # A sealed segment that has been read to its end. The scalable topic goes on in the segments
@@ -579,6 +583,13 @@ defmodule Pulsar.Consumer.Worker do
         {:stop, reason, %{state | callback_state: new_callback_state}, nacked_acc}
     end
   end
+
+  # A subscribe that timed out may still complete, and the broker then names the active consumer
+  # before the worker has subscribed again, which it does not repeat once it has.
+  defp notify_activity(%__MODULE__{ready: false} = state, activity),
+    do: {:noreply, %{state | withheld_activity: activity}}
+
+  defp notify_activity(state, activity), do: Dispatch.notify(state, activity)
 
   @impl true
   def terminate(reason, state) do

@@ -172,6 +172,16 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert {:reply, nil, carried} = Worker.handle_call(:callback_state, self(), initialized)
       assert carried.callback_state == nil
     end
+
+    test "tells the callback of an active consumer change that came before it was initialized" do
+      state = %{worker_state() | callback_module: LifecycleCallback}
+      change = {:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}
+
+      assert {:noreply, withheld} = Worker.handle_info(change, state)
+      assert {:stop, :normal, told} = Worker.handle_continue({:init_callback, :nil_state}, withheld)
+      assert told.callback_state == :active_state
+      assert told.withheld_activity == nil
+    end
   end
 
   describe "callback completion" do

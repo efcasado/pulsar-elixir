@@ -124,6 +124,14 @@ defmodule Pulsar.Broker do
   end
 
   @doc """
+  Closes the producer `producer_id` on the server, keeping it registered with this connection.
+  """
+  @spec close_producer(GenServer.server(), integer()) :: :ok
+  def close_producer(broker, producer_id) do
+    :gen_statem.cast(broker, {:close_producer, producer_id})
+  end
+
+  @doc """
   Registers a producer with this broker and monitors the process.
   """
   @spec register_producer(GenServer.server(), integer(), pid()) :: :ok
@@ -370,7 +378,8 @@ defmodule Pulsar.Broker do
 
   # Sessions end with their connection, so there is nothing left to close.
   def disconnected(:cast, {event, _id}, _broker)
-      when event in [:unwatch_scalable_topic, :forget_consumer, :forget_producer], do: :keep_state_and_data
+      when event in [:unwatch_scalable_topic, :forget_consumer, :forget_producer, :close_producer],
+      do: :keep_state_and_data
 
   def disconnected(:info, {event, _id}, _broker) when event in [:expire_scalable_session, :retry_scalable_leave],
     do: :keep_state_and_data
@@ -550,8 +559,12 @@ defmodule Pulsar.Broker do
     end
   end
 
+  def connected(:cast, {:close_producer, id}, broker) do
+    {:keep_state, send_close(broker, :producer, id)}
+  end
+
   # Automatic cleanup when monitored processes exit
-  def connected(:info, {:DOWN, monitor_ref, :process, pid, reason}, broker) do
+  def connected(:info, {:DOWN, monitor_ref, :process, _pid, reason}, broker) do
     {consumer_id, new_consumers} = remove_by_monitor_ref(broker.consumers, monitor_ref)
     {producer_id, new_producers} = remove_by_monitor_ref(broker.producers, monitor_ref)
 
@@ -563,8 +576,8 @@ defmodule Pulsar.Broker do
 
     broker =
       broker
-      |> close_after_exit(:consumer, consumer_id, pid, reason)
-      |> close_after_exit(:producer, producer_id, pid, reason)
+      |> close_after_exit(:consumer, consumer_id, reason)
+      |> close_after_exit(:producer, producer_id, reason)
       |> close_scalable_topic_session(session_id)
 
     {:keep_state, %{broker | consumers: new_consumers, producers: new_producers}}
@@ -1161,29 +1174,32 @@ defmodule Pulsar.Broker do
 
   # A registered consumer or producer that exits owes the server a close. A failed send is
   # dropped rather than retried: the entry goes either way, so a reconnect never carries a stale one.
-  defp close_after_exit(broker, _kind, nil, _pid, _reason), do: broker
+  defp close_after_exit(broker, _kind, nil, _reason), do: broker
 
-  defp close_after_exit(broker, kind, id, pid, reason) do
-    label = kind |> Atom.to_string() |> String.capitalize()
+  defp close_after_exit(broker, kind, id, reason) do
+    label = label(kind)
+    Logger.info("#{label} #{id} exited: #{inspect(reason)}, sending Close#{label} to server")
+    send_close(broker, kind, id)
+  end
+
+  # Nobody waits for the answer. Registering the request anyway keeps one bookkeeping path: the
+  # answer clears the entry, or the sweeper times it out.
+  defp send_close(broker, kind, id) do
     request_id = System.unique_integer([:positive, :monotonic])
     timestamp = System.monotonic_time(:millisecond)
-
-    # The reply is addressed to the process that just exited, so sending it is a no-op. Registering
-    # it anyway keeps one bookkeeping path: the ack clears the entry, or the sweeper times it out.
-    new_requests = Map.put(broker.requests, request_id, {{pid, make_ref()}, timestamp})
-    broker = %{broker | requests: new_requests}
-
-    Logger.info("#{label} #{id} exited: #{inspect(reason)}, sending Close#{label} to server")
+    broker = %{broker | requests: Map.put(broker.requests, request_id, {:closed, timestamp})}
 
     case send_command_internal(close_command(kind, id, request_id), broker) do
       {:ok, updated_broker} ->
         updated_broker
 
       {{:error, send_error}, updated_broker} ->
-        Logger.warning("Failed to send Close#{label} for #{kind} #{id}: #{inspect(send_error)}")
+        Logger.warning("Failed to send Close#{label(kind)} for #{kind} #{id}: #{inspect(send_error)}")
         updated_broker
     end
   end
+
+  defp label(kind), do: kind |> Atom.to_string() |> String.capitalize()
 
   defp close_command(:consumer, consumer_id, request_id) do
     %Binary.CommandCloseConsumer{consumer_id: consumer_id, request_id: request_id}
@@ -1248,6 +1264,7 @@ defmodule Pulsar.Broker do
     end
   end
 
+  defp reply_to_caller(:closed, _reply), do: :ok
   defp reply_to_caller(from, reply), do: :gen_statem.reply(from, reply)
 
   # A lost connection starts the grace period. A deposed controller drops its sessions, and the

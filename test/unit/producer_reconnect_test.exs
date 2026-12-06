@@ -266,6 +266,14 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_messages == 0
     end
 
+    test "answers every send with its fence once the broker has fenced it off for good", ctx do
+      fenced = {:ProducerFenced, "Topic epoch has already moved. Current epoch: 1, Producer epoch: 0"}
+      state = %{ctx.state | broker_pid: nil, ready: false, fenced: fenced}
+
+      {from, _state} = send_message(state, "late")
+      assert_replied(from, {:error, fenced})
+    end
+
     test "keeps its sends and asks again while it cannot register", ctx do
       {{_pid, first}, state} = send_message(ctx.state, "before")
       state = disconnect(state, ctx.broker)

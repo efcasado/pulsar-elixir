@@ -65,6 +65,8 @@ defmodule Pulsar.Producer.Worker do
     {:persisted_sequence_id, -1},
     :registration_request_id,
     :topic_epoch,
+    # Why the broker fenced it off for good, once it has.
+    :fenced,
     :chunking_enabled,
     :max_message_size,
     :broker_max_message_size,
@@ -116,6 +118,7 @@ defmodule Pulsar.Producer.Worker do
           registered_on: pid() | nil,
           registration_request_id: integer() | nil,
           topic_epoch: integer() | nil,
+          fenced: {:ProducerFenced, String.t()} | nil,
           chunking_enabled: boolean(),
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
@@ -278,7 +281,7 @@ defmodule Pulsar.Producer.Worker do
           "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
         )
 
-        {:noreply, %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}}
+        {:noreply, %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false, fenced: reason}}
 
       Backoff.retryable?(reason) ->
         retry_register(state, reason, backoff)
@@ -344,6 +347,9 @@ defmodule Pulsar.Producer.Worker do
 
   defp overdue?(%__MODULE__{send_timeout: timeout}, _taken_at) when timeout in [false, nil], do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
+
+  defp do_send(_payload, _opts, from, _taken_at, %__MODULE__{fenced: {:ProducerFenced, _message} = fenced} = state),
+    do: refuse(state, from, fenced)
 
   # A segment's router sends to it as soon as it starts. It waits to encode those sends until it
   # has registered: the broker's answer says which sequence id comes next, which a worker that
@@ -1465,7 +1471,23 @@ defmodule Pulsar.Producer.Worker do
       metadata: if(is_integer(state.segment), do: Protocol.managed_metadata(state.topic), else: [])
     }
 
-    Pulsar.Broker.send_request(broker_pid, producer_command)
+    # An unanswered create may still complete on the server, which answers the next one for the
+    # same producer id without the topic epoch, and holds the topic meanwhile. It is closed, as
+    # the worker's exit would close it, so that the next attempt creates the producer anew.
+    case send_create(broker_pid, producer_command) do
+      {:error, :timeout} = timeout ->
+        Pulsar.Broker.close_producer(broker_pid, state.producer_id)
+        timeout
+
+      result ->
+        result
+    end
+  end
+
+  defp send_create(broker_pid, command) do
+    Pulsar.Broker.send_request(broker_pid, command)
+  catch
+    :exit, {:timeout, _call} -> {:error, :timeout}
   end
 
   defp maybe_compress(%Binary.MessageMetadata{compression: :NONE}, payload, _level) do

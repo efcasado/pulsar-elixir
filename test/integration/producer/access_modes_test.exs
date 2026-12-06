@@ -213,17 +213,17 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert Process.alive?(worker_1)
     assert Process.alive?(worker_2)
 
-    # A send the fenced producer still holds when it registers again is told it was fenced, and a
-    # later one is refused while it is kept off the topic.
+    # A send the fenced producer still holds when it registers again is told it was fenced, and so
+    # is every later one.
     Utils.wait_for(fn ->
-      case Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client) do
-        {:error, {:ProducerFenced, _message}} -> true
-        {:error, :not_ready} -> true
-        _other -> false
-      end
+      match?(
+        {:error, {:ProducerFenced, _message}},
+        Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client)
+      )
     end)
 
-    assert {:error, :not_ready} = Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
+    assert {:error, {:ProducerFenced, _message}} =
+             Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
 
     # It stops asking, which would take the topic from the newer producer in turn. A retry would
     # come within a second at this point.
