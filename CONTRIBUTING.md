@@ -57,6 +57,13 @@ and update them where needed.
 
 Tests document how the library behaves, so write them to be read by someone new to the feature.
 
+- Start with a unit test for behavior you can exercise in isolation. Use an integration test when
+  the observable result depends on a real broker or an interaction the unit setup cannot exercise
+  faithfully.
+- For a bug fix, drive the failure directly when practical. For a race, trigger the event that opens
+  the race window, such as closing a connection. Check that the focused test fails for the reported
+  reason before the fix and passes after it. If the original failure cannot be reproduced, record
+  what the test establishes.
 - Name each test for the behavior it checks, and each `describe` for its subject, such as
   `"a sealed segment's worker"`. If a test needs a comment to be understood, rename or restructure
   it instead. Keep a one-line comment for a number whose origin the reader cannot see, such as a
@@ -177,6 +184,20 @@ documentation.
 Start agent sessions at the repository root. [AGENTS.md](AGENTS.md) gives the coding conventions and
 links to the project skills. Read the linked skill files from the checkout when your client does not
 list them.
+
+### Review a design before coding
+
+When plausible approaches differ in public behavior, process ownership, recovery, or compatibility,
+write a short sketch before editing. State what callers should observe, which API or process owns
+the change, why the proposed approach fits, and what you would test. For a compatibility break,
+identify the affected callers and how they can upgrade.
+
+Start a fresh review session with the task, sketch, and relevant code or documentation. Ask for a
+concrete sequence that would break the design, a simpler approach that preserves the contract, or a
+test that would distinguish the approaches. Try a different model if an important assumption remains
+untested. Verify the findings against the repository and revise the sketch when the evidence warrants it.
+
+### Review the diff before handoff
 
 Before handoff, review the changed code and prose with [deslop](.agents/skills/deslop/SKILL.md).
 Look for code that can be removed or made clearer while preserving the intended behavior. Keep the

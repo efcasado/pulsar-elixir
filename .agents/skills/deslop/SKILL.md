@@ -11,7 +11,9 @@ code as context and leave unrelated edits outside the cleanup.
 
 - Read each new helper or branch at its call site. Fold a pass-through wrapper into its caller
   when it adds neither a domain name nor a boundary. Trace a defensive branch to the input or
-  lifecycle race it handles before removing it. Drop scaffolding that the finished change never uses.
+  lifecycle race it handles before removing it. Drop speculative options and unused scaffolding
+  introduced by the diff. Remove duplicated state when its source is available at the same
+  boundary and replacing it preserves timing and failure behavior.
 - Remove comments and prose that repeat the surrounding code, heading, or sentence. Keep reasons
   that affect interpretation, such as a timeout, protocol constraint, or restart boundary. Prefer
   a clearer name or simpler control flow when a comment is compensating for either.

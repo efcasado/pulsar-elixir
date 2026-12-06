@@ -22,6 +22,9 @@ the source of truth for process ownership, topology lifecycle, recovery, and fai
   dependency, or failure boundary. Delete comments that paraphrase the code. Give docs and PRs
   the facts readers need to use or review the change.
 
+When plausible approaches differ in public behavior, process ownership, recovery, or compatibility,
+sketch and [review the design](CONTRIBUTING.md#review-a-design-before-coding) before implementing it.
+
 ## Project skills
 
 Use the relevant skill. Read the linked `SKILL.md` directly if your agent does not discover it.

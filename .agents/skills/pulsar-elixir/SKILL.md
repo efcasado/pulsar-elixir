@@ -5,9 +5,8 @@ description: Implement or review idiomatic Elixir in pulsar-elixir. Use for chan
 
 # Elixir in pulsar-elixir
 
-- Start at the API or OTP callback that receives the input. Trace the existing callers and read a
-  nearby implementation and test with the same contract. Reuse an existing schema or helper when
-  it already owns the decision.
+- Fit the change into the existing API or owning module first. Before sharing a schema or helper,
+  compare accepted inputs, defaults, failure results, and side effects at each call site.
 - Match in a function head when the input shape selects the behavior. Use `case` for a single
   result that needs branching. Use `with` for dependent steps that can fail and check what each
   unmatched result will return. Keep expressions local when the reader can follow them there.
@@ -18,9 +17,9 @@ description: Implement or review idiomatic Elixir in pulsar-elixir. Use for chan
   shutdown, or recovery, read the [architecture guide](../../../docs/architecture.md) and follow
   the call from the public facade through the owning process. Check where each expected race or
   failure is handled and which supervisor sees an abnormal exit.
-- In tests, keep the setup and expected behavior visible. Use the existing test support and wait
-  for the event or readiness condition the assertion depends on. For example, await producer
-  readiness before publishing in an integration test that checks delivery, and assert the send
-  result. Follow [Writing tests](../../../CONTRIBUTING.md#writing-tests).
+- Choose an assertion that distinguishes the promised behavior from a plausible wrong result.
+  Determine the expected result independently of the code under test. In a delivery test, for
+  example, await producer readiness before publishing and assert the send result. Follow
+  [Writing tests](../../../CONTRIBUTING.md#writing-tests).
 
 Further reading: [Elixir Agent Tools](https://github.com/georgeguimaraes/elixir-agent-tools#elixir-skills).
