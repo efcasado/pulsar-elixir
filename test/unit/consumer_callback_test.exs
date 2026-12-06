@@ -59,4 +59,15 @@ defmodule Pulsar.Consumer.CallbackTest do
       end
     end
   end
+
+  describe "handle_continue/2" do
+    test "defaults to {:noreply, state}" do
+      assert WithoutInit.handle_continue(:term, :state) == {:noreply, :state}
+    end
+
+    test "is an optional callback of the behaviour" do
+      assert {:handle_continue, 2} in Callback.behaviour_info(:callbacks)
+      assert {:handle_continue, 2} in Callback.behaviour_info(:optional_callbacks)
+    end
+  end
 end

@@ -8,7 +8,9 @@ defmodule Pulsar.Consumer.Dispatch do
   # A worker keeps its callback in :callback_module, :callback_state and :ready, with the fields its
   # callback context names. Nothing reaches a callback before its init/2 has run: until then
   # messages are dropped and calls answer {:error, :not_ready}. What a delivery's result means is
-  # left to the worker, since the two acknowledge differently.
+  # left to the worker, since the two acknowledge differently. A callback's {:continue, term}
+  # reaches the worker as {:continue, {:callback, term}}, so it cannot match one of the worker's
+  # own handle_continue/2 steps.
 
   require Logger
 
@@ -16,7 +18,7 @@ defmodule Pulsar.Consumer.Dispatch do
 
   @type noreply ::
           {:noreply, worker()}
-          | {:noreply, worker(), timeout() | :hibernate | {:continue, term()}}
+          | {:noreply, worker(), timeout() | :hibernate | {:continue, {:callback, term()}}}
           | {:stop, term(), worker()}
 
   @doc """
@@ -62,7 +64,7 @@ defmodule Pulsar.Consumer.Dispatch do
         {:noreply, %{worker | callback_state: callback_state}}
 
       {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, timeout_or_hibernate}
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
       {:stop, reason, callback_state} ->
         {:stop, reason, %{worker | callback_state: callback_state}}
@@ -81,7 +83,24 @@ defmodule Pulsar.Consumer.Dispatch do
         {:noreply, %{worker | callback_state: callback_state}}
 
       {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, timeout_or_hibernate}
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
+
+      {:stop, reason, callback_state} ->
+        {:stop, reason, %{worker | callback_state: callback_state}}
+    end
+  end
+
+  @doc """
+  Passes a continuation a callback returned to the callback's `handle_continue/2`.
+  """
+  @spec continue(term(), worker()) :: noreply()
+  def continue(term, worker) do
+    case worker.callback_module.handle_continue(term, worker.callback_state) do
+      {:noreply, callback_state} ->
+        {:noreply, %{worker | callback_state: callback_state}}
+
+      {:noreply, callback_state, timeout_or_hibernate} ->
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
       {:stop, reason, callback_state} ->
         {:stop, reason, %{worker | callback_state: callback_state}}
@@ -100,13 +119,13 @@ defmodule Pulsar.Consumer.Dispatch do
         {:reply, reply, %{worker | callback_state: callback_state}}
 
       {:reply, reply, callback_state, timeout_or_hibernate} ->
-        {:reply, reply, %{worker | callback_state: callback_state}, timeout_or_hibernate}
+        {:reply, reply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
       {:noreply, callback_state} ->
         {:noreply, %{worker | callback_state: callback_state}}
 
       {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, timeout_or_hibernate}
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
       {:stop, reason, reply, callback_state} ->
         {:stop, reason, reply, %{worker | callback_state: callback_state}}
@@ -128,7 +147,7 @@ defmodule Pulsar.Consumer.Dispatch do
         {:noreply, %{worker | callback_state: callback_state}}
 
       {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, timeout_or_hibernate}
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
       {:stop, reason, callback_state} ->
         {:stop, reason, %{worker | callback_state: callback_state}}
@@ -151,6 +170,9 @@ defmodule Pulsar.Consumer.Dispatch do
 
     %{worker | ready: false}
   end
+
+  defp wrap_continue({:continue, term}), do: {:continue, {:callback, term}}
+  defp wrap_continue(other), do: other
 
   defp context(worker) do
     %{

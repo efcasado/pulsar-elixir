@@ -41,6 +41,7 @@ defmodule Pulsar.Consumer.Callback do
   - `handle_call/3` - Handle synchronous calls (default: `{:reply, {:error, :not_implemented}, state}`)
   - `handle_cast/2` - Handle asynchronous casts (default: `{:noreply, state}`)
   - `handle_info/2` - Handle other messages (default: `{:noreply, state}`)
+  - `handle_continue/2` - Handle a `{:continue, term}` another callback returned (default: `{:noreply, state}`)
   - `became_active/1` - Called when this consumer becomes the active consumer of a `:failover` subscription (default: `{:ok, state}`)
   - `became_passive/1` - Called when this consumer becomes a passive (standby) consumer of a `:failover` subscription (default: `{:ok, state}`)
   - `reached_end_of_topic/1` - Called when this consumer has drained a terminated topic (default: `{:ok, state}`)
@@ -169,7 +170,32 @@ defmodule Pulsar.Consumer.Callback do
 
   `became_active/1`, `became_passive/1`, and `reached_end_of_topic/1` return `{:ok, state}` to
   carry on or `{:stop, reason, state}` to finish the worker. The former `{:noreply, state}` and
-  `{:noreply, state, timeout}` forms remain accepted for compatibility.
+  `{:noreply, state, timeout}` forms remain accepted for compatibility, as does
+  `{:noreply, state, {:continue, term}}`, which hands the term to `handle_continue/2`.
+
+  ### `handle_call/3`, `handle_cast/2`, `handle_info/2` and `handle_continue/2`
+
+  These return GenServer-style results:
+
+  - `handle_call/3` - `{:reply, reply, state}`, `{:noreply, state}`, `{:stop, reason, state}`,
+    or `{:stop, reason, reply, state}` to reply and finish
+  - `handle_cast/2`, `handle_info/2`, `handle_continue/2` - `{:noreply, state}` or
+    `{:stop, reason, state}`
+
+  A `:reply` or `:noreply` result may add a timeout, `:hibernate`, or `{:continue, term}` as its
+  last element.
+
+  As in a GenServer, `{:continue, term}` runs `handle_continue/2` with `term` before the worker
+  handles anything else:
+
+      def handle_info(:later, state) do
+        {:noreply, state, {:continue, :later}}
+      end
+
+      def handle_continue(:later, state) do
+        # ...
+        {:noreply, state}
+      end
 
   ### `terminate/2` (Optional)
 
@@ -341,6 +367,7 @@ defmodule Pulsar.Consumer.Callback do
                       handle_call: 3,
                       handle_cast: 2,
                       handle_info: 2,
+                      handle_continue: 2,
                       became_active: 1,
                       became_passive: 1,
                       reached_end_of_topic: 1,
@@ -358,6 +385,10 @@ defmodule Pulsar.Consumer.Callback do
               | {:noreply, state, timeout() | :hibernate | {:continue, term()}}
               | stop_result
   @callback handle_info(term(), state) ::
+              {:noreply, state}
+              | {:noreply, state, timeout() | :hibernate | {:continue, term()}}
+              | stop_result
+  @callback handle_continue(term(), state) ::
               {:noreply, state}
               | {:noreply, state, timeout() | :hibernate | {:continue, term()}}
               | stop_result
@@ -391,6 +422,10 @@ defmodule Pulsar.Consumer.Callback do
         {:noreply, state}
       end
 
+      def handle_continue(_continue, state) do
+        {:noreply, state}
+      end
+
       def became_active(state) do
         {:ok, state}
       end
@@ -416,6 +451,7 @@ defmodule Pulsar.Consumer.Callback do
                      handle_call: 3,
                      handle_cast: 2,
                      handle_info: 2,
+                     handle_continue: 2,
                      became_active: 1,
                      became_passive: 1,
                      reached_end_of_topic: 1,

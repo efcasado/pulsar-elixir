@@ -171,6 +171,8 @@ defmodule Pulsar.Consumer.StreamWorker do
     end
   end
 
+  def handle_continue({:callback, term}, state), do: Dispatch.continue(term, state)
+
   @impl true
   def handle_info({:segment_assignment, status, controller}, state) do
     handle_assignment(status, %{state | controller: controller})
