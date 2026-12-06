@@ -590,8 +590,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
         Keyword.merge([client: @client, initial_position: :earliest, init_args: [forward_to: self()]], opts)
       )
 
-    # A consumer on a client of the test's own goes down with that client.
-    on_exit(fn -> if Process.alive?(consumer), do: Pulsar.Consumer.stop(consumer) end)
+    on_exit(fn -> Pulsar.Consumer.stop(consumer) end)
     consumer
   end
 end
