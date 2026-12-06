@@ -317,15 +317,12 @@ defmodule Pulsar.Producer do
     end
   end
 
-  # Resolving the partition here keeps routing knowledge in one module: the topology root
-  # only builds child specs.
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
     opts = fix_delivery(opts)
 
     case resolve_worker(producer, opts) do
-      # Prevent `send/3` from awaiting a cast that only this worker can process.
       {:ok, worker} when worker == self() ->
         {:error, :calling_self}
 
@@ -351,7 +348,6 @@ defmodule Pulsar.Producer do
 
   # A delay counts from this call, however long the send then waits for a producer, or moves
   # between the segments of a scalable topic.
-  # A :deliver_at_time that is set wins, as it always has.
   defp fix_delivery(opts) do
     case {Keyword.pop(opts, :deliver_after), Keyword.get(opts, :deliver_at_time)} do
       {{nil, opts}, _at} ->
@@ -385,9 +381,7 @@ defmodule Pulsar.Producer do
     end
   end
 
-  # A scalable producer's sends all go through its router, which keeps a key's messages in order
-  # while its segments split and merge. A key is checked here, so that a bad one fails its caller
-  # rather than the router.
+  # A key is checked here, so that a bad one fails its caller rather than the router.
   defp route_scalable(router, opts) do
     case Keyword.get(opts, :partition_key) do
       key when is_binary(key) or is_nil(key) -> with {:ok, router} <- available(router), do: {:ok, {:router, router}}
@@ -434,8 +428,6 @@ defmodule Pulsar.Producer do
   defp available(worker) when is_pid(worker), do: {:ok, worker}
   defp available(_not_running), do: {:error, :not_ready}
 
-  # Two producers in one static supervision tree need distinct ids, so the id follows
-  # the same default as the producer's name.
   @doc false
   def id(opts), do: Keyword.get_lazy(opts, :name, fn -> default_name(Keyword.get(opts, :topic)) end)
 
