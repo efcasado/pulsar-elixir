@@ -174,6 +174,14 @@ We welcome and encourage AI-assisted contributions. Use AI to explore the code a
 or tests. You are responsible for everything you submit, including generated code, tests, and
 documentation.
 
+Start agent sessions at the repository root. [AGENTS.md](AGENTS.md) gives the coding conventions and
+links to the project skills. Read the linked skill files from the checkout when your client does not
+list them.
+
+Before handoff, review the changed code and prose with [deslop](.agents/skills/deslop/SKILL.md).
+Look for code that can be removed or made clearer while preserving the intended behavior. Keep the
+explanation of a protocol constraint or lifecycle decision when a reader would otherwise miss it.
+
 Run a separate adversarial AI review before submitting AI-generated code. We encourage the same
 review for other substantive changes. Ask the reviewer to look for regressions, edge cases,
 and gaps in test coverage. Verify the findings yourself and address the issues you confirm.
@@ -198,38 +206,53 @@ codex review --uncommitted
 codex review --base origin/main
 ```
 
-For a focused review, set the prompt below and choose one of the CLI commands. Replace
-`origin/main` with the up-to-date ref for your PR's target branch if it differs. To review local
-changes to tracked files, use `git diff HEAD --` in place of the branch diff. Use
-`git diff --cached --` to review staged changes only.
+For a focused review, set the prompt and diff function below, then choose one CLI command. Replace
+`origin/main` with the up-to-date ref for your PR's target branch if it differs.
 
 ```sh
 review_prompt='Challenge the proposed changes in the supplied diff. Look for
 regressions, edge cases, and gaps in test coverage. For OTP changes, read
 docs/architecture.md and check process ownership, restart behavior, and recovery.
 For test changes, check them against the Writing tests section of CONTRIBUTING.md.
+Flag unnecessary indirection, defensive branches without a supported caller or failure case,
+and comments or prose that repeat what the reader can already see. For each, explain what
+can be removed or made clearer while preserving the contract.
 Return actionable findings with file and line references.'
+```
+
+The function captures branch changes and local edits together. Stage new files you want included
+because `git diff` skips untracked files. For staged changes only, use `git diff --cached --` as
+the function body.
+
+```sh
+capture_review_diff() {
+  review_base=$(git merge-base HEAD origin/main) || return
+  git diff "$review_base" --
+}
 ```
 
 ```sh
 # Codex
-review_diff=$(git diff origin/main...HEAD --) &&
+review_diff=$(capture_review_diff) &&
   printf '%s\n' "$review_diff" |
   codex exec --sandbox read-only "$review_prompt"
 ```
 
 ```sh
 # Claude Code
-review_diff=$(git diff origin/main...HEAD --) &&
+review_diff=$(capture_review_diff) &&
   printf '%s\n' "$review_diff" |
   claude --tools Read --disallowedTools 'mcp__*' --print "$review_prompt"
 ```
 
+Vibe loads repository instructions and skills from a trusted checkout. For a checkout you have
+reviewed, `--trust` grants trust for this run.
+
 ```sh
 # Mistral Vibe
-review_diff=$(git diff origin/main...HEAD --) &&
+review_diff=$(capture_review_diff) &&
   printf '%s\n\n%s\n' "$review_prompt" "$review_diff" |
-  vibe --enabled-tools read_file --prompt
+  vibe --trust --enabled-tools read_file --prompt
 ```
 
 The CLI references explain the available review options.

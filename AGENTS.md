@@ -6,13 +6,35 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for issues, commit messages, pull requ
 and the required `off_broadway_pulsar` compatibility check. When drafting a PR, use the
 [pull request template](.github/pull_request_template.md).
 
-Before submitting AI-generated code, run a separate adversarial review. Use the
-[CLI examples](CONTRIBUTING.md#run-a-review-from-the-cli) with an available reviewer and verify the
-findings yourself.
-
 For public API usage, start with `README.md` and the module documentation. Before changing clients,
 consumers, producers, readers, brokers, topology, or supervision, read `docs/architecture.md`. It is
 the source of truth for process ownership, topology lifecycle, recovery, and failure propagation.
+
+## Before editing
+
+- Read the affected entry point, its callers, and the closest comparable implementation and test.
+  Follow their terminology and reuse existing logic that has the same contract.
+- Start with direct control flow. Introduce a helper when its name makes the call site clearer or
+  when it gives multiple callers one implementation of the same rule.
+- Validate at the owning boundary. Trace the caller or contract that requires each new guard,
+  default, retry, or fallback.
+- Write comments that explain constraints the code cannot show, such as a broker quirk, ordering
+  dependency, or failure boundary. Delete comments that paraphrase the code. Give docs and PRs
+  the facts readers need to use or review the change.
+
+## Project skills
+
+Use the relevant skill. Read the linked `SKILL.md` directly if your agent does not discover it.
+
+- [pulsar-elixir](.agents/skills/pulsar-elixir/SKILL.md) before implementing or reviewing an Elixir
+  change, including OTP and ExUnit changes.
+- [pulsar-writing](.agents/skills/pulsar-writing/SKILL.md) when drafting or editing documentation,
+  PR descriptions, or longer explanations in code.
+- [deslop](.agents/skills/deslop/SKILL.md) to check your code and prose diff before handoff.
+
+Before submitting AI-generated code, run a separate adversarial review after the cleanup pass.
+Use the [CLI examples](CONTRIBUTING.md#run-a-review-from-the-cli) with an available reviewer and
+verify the findings yourself.
 
 ## Process model and invariants
 
@@ -90,13 +112,9 @@ ownership or lifecycle change.
 
 ## Implementation conventions
 
-Follow the formatter and existing code style. Prefer explicit ownership, pattern matching, public
-error tuples, and existing project abstractions. Do not add an abstraction solely to remove a small
-amount of duplication.
-
-Validate inputs at boundaries and trust established invariants internally. Before adding guards,
-defaults, or recovery branches, trace the actual callers. Prefer deriving related values from one
-source over validating duplicated state.
+Follow the formatter and existing code style. Prefer explicit ownership, pattern matching, and
+public error tuples. Trust established invariants internally and derive related values from one
+source of truth.
 
 Avoid adding runtime dependencies unless they provide clear value that would be difficult or
 inappropriate to implement with Elixir/OTP or an existing dependency. Dependency weight and
