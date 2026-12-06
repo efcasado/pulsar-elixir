@@ -212,6 +212,15 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:stop, :boom, ^state} = Worker.handle_info({:EXIT, self(), :boom}, state)
     end
+
+    test "stops when the connection it subscribed through goes down, and only then", %{state: state} do
+      broker = spawn(fn -> :ok end)
+      other = spawn(fn -> :ok end)
+      state = %{state | broker_pid: broker}
+
+      assert {:noreply, ^state} = Worker.handle_info({:EXIT, other, :broker_disconnected}, state)
+      assert {:stop, :broker_disconnected, ^state} = Worker.handle_info({:EXIT, broker, :broker_disconnected}, state)
+    end
   end
 
   test "reports protocol-invalid messages from the worker" do

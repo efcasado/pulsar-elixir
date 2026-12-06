@@ -265,11 +265,21 @@ defmodule Pulsar.Producer.Worker do
 
   defp segment_gone?(_state, _reason), do: false
 
-  # Another producer holds the topic. What this one holds may no longer be written, so it is
-  # failed, and sends are refused until it has the topic. It keeps its epoch, so one that a newer
-  # producer fenced off is refused for good rather than fencing that one off in turn.
+  # Another producer holds the topic, so what this one holds may no longer be written, and it
+  # refuses sends until it has the topic. One that fences others off was itself fenced off by a
+  # newer one: asking again would take the topic from that one, so it stops asking, as the Java
+  # client's does. Any other asks again as a new producer would, without its epoch. Either way a
+  # producer started again under its name starts without it.
   defp register_failed(state, {:ProducerFenced, _msg} = reason, backoff) do
-    retry_register(%{fail_pending(state, reason) | reconnecting: false}, reason, backoff)
+    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
+    state = %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}
+
+    if state.access_mode == :exclusive_with_fencing do
+      Logger.warning("Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking")
+      {:noreply, state}
+    else
+      retry_register(state, reason, backoff)
+    end
   end
 
   defp register_failed(state, reason, backoff) do

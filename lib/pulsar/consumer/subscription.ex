@@ -100,30 +100,14 @@ defmodule Pulsar.Consumer.Subscription do
   defp subscribe(worker, fields) do
     with {:ok, broker_pid} <-
            Resolver.lookup_topic(worker.topic, client: worker.client, connection_slot: worker.connection_slot),
-         :ok <- Pulsar.Broker.register_consumer(broker_pid, worker.consumer_id, self()) do
-      send_subscribe(broker_pid, worker, fields)
+         :ok <- Pulsar.Broker.register_consumer(broker_pid, worker.consumer_id, self()),
+         {:ok, _response} <- Pulsar.Broker.send_request(broker_pid, command(worker, fields)) do
+      {:ok, broker_pid}
     end
   catch
     # A connection can go down, or not answer, between being chosen and being called, as the
     # producer's registration allows for.
     :exit, reason -> {:error, {:resolver_failed, :exit, reason}}
-  end
-
-  # A refused worker leaves the connection that refused it, which would otherwise take it down
-  # when it closes, wherever the worker has subscribed since. One that had no answer in time stays:
-  # the broker may still subscribe it, and the connection closes that subscription if it stops.
-  defp send_subscribe(broker_pid, worker, fields) do
-    case Pulsar.Broker.send_request(broker_pid, command(worker, fields)) do
-      {:ok, _response} ->
-        {:ok, broker_pid}
-
-      {:error, :timeout} = error ->
-        error
-
-      {:error, _reason} = error ->
-        Pulsar.Broker.forget_consumer(broker_pid, worker.consumer_id)
-        error
-    end
   end
 
   defp topic_not_found?({:lookup_failed, :TopicNotFound}), do: true

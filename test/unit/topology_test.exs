@@ -367,7 +367,9 @@ defmodule Pulsar.TopologyTest do
       askers = start_supervised!({Agent, fn -> [] end})
 
       resolver = fn _topic, _opts ->
-        case Agent.get_and_update(askers, &{&1, [self() | &1]}) do
+        asker = self()
+
+        case Agent.get_and_update(askers, &{&1, [asker | &1]}) do
           [] -> {:error, {:partition_metadata_check_failed, {:AuthorizationError, "denied"}}}
           _later -> {:ok, 1}
         end
@@ -376,7 +378,7 @@ defmodule Pulsar.TopologyTest do
       {root, _registry} = start_async_topology(resolver)
 
       :ok = Topology.await_ready(root, 1_000)
-      assert [controller, controller | _earlier] = Agent.get(askers, &Enum.reverse/1)
+      assert [controller, controller | _later] = Agent.get(askers, &Enum.reverse/1)
     end
 
     test "retries connection loss during metadata discovery" do

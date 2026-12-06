@@ -224,12 +224,12 @@ defmodule Pulsar.Integration.AccessModesTest do
     end)
 
     assert {:error, :not_ready} = Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
-    :ok = Pulsar.Producer.await_ready(root_2)
 
-    # It keeps its epoch, so it asks again without fencing the newer producer off in turn.
+    # It stops asking, which would take the topic from the newer producer in turn. A retry would
+    # come within a second at this point.
     Utils.report_lookups(topic: exclusive_with_fencing_topic)
-    assert Utils.await_lookups() == worker_1
-    assert :sys.get_state(worker_2).topic_epoch == 1
+    refute_receive {:lookup, ^worker_1}, 2_000
+    assert Topology.workers(root_1) == [worker_1]
 
     Utils.wait_for(fn ->
       match?({:ok, _}, Pulsar.Producer.send(root_2, "Probe message", client: @client))

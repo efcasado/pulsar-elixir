@@ -162,6 +162,7 @@ defmodule Pulsar.Producer do
   apply while it waits, however long the broker refuses to register it again. A producer that
   another has fenced off the topic answers every send it holds with `{:error, {:ProducerFenced,
   message}}`, and refuses new ones with `{:error, :not_ready}` while it is kept off.
+  An `:exclusive_with_fencing` producer fenced off by a newer one stays off until it is stopped.
 
   A broker that fails to store a message, as when its storage is briefly unavailable, is treated
   the same way: the producer registers again, after a short wait that grows while the broker keeps

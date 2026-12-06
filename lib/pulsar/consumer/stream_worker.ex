@@ -256,6 +256,10 @@ defmodule Pulsar.Consumer.StreamWorker do
   # would receive. In particular, transient children must remain stopped after a linked shutdown.
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
 
+  # See Pulsar.Consumer.Worker.
+  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
+      when broker_pid != attached, do: {:noreply, state}
+
   def handle_info({:EXIT, pid, reason}, state) do
     Logger.info("#{inspect(pid)} exited: #{inspect(reason)}, consumer stopping")
     {:stop, reason, state}
