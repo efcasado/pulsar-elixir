@@ -225,8 +225,8 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert {:error, {:ProducerFenced, _message}} =
              Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
 
-    # It stops asking, which would take the topic from the newer producer in turn. A retry would
-    # come within a second at this point.
+    # It stops asking: asking again would take the topic from the newer producer in turn. A retry
+    # would come within a second at this point.
     Utils.report_lookups(topic: exclusive_with_fencing_topic)
     refute_receive {:lookup, ^worker_1}, 2_000
     assert Topology.workers(root_1) == [worker_1]

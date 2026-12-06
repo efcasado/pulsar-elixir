@@ -270,8 +270,9 @@ defmodule Pulsar.Producer.Worker do
 
   # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
   # has had the topic since. It would never let this one back, and a fencing one would evict the
-  # newer one each time it asked, so it stops asking, as the Java client's does, and fails what it
-  # holds. Started again, it asks as a new producer would. Any other fence is a held topic.
+  # newer one each time it asked, so it stops asking, as the Java client's does, and answers every
+  # send with the fence. Started again, it asks as a new producer would. Any other fence is a held
+  # topic.
   defp register_failed(state, reason, backoff) do
     cond do
       superseded?(reason) ->

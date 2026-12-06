@@ -126,7 +126,7 @@ defmodule Pulsar.Consumer.Subscription do
 
       {:retry, wait}
     else
-      Logger.error("Consumer for #{worker.topic} cannot subscribe: #{inspect(reason)}")
+      Logger.error("Consumer for #{worker.topic} cannot subscribe to #{worker.subscription_name}: #{inspect(reason)}")
       {:stop, reason}
     end
   end

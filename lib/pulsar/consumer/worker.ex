@@ -584,8 +584,8 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  # A subscribe that timed out may still complete, and the broker then names the active consumer
-  # before the worker has subscribed again, which it does not repeat once it has.
+  # A subscribe that timed out may still complete. The broker then names the active consumer before
+  # the worker has subscribed again, and does not name it again once the worker has.
   defp notify_activity(%__MODULE__{ready: false} = state, activity),
     do: {:noreply, %{state | withheld_activity: activity}}
 
