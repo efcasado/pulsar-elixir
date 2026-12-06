@@ -1,9 +1,6 @@
 defmodule Pulsar.Consumer.Worker do
   @moduledoc false
 
-  # The GenServer behind a single consumer. Pulsar.Consumer starts one for the
-  # topic or for each partition, each under a supervisor of its own.
-
   use GenServer
 
   alias Pulsar.Consumer.Ack
@@ -193,9 +190,6 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  # By timer rather than by sleeping: a worker that traps exits is only shut down while it is
-  # reading its mailbox, and one asleep in a callback is killed after the shutdown timeout -
-  # skipping the terminate/2 that trapping exists to guarantee.
   @impl true
   def handle_continue({:startup_delay, base_delay_ms, jitter_ms, init_args}, state) do
     jitter = if jitter_ms > 0, do: :rand.uniform(jitter_ms), else: 0
@@ -244,7 +238,6 @@ defmodule Pulsar.Consumer.Worker do
             {:stop, reason, state}
         end
     after
-      # TO-DO: Should be configurable
       1_000 ->
         {:stop, :no_close_consumer, state}
     end
@@ -335,7 +328,6 @@ defmodule Pulsar.Consumer.Worker do
       |> Flow.consume(permits_consumed)
       |> record_skipped_ids(skipped_ids)
 
-    # A delivery the policy is done with is diverted instead of delivered, not as well as.
     result =
       case divert(new_state, messages) do
         {:divert, redelivery_count} -> {:continue, send_batch_to_dead_letter(new_state, messages, redelivery_count)}
@@ -412,8 +404,6 @@ defmodule Pulsar.Consumer.Worker do
     {:stop, reason, state}
   end
 
-  # Nothing is handed to a callback before its init/2 has run, and the startup delay and the
-  # gaps between subscribe retries both leave the worker reading its mailbox.
   def handle_info(message, state), do: Dispatch.handle_info(message, state)
 
   defp divert(%__MODULE__{dead_letter: nil}, _messages), do: :deliver
@@ -608,12 +598,6 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_call({:nack, message_ids}, _from, state) when is_list(message_ids) do
-    # Manual NACK follows the same pattern as auto-NACK:
-    # - Add to nacked_messages if redelivery_interval is configured (for periodic redelivery)
-    # - Note: DLQ logic cannot be applied here since we don't have redelivery_count or payload
-    #   from the broker. The DLQ will only trigger on subsequent redeliveries when the message
-    #   comes back through handle_message with an updated redelivery_count.
-
     if message_ids != [] do
       :telemetry.execute(
         [:pulsar, :consumer, :message, :nacked],

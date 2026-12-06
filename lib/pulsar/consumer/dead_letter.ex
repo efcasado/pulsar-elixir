@@ -1,8 +1,6 @@
 defmodule Pulsar.Consumer.DeadLetter do
   @moduledoc false
 
-  # A consumer's dead letter producer is a child of the consumer's own root.
-
   alias Pulsar.Message
   alias Pulsar.Producer
   alias Pulsar.Producer.Options, as: ProducerOptions
