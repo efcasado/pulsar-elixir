@@ -51,7 +51,7 @@ defmodule Pulsar.Producer.SegmentTest do
       [%{metadata: %{sequence_id: sequence_id}}] = published()
       error = %Binary.CommandSendError{sequence_id: sequence_id, error: :TopicTerminatedError, message: "sealed"}
 
-      assert {:noreply, ^state} = Worker.handle_info({:send_error, error}, state)
+      assert {:noreply, ^state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
       refute_replied(from)
     end
   end
@@ -92,10 +92,8 @@ defmodule Pulsar.Producer.SegmentTest do
       {refused, state} = send_message(state, "refused")
       [%{metadata: %{sequence_id: sequence_id}}] = published()
 
-      send(
-        self(),
-        {:send_error, %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}}
-      )
+      error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}
+      send(self(), {:send_error, error, state.broker_pid})
 
       seal(state)
 
@@ -105,12 +103,9 @@ defmodule Pulsar.Producer.SegmentTest do
     test "answers a refusal that reached it while it was away, rather than hand that send back", %{state: state} do
       {refused, state} = send_message(state, "refused")
       [%{metadata: %{sequence_id: sequence_id}}] = published()
+      error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}
+      send(self(), {:send_error, error, state.broker_pid})
       state = %{state | broker_pid: nil, reconnecting: true}
-
-      send(
-        self(),
-        {:send_error, %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}}
-      )
 
       seal(state)
 
@@ -125,7 +120,7 @@ defmodule Pulsar.Producer.SegmentTest do
       [%{metadata: %{sequence_id: stored_sequence_id}}, %{metadata: %{sequence_id: failed_sequence_id}}] = published()
 
       error = %Binary.CommandSendError{sequence_id: failed_sequence_id, error: :PersistenceError, message: "storage down"}
-      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      {:noreply, state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
       assert %{broker_pid: nil, reconnecting: true} = state
       receipt = %Binary.CommandSendReceipt{sequence_id: stored_sequence_id, message_id: @message_id}
       send(self(), {:send_receipt, receipt})
@@ -220,7 +215,7 @@ defmodule Pulsar.Producer.SegmentTest do
       [%{metadata: %{sequence_id: sequence_id}}] = published()
       error = %Binary.CommandSendError{sequence_id: sequence_id, error: :TopicTerminatedError, message: "terminated"}
 
-      {:noreply, _state} = Worker.handle_info({:send_error, error}, state)
+      {:noreply, _state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
 
       assert_replied(from, {:error, {:TopicTerminatedError, "terminated"}})
     end

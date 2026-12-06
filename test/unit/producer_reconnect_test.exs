@@ -4,6 +4,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
+  alias Pulsar.Broker
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -74,7 +75,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       [%{command: %{sequence_id: 1, highest_sequence_id: 2}}] = published()
 
       error = %Binary.CommandSendError{sequence_id: 2, error: :NotAllowedError, message: "not allowed"}
-      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      {:noreply, state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
 
       assert_replied(first, {:error, {:NotAllowedError, "not allowed"}})
       assert_replied(second, {:error, {:NotAllowedError, "not allowed"}})
@@ -88,7 +89,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       [%{metadata: %{sequence_id: stored_id}}, %{metadata: %{sequence_id: failed_id}}] = published()
 
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
-      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      {:noreply, state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
 
       assert_received {:disconnected, {:send_error, :PersistenceError}}
       refute_received {:broker_request, %Binary.CommandCloseProducer{}}
@@ -119,7 +120,25 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = %{ctx.state | broker_pid: nil, reconnecting: true}
       error = %Binary.CommandSendError{sequence_id: 1, error: :PersistenceError, message: "storage down"}
 
-      assert {:noreply, ^state} = Worker.handle_info({:send_error, error}, state)
+      assert {:noreply, ^state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
+    end
+
+    test "from a connection it is not attached to changes nothing", ctx do
+      old_connection = %Broker{producers: %{ctx.state.producer_id => {self(), make_ref()}}}
+
+      error = %Binary.CommandSendError{
+        producer_id: ctx.state.producer_id,
+        sequence_id: 1,
+        error: :PersistenceError,
+        message: "storage down"
+      }
+
+      assert :keep_state_and_data = Broker.connected(:internal, {:command, error}, old_connection)
+      assert_received forwarded
+
+      state = ctx.state
+      assert {:noreply, ^state} = Worker.handle_info(forwarded, state)
+      refute_received {:disconnected, _reason}
     end
 
     test "from such a broker waits longer each time, and starts over once it stores something", ctx do
@@ -127,12 +146,12 @@ defmodule Pulsar.Producer.ReconnectTest do
       {_from, state} = send_message(ctx.state, "a")
       published()
 
-      {:noreply, state} = Worker.handle_info({:send_error, error}, state)
+      {:noreply, state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
       first_wait = state.send_error_backoff
 
       state = registered(state, ctx.broker)
       [%{metadata: %{sequence_id: sequence_id}}] = published()
-      {:noreply, state} = Worker.handle_info({:send_error, %{error | sequence_id: sequence_id}}, state)
+      {:noreply, state} = Worker.handle_info({:send_error, %{error | sequence_id: sequence_id}, ctx.broker}, state)
       assert state.send_error_backoff > first_wait
 
       state = state |> registered(ctx.broker) |> receipt(sequence_id)

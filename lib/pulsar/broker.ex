@@ -925,7 +925,7 @@ defmodule Pulsar.Broker do
   defp handle_command(%Binary.CommandSendError{producer_id: producer_id} = error, broker) do
     case Map.get(broker.producers, producer_id) do
       {producer_pid, _ref} ->
-        send(producer_pid, {:send_error, error})
+        send(producer_pid, {:send_error, error, self()})
         :keep_state_and_data
 
       nil ->

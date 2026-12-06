@@ -295,7 +295,7 @@ defmodule Pulsar.Producer.SendTest do
   defp reject_oldest(state) do
     [sequence_id | _] = Enum.sort(Map.keys(state.pending_frames))
     error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "not allowed"}
-    {:noreply, new_state} = Worker.handle_info({:send_error, error}, state)
+    {:noreply, new_state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
 
     new_state
   end
