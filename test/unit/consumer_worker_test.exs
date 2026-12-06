@@ -172,6 +172,16 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert {:reply, nil, carried} = Worker.handle_call(:callback_state, self(), initialized)
       assert carried.callback_state == nil
     end
+
+    test "tells the callback of an active consumer change that came before it was initialized" do
+      state = %{worker_state() | callback_module: LifecycleCallback}
+      change = {:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}
+
+      assert {:noreply, withheld} = Worker.handle_info(change, state)
+      assert {:stop, :normal, told} = Worker.handle_continue({:init_callback, :nil_state}, withheld)
+      assert told.callback_state == :active_state
+      assert told.withheld_activity == nil
+    end
   end
 
   describe "callback completion" do
@@ -211,6 +221,19 @@ defmodule Pulsar.Consumer.WorkerTest do
                Worker.handle_info({:EXIT, self(), {:shutdown, :finished}}, state)
 
       assert {:stop, :boom, ^state} = Worker.handle_info({:EXIT, self(), :boom}, state)
+    end
+
+    test "ignores the loss of a connection it is not subscribed through", %{state: state} do
+      broker = spawn(fn -> :ok end)
+      other = spawn(fn -> :ok end)
+      retrying = %{state | broker_pid: nil}
+      subscribed = %{state | broker_pid: broker}
+
+      assert {:noreply, ^retrying} = Worker.handle_info({:EXIT, other, :broker_disconnected}, retrying)
+      assert {:noreply, ^subscribed} = Worker.handle_info({:EXIT, other, :broker_disconnected}, subscribed)
+
+      assert {:stop, :broker_disconnected, ^subscribed} =
+               Worker.handle_info({:EXIT, broker, :broker_disconnected}, subscribed)
     end
   end
 

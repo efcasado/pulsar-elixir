@@ -89,7 +89,7 @@ defmodule Pulsar.Integration.AccessModesTest do
   end
 
   @tag telemetry_listen: [@opened]
-  test ":exclusive fences a second producer until the first releases the topic", %{
+  test ":exclusive keeps a second producer asking until the first releases the topic", %{
     exclusive_topic: exclusive_topic,
     broker: broker
   } do
@@ -102,6 +102,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     [worker_1] = Topology.workers(root_1)
 
     assert {:ok, _} = Pulsar.Producer.send(root_1, "Exclusive message", client: @client)
+    Utils.report_lookups(client: contender)
 
     assert {:ok, root_2} =
              Pulsar.Producer.start(exclusive_topic,
@@ -110,37 +111,23 @@ defmodule Pulsar.Integration.AccessModesTest do
                client: contender
              )
 
-    ref = Process.monitor(root_2)
-
     assert_receive {:telemetry_event,
                     %{
                       event: @opened,
                       metadata: %{success: false, error: :producer_fenced, producer_name: "exclusive-2" <> _}
                     }}
 
-    assert_receive {:DOWN, ^ref, :process, ^root_2, :shutdown}, 10_000
-
-    assert Pulsar.Producer.await_ready(root_2, timeout: 1_000) == {:error, :not_found}
-    refute root_2 in Pulsar.Client.producers(contender)
-
-    # Its client keeps starting it over while its own budget lasts, so it is still contending for
-    # the topic. Take that client down before releasing it, or which producer wins is a race.
-    stop_supervised!(:access_modes_contender)
+    worker_2 = Utils.await_lookups()
+    assert Topology.workers(root_2) == [worker_2]
+    assert Pulsar.Producer.await_ready(root_2, timeout: 100) == {:error, :timeout}
 
     ref = Process.monitor(worker_1)
     Pulsar.Producer.stop(root_1)
     assert_receive {:DOWN, ^ref, :process, ^worker_1, _reason}
 
-    assert {:ok, root_2} =
-             Pulsar.Producer.start(exclusive_topic,
-               access_mode: :exclusive,
-               name: "exclusive-3",
-               client: @client
-             )
-
-    :ok = Pulsar.Producer.await_ready(root_2)
-
-    assert {:ok, _} = Pulsar.Producer.send(root_2, "New exclusive owner", client: @client)
+    :ok = Pulsar.Producer.await_ready(root_2, timeout: 35_000)
+    assert Topology.workers(root_2) == [worker_2]
+    assert {:ok, _} = Pulsar.Producer.send(root_2, "New exclusive owner", client: contender)
 
     Pulsar.Producer.stop(root_2)
   end
@@ -198,16 +185,13 @@ defmodule Pulsar.Integration.AccessModesTest do
   } do
     {:ok, root_1} =
       Pulsar.Producer.start(exclusive_with_fencing_topic,
-        access_mode: :exclusive,
-        name: "original-exclusive",
+        access_mode: :exclusive_with_fencing,
+        name: "original-fencing",
         client: @client
       )
 
     :ok = Pulsar.Producer.await_ready(root_1)
     [worker_1] = Topology.workers(root_1)
-
-    # Taken before the fencing below, which is what brings this producer down.
-    fenced_ref = Process.monitor(worker_1)
 
     assert :sys.get_state(worker_1).topic_epoch == 0
     assert {:ok, _} = Pulsar.Producer.send(root_1, "Message from original producer", client: @client)
@@ -225,23 +209,27 @@ defmodule Pulsar.Integration.AccessModesTest do
     worker_2_state = :sys.get_state(worker_2)
     assert worker_2_state.topic_epoch == 1
 
-    # Both producers are still alive (broker doesn't proactively close fenced producers)
+    # Being fenced off stops neither process.
     assert Process.alive?(worker_1)
     assert Process.alive?(worker_2)
 
-    # A send the fenced producer still holds when it registers again is told it was fenced. One
-    # made after it has gone finds it down.
+    # A send the fenced producer still holds when it registers again is told it was fenced, and so
+    # is every later one.
     Utils.wait_for(fn ->
-      case Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client) do
-        {:error, {:ProducerFenced, _message}} -> true
-        {:error, {:producer_died, _reason}} -> true
-        _other -> false
-      end
+      match?(
+        {:error, {:ProducerFenced, _message}},
+        Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client)
+      )
     end)
 
-    assert_receive {:DOWN, ^fenced_ref, :process, ^worker_1, _reason},
-                   5_000,
-                   "the fenced producer should have been stopped"
+    assert {:error, {:ProducerFenced, _message}} =
+             Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
+
+    # It stops asking: asking again would take the topic from the newer producer in turn. A retry
+    # would come within a second at this point.
+    Utils.report_lookups(topic: exclusive_with_fencing_topic)
+    refute_receive {:lookup, ^worker_1}, 2_000
+    assert Topology.workers(root_1) == [worker_1]
 
     Utils.wait_for(fn ->
       match?({:ok, _}, Pulsar.Producer.send(root_2, "Probe message", client: @client))
@@ -250,7 +238,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     # Both opened before either was fenced. A worker keeps the configured name with the sole
     # worker's suffix, so the prefix is what identifies it.
     assert_receive {:telemetry_event,
-                    %{event: @opened, metadata: %{success: true, producer_name: "original-exclusive" <> _}}}
+                    %{event: @opened, metadata: %{success: true, producer_name: "original-fencing" <> _}}}
 
     assert_receive {:telemetry_event,
                     %{event: @opened, metadata: %{success: true, producer_name: "fencing-takeover" <> _}}}
@@ -262,11 +250,12 @@ defmodule Pulsar.Integration.AccessModesTest do
                       metadata: %{
                         success: false,
                         error: :producer_fenced,
-                        producer_name: "original-exclusive" <> _
+                        producer_name: "original-fencing" <> _
                       }
                     }},
                    15_000
 
+    Pulsar.Producer.stop(root_1)
     Pulsar.Producer.stop(root_2)
   end
 end

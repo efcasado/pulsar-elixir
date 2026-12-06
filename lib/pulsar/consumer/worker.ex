@@ -6,7 +6,6 @@ defmodule Pulsar.Consumer.Worker do
 
   use GenServer
 
-  alias Pulsar.Backoff
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Consumer.DeadLetter
@@ -37,6 +36,8 @@ defmodule Pulsar.Consumer.Worker do
     :broker_pid,
     :broker_monitor,
     {:ready, false},
+    # A change of the active consumer that came before the callback could be told of it.
+    :withheld_activity,
     :flow_policy,
     :flow_initial,
     :flow_threshold,
@@ -79,6 +80,7 @@ defmodule Pulsar.Consumer.Worker do
           broker_pid: pid(),
           broker_monitor: reference(),
           ready: boolean(),
+          withheld_activity: :became_active | :became_passive | nil,
           flow_policy: :auto | flow_mfa(),
           flow_initial: non_neg_integer(),
           flow_threshold: non_neg_integer(),
@@ -205,7 +207,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_continue({:subscribe, init_args}, state) do
-    attempt_subscribe(state, init_args, 0, Backoff.deadline())
+    attempt_subscribe(state, init_args, 0)
   end
 
   def handle_continue({:seek_subscription, init_args}, state) do
@@ -276,7 +278,8 @@ defmodule Pulsar.Consumer.Worker do
 
   def handle_continue({:init_callback, init_args}, state) do
     case Dispatch.init(state, init_args) do
-      {:ok, state} -> {:noreply, state}
+      {:ok, %__MODULE__{withheld_activity: nil} = state} -> {:noreply, state}
+      {:ok, state} -> Dispatch.notify(%{state | withheld_activity: nil}, state.withheld_activity)
       {:error, reason} -> {:stop, reason, state}
     end
   end
@@ -289,13 +292,13 @@ defmodule Pulsar.Consumer.Worker do
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, state) do
     Logger.info("Consumer #{state.consumer_id} became the active consumer for subscription #{state.subscription_name}")
 
-    Dispatch.notify(state, :became_active)
+    notify_activity(state, :became_active)
   end
 
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, state) do
     Logger.info("Consumer #{state.consumer_id} became a passive consumer for subscription #{state.subscription_name}")
 
-    Dispatch.notify(state, :became_passive)
+    notify_activity(state, :became_passive)
   end
 
   # A sealed segment that has been read to its end. The scalable topic goes on in the segments
@@ -390,13 +393,18 @@ defmodule Pulsar.Consumer.Worker do
     {:noreply, state, {:continue, {:subscribe, init_args}}}
   end
 
-  def handle_info({:retry_subscribe, init_args, backoff, deadline}, state) do
-    attempt_subscribe(state, init_args, backoff, deadline)
+  def handle_info({:retry_subscribe, init_args, backoff}, state) do
+    attempt_subscribe(state, init_args, backoff)
   end
 
   # Trapping exits solely to run terminate/2 must preserve the exit reason an untrapped process
   # would receive. In particular, transient children must remain stopped after a linked shutdown.
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
+
+  # A subscribe that failed or timed out leaves the worker listed on its connection, so that it
+  # closes a subscription the broker completes late. Only the one it is subscribed through counts.
+  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
+      when broker_pid != attached, do: {:noreply, state}
 
   def handle_info({:EXIT, pid, reason}, state) do
     Logger.info("#{inspect(pid)} exited: #{inspect(reason)}, consumer stopping")
@@ -563,6 +571,13 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  # A subscribe that timed out may still complete. The broker then names the active consumer before
+  # the worker has subscribed again, and does not name it again once the worker has.
+  defp notify_activity(%__MODULE__{ready: false} = state, activity),
+    do: {:noreply, %{state | withheld_activity: activity}}
+
+  defp notify_activity(state, activity), do: Dispatch.notify(state, activity)
+
   @impl true
   def terminate(reason, state) do
     Dispatch.terminate(reason, state)
@@ -617,13 +632,13 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
-  defp attempt_subscribe(state, init_args, backoff, deadline) do
-    case Subscription.attempt(state, [], backoff, deadline) do
+  defp attempt_subscribe(state, init_args, backoff) do
+    case Subscription.attempt(state, [], backoff) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
 
-      {:retry, wait, next} ->
-        Process.send_after(self(), {:retry_subscribe, init_args, next, deadline}, wait)
+      {:retry, wait} ->
+        Process.send_after(self(), {:retry_subscribe, init_args, wait}, wait)
         {:noreply, state}
 
       {:stop, reason} ->

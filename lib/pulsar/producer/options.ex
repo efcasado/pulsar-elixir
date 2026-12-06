@@ -42,9 +42,11 @@ defmodule Pulsar.Producer.Options do
       type: {:in, [:shared, :exclusive, :wait_for_exclusive, :exclusive_with_fencing]},
       default: :shared,
       doc: """
-      How the topic is shared with other producers. `:shared` allows several,
-      `:exclusive` fails if one is already connected, `:wait_for_exclusive` waits for
-      it to disconnect, and `:exclusive_with_fencing` evicts it.
+      How the topic is shared with other producers. `:shared` allows several.
+      `:exclusive` is refused while another producer is connected, and asks again with backoff.
+      `:wait_for_exclusive` queues until the topic is free, and `:exclusive_with_fencing` evicts
+      whoever holds it. A producer the broker fences off because a newer one has had the topic
+      since fails every send and stops asking for the topic.
       """
     ],
     compression: [

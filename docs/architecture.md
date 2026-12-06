@@ -266,9 +266,9 @@ active, and the broker makes them up at every lookup, giving them the lookup's t
 creation time. Their child id carries a hash of the wrapped topic in its place, so a new session
 keeps their workers, while a topic created again with another shape replaces them. Such a
 worker reads its topic as a classic consumer would: it creates it if `:force_create_topic`
-allows, and gives up if it is missing. A migration seals the legacy segments, which gives them
-a creation time of their own, and so starts their workers again as those of sealed segments,
-which neither create their topic nor give up when it is gone. The migration's reconciliation
+allows, and waits for it if it is missing. A migration seals the legacy segments, which gives
+them a creation time of their own, and so starts their workers again as those of sealed segments,
+which neither create their topic nor wait for it once it is gone. The migration's reconciliation
 therefore reports the legacy segments as both removed and added. A worker started again this
 way keeps the seek latch of the one it replaces, since it reads the same topic.
 
@@ -304,8 +304,8 @@ before the layout that seals the segment does. Once a layout of a regular topic 
 its own, the controller watches the topic by its scalable name, since the broker deletes the
 regular topic, and what was granted on it, once it is drained.
 
-A layout the controller cannot apply, or a lookup the broker refuses for good, such as a missing
-topic that may not be created, stops the controller like a terminal metadata failure. A session
+A layout the controller cannot apply stops the controller. A lookup the broker refuses, such as
+for a missing topic that may not be created, is retried with backoff like any refusal. A session
 that sends no layout in time is given up on and opened again, so that a lost lookup does not
 strand the consumer. Every well-formed segment is consumed, whatever its state.
 
@@ -433,9 +433,8 @@ bounded wait for initial topology construction and worker initialization when an
 needs a startup barrier. This readiness is a snapshot: broker availability and worker restarts
 can still affect the following operation.
 
-Initial transient metadata failures are retried with backoff by the controller. Terminal
-metadata failures exit it and participate in the resource's restart budget rather than leaving
-the root initializing forever. Resolver also finds the topic owner when workers connect. Once a
+Metadata failures are retried with backoff by the controller for as long as they last: see
+[Error Propagation](#error-propagation). Resolver also finds the topic owner when workers connect. Once a
 partitioned topology is ready, the controller periodically checks for newly added partitions and
 adds the missing partitions without replacing the existing ones. Partitioned topics do not shrink,
 so a lower transient metadata result does not remove partitions.
@@ -485,13 +484,11 @@ Recovery happens at the narrowest useful boundary:
   fails to store what it sent, as the Java client treats one. What it sent
   and has not had acknowledged exists only in the client, so it keeps those sends and takes new
   ones meanwhile. Once registered, it sends them all again in order, under their sequence ids.
-  No restart budget is spent. A registration it cannot recover from answers every send it holds
-  with the reason, then exits the worker like any other failure.
-- A broker rejection a restart cannot fix, such as an incompatible schema or an `:exclusive`
-  subscription already held, exits the worker like any other failure and is allowed to climb.
-  A worker that is *finished* rather than failed is stopped instead, which costs no restart.
-- A resource that cannot run at all is not left quietly missing; the failure reaches whatever
-  supervises the client. See [Error Propagation](#error-propagation).
+  No restart budget is spent. Its sends wait meanwhile, each until its `:send_timeout`.
+- A broker that refuses to subscribe or register a worker, whatever its reason, is asked again
+  with backoff for as long as it refuses, without a restart. See
+  [Error Propagation](#error-propagation).
+- A worker that is *finished* rather than failed is stopped, which costs no restart.
 - A consumer branch failure is isolated from the producer branch, and vice versa.
 - A client or branch restart recreates declared resources; runtime resources remain the
   responsibility of their caller.
@@ -502,10 +499,25 @@ instead of making the caller exit because an internal process is temporarily una
 
 ## Error Propagation
 
-One rule decides the shape of this: **an abnormal exit is a failure**. A transient consumer
-worker may finish normally and stay absent without spending a restart. Every abnormal worker
-exit, and every exit of a permanent boundary above it, participates in supervision and is
-allowed to travel.
+Two kinds of failure are handled differently.
+
+**A broker refusing to start something is retried, never escalated.** A worker that cannot
+subscribe or register, and a controller that cannot discover its topic, try again after
+`Pulsar.Backoff`, waiting about 30 seconds at most between attempts, for as long as the refusal lasts.
+They warn once it has outlasted a broker restarting or handing a topic over. An outage and a
+misconfiguration are treated alike: a missing topic with `:force_create_topic` off, a denied
+authorization, an incompatible schema, an `:exclusive` subscription or producer held elsewhere. Retrying is
+all the client can do about either. A misconfiguration is fixed outside the application, and
+restarting into it would only load the broker. Meanwhile a resource that has not started stays
+registered and not ready, so `await_ready/2` times out, and the log says why. A consumer's later
+startup steps, the seek of `:start_message_id` or `:start_timestamp` and its first flow, still
+exit the worker when the broker refuses them.
+
+**A crash is a failure, and is allowed to travel.** That is any other abnormal exit: a callback
+that raises, or a fault in this library, including a resolver that fails rather than answering. A
+transient consumer worker may finish normally and stay absent without spending a restart. Every
+abnormal worker exit, and every exit of a permanent boundary above it, participates in
+supervision.
 
 It travels one level at a time, and each level has a budget:
 
@@ -516,27 +528,15 @@ It travels one level at a time, and each level has a budget:
 | client branch | resources that gave up | `:resource_restart_intensity` |
 | client | branches that gave up | OTP's default |
 
-A worker that crashes is restarted in place. A partition that cannot run exhausts the worker budget
-and its supervisor exits. A resource whose partitions keep giving up exhausts the resource budget
-and its root exits. A client whose resources keep giving up runs out in turn, and the failure
-arrives at whatever supervises the client.
+A worker that crashes is restarted in place. A partition whose worker keeps crashing exhausts the
+worker budget and its supervisor exits. A resource whose partitions keep giving up exhausts the
+resource budget and its root exits. A client whose resources keep giving up runs out in turn, and
+the failure arrives at whatever supervises the client, which decides whether it travels further.
 
-Two things keep that from firing on ordinary trouble.
-
-A broker being away cannot spend the worker budget. `Pulsar.Backoff` holds a starting
-worker for its retry budget before giving up, so a start against an unreachable broker costs seconds
-rather than microseconds and an outage produces far fewer restarts than the window allows. A
-partition that gives up has hit something retrying cannot fix.
-
-A broker dropping every worker at once does not exhaust it either. Each partition has a worker
+A broker dropping every worker at once does not exhaust the worker budget. Each partition has a
 budget of its own, so losing a connection costs each partition one restart however many partitions
-the resource has, and only partitions that genuinely gave up reach the root's budget.
-
-Both budgets are OTP's own by default, and both are configured on `Pulsar.Client`. The two
-numbers go together rather than being chosen separately: a worker held
-by `Pulsar.Backoff` restarts about once per window, so the window has to stay small
-relative to that retry budget. At 3 in 5 seconds that is one restart against three, which holds;
-at 3 in 60 seconds it would be twenty against three, which does not.
+the resource has, and only partitions that genuinely gave up reach the root's budget. Both budgets
+are OTP's own by default, and both are configured on `Pulsar.Client`.
 
 Stopping contributes to none of this. A resource stopped through the facade is
 terminated by its parent, so it costs no restart and escalates nothing. A consumer callback's
@@ -550,23 +550,15 @@ boundary `:transient` would stop the climb there: restart exhaustion's `:shutdow
 restarted.
 
 Escalation reaches the client, and the client owns every consumer and producer on it, so a
-resource that cannot run takes its siblings with it. Where two things genuinely contend, as two
-deployments holding one `:exclusive` subscription do, give them separate clients so that only
-the one that cannot run comes down.
+resource that keeps crashing takes its siblings with it. The branch budget counts resources, not
+causes: resources that crash for one reason each spend a restart, so more of them than its
+`:max_restarts` restart the branch, and every consumer on the client with it. Put such a set on a
+client of its own when its siblings should not share its failures.
 
-The branch budget counts resources, not causes. Named consumers on one subscription that fail for
-one reason, such as all losing authorization on the topic, each spend a restart, so more of them
-than its `:max_restarts` restart the branch in a single cascade, and every consumer on the client
-with it. Put such a set on a client of its own when its siblings should not share its failures.
-
-Whether it travels past the client is the host's to decide, and worth deciding deliberately. A
-resource started at runtime is not put back once the branch is rebuilt, so nothing is left
-failing and the climb ends there; the caller holds the pid and is the one who can notice. A
-declared one is recreated by Bootstrap on every client restart, so it fails again — but a whole
-cascade takes about five seconds, most of it a client reconnecting and bootstrapping. A host
-supervisor on OTP's own three-in-five never fills its budget against a failure every five
-seconds, and rebuilds the client indefinitely instead. Widen the window past one cascade —
-`max_seconds: 60` — and the same failure terminates the host.
+Whether it travels past the client is the host's to decide. A resource started at runtime is not
+put back once the branch is rebuilt, so the climb ends there; the caller holds the pid and is the
+one who can notice. A declared one is recreated by Bootstrap on every client restart, and crashes
+again while its fault lasts.
 
 ## Implementation Notes for Contributors
 

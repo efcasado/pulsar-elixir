@@ -259,12 +259,13 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute "non-durable" in subscriptions
   end
 
-  test "force_create_topic: false gives the consumer up instead of leaving it running", %{
+  test "force_create_topic: false keeps the consumer asking for the topic until it exists", %{
     namespace: namespace,
     broker: broker
   } do
     non_existent_topic = System.topic(namespace, "subscription-options-non-existent")
     no_force_create_client = Utils.start_isolated_client(:no_force_create, broker)
+    Utils.report_lookups(client: no_force_create_client)
 
     {:ok, no_force_create_root} =
       Pulsar.Consumer.start(
@@ -274,12 +275,14 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
         Keyword.put(subscription_options(:earliest, force_create_topic: false), :client, no_force_create_client)
       )
 
-    ref = Process.monitor(no_force_create_root)
+    worker = Utils.await_lookups()
 
-    assert_receive {:DOWN, ^ref, :process, ^no_force_create_root, :shutdown}, 5_000
+    assert Topology.workers(no_force_create_root) == [worker]
+    assert Pulsar.Consumer.await_ready(no_force_create_root, timeout: 100) == {:error, :timeout}
 
-    assert Pulsar.Consumer.await_ready(no_force_create_root, timeout: 1_000) == {:error, :not_found}
-    refute no_force_create_root in Pulsar.Client.consumers(no_force_create_client)
+    :ok = System.create_topic(non_existent_topic)
+    :ok = Pulsar.Consumer.await_ready(no_force_create_root, timeout: 35_000)
+    assert Topology.workers(no_force_create_root) == [worker]
   end
 
   test "read_compacted reads the last message per key, not every message", %{topic: topic, expected_count: expected_count} do

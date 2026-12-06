@@ -1,20 +1,53 @@
 defmodule Pulsar.Test.Support.Utils do
   @moduledoc false
-  import ExUnit.Assertions, only: [flunk: 1]
-  import ExUnit.Callbacks, only: [start_supervised!: 1]
+  import ExUnit.Assertions, only: [assert_receive: 2, flunk: 1]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
   alias Pulsar.Topology.Controller
 
   @doc """
   Starts a client of its own for a resource that is expected to be refused.
 
-  A resource that cannot start escalates, and escalation reaches the client, so a doomed one
-  put on the module's shared client takes the other tests' resources down with it.
+  A refused resource keeps asking the broker until it is stopped, so one on a client of its own
+  is stopped with the test, and its lookups are told apart from the other tests' by client.
   """
   def start_isolated_client(name, broker) do
     start_supervised!(Supervisor.child_spec({Pulsar.Client, name: name, host: broker.service_url}, id: name))
 
     name
+  end
+
+  @doc """
+  Reports to the calling test, as `{:lookup, pid}`, each topic lookup whose telemetry metadata
+  matches `filter`, such as `client: name` or `topic: topic`, with the process that made it.
+
+  Every attempt to subscribe, register or watch a topic starts with a lookup, so a resource the
+  broker refuses is seen asking again without waiting out a time.
+  """
+  def report_lookups(filter) do
+    handler = {__MODULE__, make_ref()}
+    event = [:pulsar, :topology, :resolver, :lookup_topic, :stop]
+    :ok = :telemetry.attach(handler, event, &__MODULE__.forward_lookup/4, {self(), filter})
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  @doc false
+  def forward_lookup(_event, _measurements, metadata, {test, filter}) do
+    if Enum.all?(filter, fn {key, value} -> Map.get(metadata, key) == value end), do: send(test, {:lookup, self()})
+  end
+
+  @doc """
+  Waits until one process has made `attempts` of the lookups `report_lookups/1` reports, and
+  returns it: a resource the broker refuses keeps asking from the same process rather than being
+  restarted. Another process's lookups, as a controller's before it starts the worker, are passed
+  over.
+  """
+  def await_lookups(attempts \\ 3), do: await_lookups(attempts, %{})
+
+  defp await_lookups(attempts, counts) do
+    assert_receive {:lookup, asker}, 15_000
+    counts = Map.update(counts, asker, 1, &(&1 + 1))
+    if counts[asker] == attempts, do: asker, else: await_lookups(attempts, counts)
   end
 
   @doc """

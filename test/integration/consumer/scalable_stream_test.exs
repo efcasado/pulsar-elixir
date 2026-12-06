@@ -154,17 +154,15 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     holder_state = :sys.get_state(holder)
     contender_id = :erlang.unique_integer([:positive, :monotonic])
     contender = %{holder_state | broker_pid: nil, ready: false, consumer_id: contender_id}
-    deadline_passed = :erlang.monotonic_time(:millisecond) - 1
 
     log =
-      capture_log(fn ->
-        assert {:noreply, ^contender} =
-                 StreamWorker.handle_info({:retry_subscribe, 1_500, deadline_passed}, contender)
+      capture_log([level: :warning], fn ->
+        assert {:noreply, ^contender} = StreamWorker.handle_info({:retry_subscribe, 1_500}, contender)
       end)
 
-    assert log =~ "Waiting to attach #{holder_state.topic} to subscription test"
+    assert log =~ "Consumer for #{holder_state.topic} cannot subscribe to test"
     assert log =~ "Exclusive consumer is already connected"
-    assert_receive {:retry_subscribe, backoff, ^deadline_passed} when backoff > 1_500, @receive_timeout
+    assert_receive {:retry_subscribe, backoff} when backoff > 1_500, @receive_timeout
   end
 
   defp publish(topic, messages) do

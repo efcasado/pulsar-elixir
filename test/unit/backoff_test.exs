@@ -34,56 +34,44 @@ defmodule Pulsar.BackoffTest do
     assert Enum.uniq(waits) != [hd(waits)]
   end
 
-  describe "run/1" do
-    test "retries the standard transient broker errors" do
-      # The last two are how Pulsar.Topology.Resolver reports a failed lookup: the reason that
-      # decides this is wrapped, and a bundle unload answers :ServiceNotReady through it.
-      reasons = [
+  describe "retryable?/1" do
+    # What a broker answers, wrapped as Pulsar.Topology.Resolver reports it or not: an outage and a
+    # misconfiguration alike, since restarting into either only loads the broker.
+    test "accepts whatever the broker refused" do
+      refusals = [
         :connection_lost,
         :disconnected,
         :no_broker_available,
-        {:ServiceNotReady, "try again"},
-        # The broker leaves the message unset sometimes, which must not read as a wrapper.
         {:ServiceNotReady, nil},
-        {:lookup_failed, :ServiceNotReady},
+        {:lookup_failed, :TopicNotFound},
+        {:TopicNotFound, "missing"},
+        {:AuthorizationError, "denied"},
+        {:IncompatibleSchema, "refused"},
+        {:ConsumerBusy, "Exclusive consumer is already connected"},
         {:partition_metadata_check_failed, :ServiceNotReady}
       ]
 
-      for reason <- reasons do
-        counter = :counters.new(1, [])
-
-        assert Backoff.run(fn ->
-                 :counters.add(counter, 1, 1)
-
-                 case :counters.get(counter, 1) do
-                   1 -> {:error, reason}
-                   2 -> {:ok, :retried}
-                 end
-               end) == {:ok, :retried}
-      end
+      for reason <- refusals, do: assert(Backoff.retryable?(reason), inspect(reason))
     end
 
-    test "returns other broker errors without retrying" do
-      counter = :counters.new(1, [])
-      error = {:error, {:AuthorizationError, "denied"}}
-
-      assert Backoff.run(fn ->
-               :counters.add(counter, 1, 1)
-               error
-             end) == error
-
-      assert :counters.get(counter, 1) == 1
-    end
-
-    test "only retries resolver exits caused by a disappearing server call" do
+    test "rejects a failure of this library's own code" do
       call = {:gen_statem, :call, [self(), :metadata, 5_000]}
 
+      refute Backoff.retryable?({:resolver_failed, :error, %RuntimeError{message: "bug"}})
+      refute Backoff.retryable?({:resolver_failed, :exit, :noproc})
+      refute Backoff.retryable?({:invalid_partition_count, :invalid})
+      # A command that could not be encoded, which the broker connection rescues and returns.
+      refute Backoff.retryable?(%Protobuf.EncodeError{message: "bad field"})
+
+      # A broker that disappears while the resolver calls it is not a fault of the resolver.
       assert Backoff.retryable?({:resolver_failed, :exit, {:noproc, call}})
       assert Backoff.retryable?({:resolver_failed, :exit, {:timeout, call}})
-
-      refute Backoff.retryable?({:resolver_failed, :exit, :noproc})
-      refute Backoff.retryable?({:resolver_failed, :error, %RuntimeError{message: "bug"}})
     end
+  end
+
+  test "warns about a retry from a two-second wait on" do
+    assert Backoff.log_level(1_999) == :debug
+    assert Backoff.log_level(2_000) == :warning
   end
 
   describe "run/3" do
@@ -91,14 +79,12 @@ defmodule Pulsar.BackoffTest do
     defp retryable?(_reason), do: false
 
     test "returns a success without retrying" do
-      assert Backoff.run(fn -> {:ok, :first_try} end, &retryable?/1) == {:ok, :first_try}
+      assert Backoff.run(fn -> {:ok, :first_try} end, &retryable?/1, 3_000) == {:ok, :first_try}
     end
 
-    # The distinction the predicate carries: a topic that does not exist will not start
-    # existing, and retrying it is what turns one failure into a restart storm.
     test "returns an error the predicate rejects without retrying" do
       {elapsed, result} =
-        :timer.tc(fn -> Backoff.run(fn -> {:error, :fatal} end, &retryable?/1) end, :millisecond)
+        :timer.tc(fn -> Backoff.run(fn -> {:error, :fatal} end, &retryable?/1, 3_000) end, :millisecond)
 
       assert result == {:error, :fatal}
       assert elapsed < 50
@@ -115,7 +101,8 @@ defmodule Pulsar.BackoffTest do
               attempt -> {:ok, attempt}
             end
           end,
-          &retryable?/1
+          &retryable?/1,
+          3_000
         )
 
       assert result == {:ok, 3}

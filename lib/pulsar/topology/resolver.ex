@@ -103,16 +103,16 @@ defmodule Pulsar.Topology.Resolver do
             lookup_topic(broker, topic, authoritative, client, connection_slot)
 
           {:error, reason} ->
-            Logger.error("Cannot reach the broker a lookup redirected to: #{inspect(reason)}")
+            Logger.debug("Cannot reach the broker a lookup redirected to: #{inspect(reason)}")
             {:error, reason}
         end
 
       {:ok, %{response: :Failed, error: error}} ->
-        Logger.error("Topic lookup failed: #{inspect(error)}")
+        Logger.debug("Topic lookup failed: #{inspect(error)}")
         {:error, {:lookup_failed, error}}
 
       {:error, reason} ->
-        Logger.error("Topic lookup error: #{inspect(reason)}")
+        Logger.debug("Topic lookup error: #{inspect(reason)}")
         {:error, reason}
     end
   end

@@ -306,17 +306,20 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert receive_payloads_by_worker(length(@payloads)) == %{worker => @payloads}
     end
 
-    test "stops when the topic is missing and force_create_topic is false", %{namespace: namespace, broker: broker} do
+    test "keeps asking when the topic is missing and force_create_topic is false", %{
+      namespace: namespace,
+      broker: broker
+    } do
       topic = System.topic(namespace, "scalable-queue-not-created")
       client = Utils.start_isolated_client(:scalable_queue_not_created, broker)
+      Utils.report_lookups(client: client)
 
       {:ok, consumer} =
         Consumer.start(topic, "test", DummyConsumer, consumer_type: :queue, client: client, force_create_topic: false)
 
-      ref = Process.monitor(consumer)
-
-      assert_receive {:DOWN, ^ref, :process, ^consumer, :shutdown}, @receive_timeout
-      refute consumer in Pulsar.Client.consumers(client)
+      worker = Utils.await_lookups()
+      assert Topology.workers(consumer) == [worker]
+      assert Consumer.await_ready(consumer, timeout: 100) == {:error, :timeout}
     end
 
     test "keeps consuming through a migration, without holding it up", %{namespace: namespace} do

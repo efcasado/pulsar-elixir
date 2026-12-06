@@ -65,6 +65,8 @@ defmodule Pulsar.Producer.Worker do
     {:persisted_sequence_id, -1},
     :registration_request_id,
     :topic_epoch,
+    # Why the broker fenced it off for good, once it has.
+    :fenced,
     :chunking_enabled,
     :max_message_size,
     :broker_max_message_size,
@@ -116,6 +118,7 @@ defmodule Pulsar.Producer.Worker do
           registered_on: pid() | nil,
           registration_request_id: integer() | nil,
           topic_epoch: integer() | nil,
+          fenced: {:ProducerFenced, String.t()} | nil,
           chunking_enabled: boolean(),
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
@@ -211,7 +214,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   def handle_continue(:register_producer, state) do
-    attempt_register(state, 0, Backoff.deadline())
+    attempt_register(state, 0)
   end
 
   def handle_continue(:monitor_broker, state) do
@@ -234,9 +237,9 @@ defmodule Pulsar.Producer.Worker do
   end
 
   # A timer set before its segment was sealed finds nothing left to register.
-  defp attempt_register(%__MODULE__{sealed: true} = state, _backoff, _deadline), do: {:noreply, state}
+  defp attempt_register(%__MODULE__{sealed: true} = state, _backoff), do: {:noreply, state}
 
-  defp attempt_register(state, backoff, deadline) do
+  defp attempt_register(state, backoff) do
     case register(state) do
       {:ok, new_state} ->
         {:noreply, new_state, {:continue, :monitor_broker}}
@@ -244,7 +247,7 @@ defmodule Pulsar.Producer.Worker do
       {:error, reason} ->
         if segment_gone?(state, reason),
           do: await_hand_back(state),
-          else: register_failed(state, reason, backoff, deadline)
+          else: register_failed(state, reason, backoff)
     end
   end
 
@@ -252,8 +255,8 @@ defmodule Pulsar.Producer.Worker do
   # which is told of the seal by the layout that replaces the segment.
   # One the broker has since dropped is gone too, whether the lookup or the registration finds
   # out: its layout reaches the router once the watch catches up, as after missing the seal.
-  # A regular topic's partition that is missing is not: it gives up, as a classic producer's
-  # does. A migration terminates it, but deletes it only once its layout has sealed it.
+  # A regular topic's partition that is missing is not: it is retried, as any refusal is. A
+  # migration terminates it, but deletes it only once its layout has sealed it.
   defp segment_gone?(%__MODULE__{segment: segment} = state, reason) when is_integer(segment) do
     case reason do
       {:TopicTerminatedError, _msg} -> true
@@ -265,22 +268,44 @@ defmodule Pulsar.Producer.Worker do
 
   defp segment_gone?(_state, _reason), do: false
 
-  defp register_failed(state, {:ProducerFenced, _msg} = reason, _backoff, _deadline) do
-    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
-    Logger.error("Producer #{state.producer_name} for #{state.topic} was fenced")
-    {:stop, reason, fail_pending(state, reason)}
-  end
+  # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
+  # has had the topic since. It would never let this one back, and a fencing one would evict the
+  # newer one each time it asked, so it stops asking, as the Java client's does, and answers every
+  # send with the fence. Started again, it asks as a new producer would. Any other fence is a held
+  # topic.
+  defp register_failed(state, reason, backoff) do
+    cond do
+      superseded?(reason) ->
+        EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
 
-  defp register_failed(state, reason, backoff, deadline) do
-    case Backoff.retry_in(reason, backoff, deadline) do
-      {:retry, wait, next} ->
-        Process.send_after(self(), {:retry_register, next, deadline}, wait)
-        {:noreply, state}
+        Logger.warning(
+          "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
+        )
 
-      :give_up ->
+        {:noreply, %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false, fenced: reason}}
+
+      Backoff.retryable?(reason) ->
+        retry_register(state, reason, backoff)
+
+      true ->
         Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
         {:stop, reason, fail_pending(state, reason)}
     end
+  end
+
+  defp superseded?({:ProducerFenced, message}), do: message =~ "Topic epoch has already moved"
+  defp superseded?(_reason), do: false
+
+  defp retry_register(state, reason, backoff) do
+    wait = Backoff.next(backoff)
+
+    Logger.log(
+      Backoff.log_level(wait),
+      "Producer for #{state.topic} cannot register: #{inspect(reason)}; retrying in #{wait}ms"
+    )
+
+    Process.send_after(self(), {:retry_register, wait}, wait)
+    {:noreply, state}
   end
 
   defp register(state) do
@@ -291,8 +316,7 @@ defmodule Pulsar.Producer.Worker do
       {:ok, broker_pid} ->
         register_with_broker(state, broker_pid)
 
-      {:error, reason} = error ->
-        Logger.error("Producer cannot reach a broker for #{state.topic}: #{inspect(reason)}")
+      {:error, _reason} = error ->
         error
     end
   catch
@@ -324,6 +348,9 @@ defmodule Pulsar.Producer.Worker do
 
   defp overdue?(%__MODULE__{send_timeout: timeout}, _taken_at) when timeout in [false, nil], do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
+
+  defp do_send(_payload, _opts, from, _taken_at, %__MODULE__{fenced: {:ProducerFenced, _message} = fenced} = state),
+    do: refuse(state, from, fenced)
 
   # A segment's router sends to it as soon as it starts. It waits to encode those sends until it
   # has registered: the broker's answer says which sequence id comes next, which a worker that
@@ -521,8 +548,8 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, state, {:continue, :register_producer}}
   end
 
-  def handle_info({:retry_register, backoff, deadline}, state) do
-    attempt_register(state, backoff, deadline)
+  def handle_info({:retry_register, backoff}, state) do
+    attempt_register(state, backoff)
   end
 
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
@@ -1382,10 +1409,6 @@ defmodule Pulsar.Producer.Worker do
               |> Map.put(:persisted_sequence_id, response.last_sequence_id || -1)
 
             {:ok, state}
-          else
-            {:error, reason} = error ->
-              Logger.error("Producer registration failed: #{inspect(reason)}")
-              error
           end
 
         stop_metadata_extra =
@@ -1449,7 +1472,23 @@ defmodule Pulsar.Producer.Worker do
       metadata: if(is_integer(state.segment), do: Protocol.managed_metadata(state.topic), else: [])
     }
 
-    Pulsar.Broker.send_request(broker_pid, producer_command)
+    # An unanswered create may still complete on the server, which answers the next one for the
+    # same producer id without the topic epoch, and holds the topic meanwhile. It is closed, as
+    # the worker's exit would close it, so that the next attempt creates the producer anew.
+    case send_create(broker_pid, producer_command) do
+      {:error, :timeout} = timeout ->
+        Pulsar.Broker.close_producer(broker_pid, state.producer_id)
+        timeout
+
+      result ->
+        result
+    end
+  end
+
+  defp send_create(broker_pid, command) do
+    Pulsar.Broker.send_request(broker_pid, command)
+  catch
+    :exit, {:timeout, _call} -> {:error, :timeout}
   end
 
   defp maybe_compress(%Binary.MessageMetadata{compression: :NONE}, payload, _level) do

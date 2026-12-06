@@ -221,7 +221,10 @@ defmodule Pulsar.Topology.Controller do
   def retry_discovery(state, stage, reason) do
     wait = Backoff.next(state.discovery_backoff)
 
-    Logger.warning("Topology #{stage_label(stage)} for #{state.topic} failed: #{inspect(reason)}; retrying in #{wait}ms")
+    Logger.log(
+      Backoff.log_level(wait),
+      "Topology #{stage_label(stage)} for #{state.topic} failed: #{inspect(reason)}; retrying in #{wait}ms"
+    )
 
     Process.send_after(self(), :discover, wait)
     {:noreply, %{state | discovery_backoff: wait}}

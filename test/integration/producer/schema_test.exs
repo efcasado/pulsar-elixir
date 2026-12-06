@@ -118,7 +118,7 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     assert message.raw.metadata.schema_version
   end
 
-  test "a producer whose schema the topic will not accept gives up instead of becoming ready", %{
+  test "a producer whose schema the topic will not accept keeps asking instead of becoming ready", %{
     namespace: namespace,
     broker: broker
   } do
@@ -127,6 +127,7 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
     incompatible_client = Utils.start_isolated_client(:producer_incompatible_schema, broker)
 
     _producer1 = start_producer(topic, schema: [type: :String], name: "compat-test-producer-1")
+    Utils.report_lookups(client: incompatible_client)
 
     {:ok, producer_group} =
       Pulsar.Producer.start(topic,
@@ -135,12 +136,10 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
         name: "compat-test-producer-2"
       )
 
-    ref = Process.monitor(producer_group)
+    worker = Utils.await_lookups()
 
-    assert_receive {:DOWN, ^ref, :process, ^producer_group, :shutdown}, 5_000
-
-    assert Pulsar.Producer.await_ready(producer_group, timeout: 1_000) == {:error, :not_found}
-    refute producer_group in Pulsar.Client.producers(incompatible_client)
+    assert Topology.workers(producer_group) == [worker]
+    assert Pulsar.Producer.await_ready(producer_group, timeout: 100) == {:error, :timeout}
   end
 
   test "an evolved schema is stored as a new version of the old one", %{namespace: namespace} do

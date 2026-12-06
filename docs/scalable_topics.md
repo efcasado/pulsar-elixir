@@ -207,8 +207,9 @@ topic as a classic consumer or producer would:
   stopped it starts again too.
 - `:force_create_topic` creates a missing regular topic, as a non-partitioned one, as it would
   for a classic consumer. With `force_create_topic: false`, a consumer of a missing regular
-  topic gives up as a classic one does. A producer publishes to a missing regular topic, which
-  the broker creates where it allows, as a non-partitioned one, and gives up where it does not.
+  topic waits for it, as a classic one does. A producer publishes to a missing regular topic,
+  which the broker creates where it allows, as a non-partitioned one, and waits for it where it
+  does not.
   A classic producer would have the broker create it with the namespace's default topic type,
   which can be partitioned.
 - The producer sends a key to the partition a classic producer would, by its default
@@ -283,8 +284,8 @@ As for other topics, `:force_create_topic` (default `true`) lets the broker crea
 topic that does not exist yet, if its auto-creation policy allows it. A queue consumer asks again
 every time it opens a new session, after a reconnect for instance, so with the default a scalable
 topic deleted while one runs is created again. With `force_create_topic: false`, a consumer of a
-missing topic cannot run, and the failure escalates like that of any other resource that cannot
-run: see [Error Propagation](architecture.md#error-propagation).
+missing topic waits for it, asking again with backoff as for any refusal: see
+[Error Propagation](architecture.md#error-propagation).
 
 ## Options
 

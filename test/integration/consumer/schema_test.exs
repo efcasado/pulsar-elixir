@@ -32,7 +32,7 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
     assert_receive {:consumer, ^consumer_pid, %{payload: "test message"}}
   end
 
-  test "a consumer whose schema the topic will not accept gives up instead of becoming ready", %{
+  test "a consumer whose schema the topic will not accept keeps asking instead of becoming ready", %{
     namespace: namespace,
     broker: broker
   } do
@@ -40,6 +40,7 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
     incompatible_client = Utils.start_isolated_client(:consumer_incompatible_schema, broker)
 
     start_producer(topic, schema: [type: :String])
+    Utils.report_lookups(client: incompatible_client)
 
     {:ok, consumer_group} =
       Pulsar.Consumer.start(
@@ -50,12 +51,10 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
         schema: [type: :Int32]
       )
 
-    ref = Process.monitor(consumer_group)
+    worker = Utils.await_lookups()
 
-    assert_receive {:DOWN, ^ref, :process, ^consumer_group, :shutdown}, 5_000
-
-    assert Pulsar.Consumer.await_ready(consumer_group, timeout: 1_000) == {:error, :not_found}
-    refute consumer_group in Pulsar.Client.consumers(incompatible_client)
+    assert Topology.workers(consumer_group) == [worker]
+    assert Pulsar.Consumer.await_ready(consumer_group, timeout: 100) == {:error, :timeout}
   end
 
   defp start_producer(topic, opts) do

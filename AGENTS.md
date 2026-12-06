@@ -41,7 +41,8 @@ Prefer idiomatic OTP and simple supervision structures over custom lifecycle mac
 catches, monitors, retries, or process indirection merely to suppress crashes; identify which
 process owns the failure first.
 
-Retry transient failures locally. Let terminal failures exhaust and propagate through the
+Retry a broker's refusal locally, with `Pulsar.Backoff`, for as long as it lasts, whatever its
+reason: restarting into it only loads the broker. Let crashes exhaust and propagate through the
 supervision boundaries documented in `docs/architecture.md`. Do not implicitly change that blast
 radius.
 
@@ -55,7 +56,7 @@ classification, or restart intensity, determine:
 
 - which process owns the child;
 - which boundary should recover or escalate;
-- whether the failure is transient, terminal, or deliberate completion;
+- whether the failure is a broker's refusal, a crash, or deliberate completion;
 - whether the logical resource must remain addressable;
 - whether sibling resources should be affected; and
 - whether declared resources must be recreated after recovery.
@@ -163,7 +164,7 @@ Add or update tests for behavioral changes, written as
 [Writing tests](CONTRIBUTING.md#writing-tests) describes. Prefer externally observable behavior
 over internal tree assertions unless the tree itself is the behavior under test. For OTP and
 supervision changes, consider startup and shutdown, unexpected child termination, restart
-exhaustion, transient versus terminal errors, lookup races, branch or client restarts, stable
+exhaustion, broker refusals versus crashes, lookup races, branch or client restarts, stable
 logical identity, and isolation between consumer and producer branches.
 
 Avoid tests whose correctness depends mainly on arbitrary sleeps. Prefer messages, monitors,

@@ -383,19 +383,16 @@ defmodule Pulsar.Topology.ScalableTest do
       end)
     end
 
-    test "stops when the broker refuses the topic for good" do
+    test "watches again while the broker refuses a topic it may not create" do
       broker = fake_broker()
-      controller = start_unsupervised_controller([{:ok, broker, 1}], force_create_topic: false)
+      controller = start_unsupervised_controller([{:ok, broker, 1}, {:ok, broker, 2}], force_create_topic: false)
       assert_receive {:watched, _topic, ^controller, watch_opts, _answer}
       assert watch_opts[:create_if_missing] == false
-      ref = Process.monitor(controller)
       refused = %Proto.CommandScalableTopicUpdate{session_id: 1, error: :TopicNotFound, message: "not found"}
 
       capture_log(fn ->
         send(controller, {:scalable_topic_update, broker, refused})
-
-        assert_receive {:DOWN, ^ref, :process, ^controller,
-                        {:scalable_topic_lookup_failed, {:TopicNotFound, "not found"}}}
+        assert_receive {:watched, _topic, ^controller, _opts, {:ok, ^broker, 2}}, 1_000
       end)
     end
 

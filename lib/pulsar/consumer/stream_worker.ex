@@ -21,7 +21,6 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   use GenServer
 
-  alias Pulsar.Backoff
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Decoder
   alias Pulsar.Consumer.Dispatch
@@ -31,8 +30,6 @@ defmodule Pulsar.Consumer.StreamWorker do
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   require Logger
-
-  @handoff_warning_backoff 2_000
 
   defstruct [
     :client,
@@ -137,7 +134,7 @@ defmodule Pulsar.Consumer.StreamWorker do
       Process.send_after(self(), :subscribe_now, delay)
       {:noreply, state}
     else
-      attempt_subscribe(state, 0, Backoff.deadline())
+      attempt_subscribe(state, 0)
     end
   end
 
@@ -181,16 +178,16 @@ defmodule Pulsar.Consumer.StreamWorker do
   end
 
   def handle_info(:subscribe_now, %__MODULE__{phase: :active, broker_pid: nil} = state) do
-    attempt_subscribe(state, 0, Backoff.deadline())
+    attempt_subscribe(state, 0)
   end
 
-  def handle_info({:retry_subscribe, backoff, deadline}, %__MODULE__{phase: :active, broker_pid: nil} = state) do
-    attempt_subscribe(state, backoff, deadline)
+  def handle_info({:retry_subscribe, backoff}, %__MODULE__{phase: :active, broker_pid: nil} = state) do
+    attempt_subscribe(state, backoff)
   end
 
   # Left over from an attachment this worker gave up when its segment was revoked.
   def handle_info(:subscribe_now, state), do: {:noreply, state}
-  def handle_info({:retry_subscribe, _backoff, _deadline}, state), do: {:noreply, state}
+  def handle_info({:retry_subscribe, _backoff}, state), do: {:noreply, state}
 
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
     {:stop, :broker_close_requested, state}
@@ -258,6 +255,10 @@ defmodule Pulsar.Consumer.StreamWorker do
   # Trapping exits solely to run terminate/2 must preserve the exit reason an untrapped process
   # would receive. In particular, transient children must remain stopped after a linked shutdown.
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
+
+  # See Pulsar.Consumer.Worker.
+  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
+      when broker_pid != attached, do: {:noreply, state}
 
   def handle_info({:EXIT, pid, reason}, state) do
     Logger.info("#{inspect(pid)} exited: #{inspect(reason)}, consumer stopping")
@@ -368,51 +369,27 @@ defmodule Pulsar.Consumer.StreamWorker do
   ## Subscription
 
   # A stream worker only ever holds a segment, so one whose topic is gone stops normally, and one
-  # on a legacy segment is marked as managed, even if its assignment carried no segment id.
-  defp attempt_subscribe(state, backoff, deadline) do
+  # on a legacy segment is marked as managed, even if its assignment carried no segment id. While
+  # the previous owner drains, the broker answers that the subscription is busy, as it would a
+  # lasting conflict, so both are retried alike.
+  defp attempt_subscribe(state, backoff) do
     fields = [
       keySharedMeta: bucket_dispatch(state.bucket_ranges),
       metadata: Protocol.managed_metadata(state.topic)
     ]
 
-    opts = [segment?: true, retry_in: &retry_in(state, &1, &2, &3)]
-
-    case Subscription.attempt(state, fields, backoff, deadline, opts) do
+    case Subscription.attempt(state, fields, backoff, segment?: true) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, :send_initial_flow}}
 
-      {:retry, wait, next} ->
-        Process.send_after(self(), {:retry_subscribe, next, deadline}, wait)
+      {:retry, wait} ->
+        Process.send_after(self(), {:retry_subscribe, wait}, wait)
         {:noreply, state}
 
       {:stop, reason} ->
         {:stop, reason, state}
     end
   end
-
-  # The previous owner can still hold the Exclusive slot or the previous dispatch mode while it
-  # drains. The broker answers a draining owner and a lasting conflict alike, so the retries go on
-  # and their warnings are spaced by the backoff.
-  defp retry_in(state, {:ConsumerBusy, message} = reason, backoff, deadline) do
-    if handoff_busy?(message) do
-      wait = Backoff.next(backoff)
-
-      if wait >= @handoff_warning_backoff do
-        Logger.warning("Waiting to attach #{state.topic} to subscription #{state.subscription_name}: #{inspect(reason)}")
-      end
-
-      {:retry, wait, wait}
-    else
-      Backoff.retry_in(reason, backoff, deadline)
-    end
-  end
-
-  defp retry_in(_state, reason, backoff, deadline), do: Backoff.retry_in(reason, backoff, deadline)
-
-  defp handoff_busy?("Exclusive consumer is already connected" <> _), do: true
-  defp handoff_busy?("Subscription is of different type. Active subscription type of 'Exclusive'" <> _), do: true
-  defp handoff_busy?("Subscription is of different type. Active subscription type of 'Key_Shared'" <> _), do: true
-  defp handoff_busy?(_message), do: false
 
   defp bucket_dispatch([]), do: nil
 
