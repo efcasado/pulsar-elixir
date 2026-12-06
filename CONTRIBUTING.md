@@ -227,18 +227,25 @@ codex review --uncommitted
 codex review --base origin/main
 ```
 
-For a focused review, set the prompt and diff function below, then choose one CLI command. Replace
-`origin/main` with the up-to-date ref for your PR's target branch if it differs.
+For a focused review, include the requested behavior or the path to a design note in the checkout.
+The reviewer checks the diff against both the request and the repository conventions. Set the prompt
+and diff function below, then choose one CLI command. Replace `origin/main` with the up-to-date ref
+for your PR's target branch if it differs. See [Matt Pocock's code review skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/code-review/SKILL.md).
 
 ```sh
-review_prompt='Challenge the proposed changes in the supplied diff. Look for
-regressions, edge cases, and gaps in test coverage. For OTP changes, read
+review_task='Paste the requested behavior or give the path to its design note.'
+review_prompt="Check the supplied diff for missing requirements and behavior outside the task.
+Check it against AGENTS.md and CONTRIBUTING.md. Look for regressions, edge cases,
+and gaps in test coverage. For OTP changes, read
 docs/architecture.md and check process ownership, restart behavior, and recovery.
 For test changes, check them against the Writing tests section of CONTRIBUTING.md.
 Flag unnecessary indirection, defensive branches without a supported caller or failure case,
 and comments or prose that repeat what the reader can already see. For each, explain what
 can be removed or made clearer while preserving the contract.
-Return actionable findings with file and line references.'
+Return actionable findings with file and line references.
+
+Task
+$review_task"
 ```
 
 The function captures branch changes and local edits together. Stage new files you want included
