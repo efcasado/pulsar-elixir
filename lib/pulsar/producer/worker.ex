@@ -670,13 +670,16 @@ defmodule Pulsar.Producer.Worker do
   end
 
   # The connection is still up, so it is told to forget the producer it closed.
-  def handle_info({:broker_message, %Binary.CommandCloseProducer{}}, %__MODULE__{broker_pid: broker_pid} = state)
-      when is_pid(broker_pid) do
+  def handle_info(
+        {:broker_message, %Binary.CommandCloseProducer{}, broker_pid},
+        %__MODULE__{broker_pid: broker_pid} = state
+      ) do
     Pulsar.Broker.forget_producer(broker_pid, state.producer_id)
     reconnect(state, :broker_close_requested)
   end
 
-  def handle_info({:broker_message, %Binary.CommandCloseProducer{}}, state), do: {:noreply, state}
+  # A connection it left after a send error still lists it, and forwards that broker's close.
+  def handle_info({:broker_message, %Binary.CommandCloseProducer{}, _broker_pid}, state), do: {:noreply, state}
 
   @impl true
   def terminate(reason, state) do

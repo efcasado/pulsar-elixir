@@ -220,6 +220,17 @@ defmodule Pulsar.BrokerTest do
     assert %{^request_id => {:closed, _sent_at}} = updated.requests
   end
 
+  test "tells a producer which connection forwards its close" do
+    broker = %Broker{producers: %{3 => {self(), make_ref()}}}
+    command = %Proto.CommandCloseProducer{producer_id: 3}
+    connection = self()
+
+    {result, _log} = with_log(fn -> Broker.connected(:internal, {:command, command}, broker) end)
+
+    assert :keep_state_and_data = result
+    assert_received {:broker_message, ^command, ^connection}
+  end
+
   describe "a monitored process exiting" do
     setup do
       {client, server} = socket_pair()
