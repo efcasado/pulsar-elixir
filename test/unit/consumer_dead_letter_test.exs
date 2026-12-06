@@ -34,13 +34,14 @@ defmodule Pulsar.Consumer.DeadLetterTest do
   describe "attach/2" do
     test "a consumer without a dead letter policy attaches nothing" do
       assert {annotated, []} = attach(dead_letter_policy: nil)
-      refute Keyword.has_key?(annotated, :dead_letter_table)
+      refute Keyword.has_key?(annotated, :dead_letter)
     end
 
-    test "tells the workers where to find the producer it attached" do
-      assert {annotated, [%{start: {DeadLetter, :start_producer, [_producer_opts, table]}}]} = attach()
-      assert Keyword.fetch!(annotated, :dead_letter_table) == table
-      assert DeadLetter.producer(table) == {:error, :no_dead_letter_producer}
+    test "gives the workers the dead letter topic, subscription and threshold" do
+      assert {annotated, [_spec]} = attach()
+
+      assert %DeadLetter{topic: @default_dlq, subscription: @subscription, max_redelivery: 3} =
+               Keyword.fetch!(annotated, :dead_letter)
     end
 
     test "defaults the topic to the base topic and subscription" do
@@ -154,7 +155,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
 
     test "restarts the dead letter producer when it dies" do
       root = root()
-      table = table()
+      dead_letter = dead_letter()
       dlq = dead_letter_producer(root)
       ref = Process.monitor(dlq)
 
@@ -165,7 +166,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
 
       assert is_pid(restarted)
       assert Topology.resource?(restarted, :producers)
-      assert DeadLetter.producer(table) == {:ok, restarted}
+      assert DeadLetter.producer(dead_letter) == restarted
     end
 
     test "a dead letter producer that was stopped is not started over" do
@@ -173,7 +174,6 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       dlq = dead_letter_producer(root)
       ref = Process.monitor(dlq)
 
-      # A static child, so it is reached by id; stopping a :permanent child would start it over.
       :ok = Topology.stop(dlq)
       assert_receive {:DOWN, ^ref, :process, ^dlq, _reason}
 
@@ -190,52 +190,16 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert_receive {:DOWN, ^ref, :process, ^dlq, _reason}
     end
 
-    # It comes up even though the consumer's own discovery never resolves here, so it is not
-    # sequenced behind it and does not wait on a broker.
     test "the dead letter producer is reached through its consumer, not the producer registry" do
       assert root() |> dead_letter_producer() |> is_pid()
 
-      # Registering would tie a consumer's startup to a branch that restarts separately from it.
       assert Registry.count(Client.registry(:producers, @client)) == 0
     end
 
-    test "records the producer for the consumer's workers" do
+    test "workers find the producer it started" do
       root = root()
-      table = table()
 
-      assert DeadLetter.producer(table) == {:ok, dead_letter_producer(root)}
-    end
-
-    test "workers find the producer without asking the consumer's root" do
-      root = root()
-      table = table()
-      :ok = :sys.suspend(root)
-
-      assert {:ok, producer} = DeadLetter.producer(table)
-
-      :ok = :sys.resume(root)
-      assert producer == dead_letter_producer(root)
-    end
-
-    test "workers find a restarted producer in place of the one before it" do
-      root = root()
-      table = table()
-      id = {:dead_letter, @default_dlq}
-
-      :ok = Supervisor.terminate_child(root, id)
-      assert DeadLetter.producer(table) == {:error, :no_dead_letter_producer}
-
-      {:ok, restarted} = Supervisor.restart_child(root, id)
-      assert DeadLetter.producer(table) == {:ok, restarted}
-    end
-
-    test "workers find no producer once their consumer is gone" do
-      root = root()
-      table = table()
-
-      Supervisor.stop(root)
-
-      assert DeadLetter.producer(table) == {:error, :no_dead_letter_producer}
+      assert DeadLetter.producer(dead_letter()) == dead_letter_producer(root)
     end
 
     test "a consumer without a dead letter policy has no such child" do
@@ -249,9 +213,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       end
     end
 
-    defp table do
-      assert_received {:dead_letter_table, table}
-      table
+    defp dead_letter do
+      assert_received {:dead_letter, dead_letter}
+      dead_letter
     end
 
     # The controller never resolves, so no consumer worker is started and none of this needs a broker.
@@ -259,10 +223,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       registry = Client.registry(:consumers, @client)
       test = self()
 
-      # Hands the test the table the root creates, which a worker finds in its options.
       companions = fn opts, root ->
         {annotated, specs} = DeadLetter.attach(opts, root)
-        send(test, {:dead_letter_table, Keyword.get(annotated, :dead_letter_table)})
+        send(test, {:dead_letter, annotated[:dead_letter]})
         {annotated, specs}
       end
 

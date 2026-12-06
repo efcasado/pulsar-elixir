@@ -3,6 +3,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.Flow
@@ -509,6 +510,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert acks() == []
     end
 
+    test "acknowledges nothing when the dead letter producer has gone" do
+      state = diverting_state()
+      :ok = stop_supervised(DeadLetterProducer)
+
+      error = assert_raise MatchError, fn -> deliver(state, ["a"], redelivery_count: 1) end
+
+      assert error.term == {:error, {:producer_died, :noproc}}
+      assert acks() == []
+    end
+
     test "acknowledges the entry once every message of it has been diverted" do
       state = diverting_state()
 
@@ -600,19 +611,14 @@ defmodule Pulsar.Consumer.BatchAckTest do
   ## Helpers
 
   # A consumer whose dead letter producer is the stub above, past its redelivery limit.
-  # Recorded where DeadLetter.start_producer/2 records a consumer's producer.
   defp diverting_state(opts \\ []) do
     producer = start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self()}})
-    table = :ets.new(:dead_letter_producer, [:set, :protected])
+    table = :ets.new(:dead_letter, [:set, :protected])
     :ets.insert(table, {:producer, producer})
+    dead_letter = %DeadLetter{topic: "dlq", subscription: "order-service", max_redelivery: 1, table: table}
 
     # A failed divert is nacked, so the consumer needs an interval for it to come back at all.
-    %{
-      worker_state(%{}, redelivery_interval: 1000)
-      | dead_letter_table: table,
-        dead_letter_topic: "dlq",
-        max_redelivery: 1
-    }
+    %{worker_state(%{}, redelivery_interval: 1000) | dead_letter: dead_letter}
   end
 
   defp diverted_payloads(acc \\ []) do
