@@ -52,7 +52,6 @@ defmodule Pulsar.Client do
   alias Pulsar.Broker.Options, as: BrokerOptions
   alias Pulsar.Broker.Pool, as: BrokerPool
   alias Pulsar.Client.Bootstrap
-  alias Pulsar.Producer.EpochStore
 
   @schema [
             name: [
@@ -185,8 +184,6 @@ defmodule Pulsar.Client do
         resource: Keyword.fetch!(opts, :resource_restart_intensity)
       ]
     })
-
-    EpochStore.init(client_name)
 
     children = [
       {Registry, keys: :unique, name: broker_registry(client_name)},

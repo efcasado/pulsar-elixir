@@ -268,13 +268,13 @@ defmodule Pulsar.Topology.Root do
   end
 
   # Both topics, so a callback can tell which partition it handles without reading the tree.
-  defp topic_child_spec(%{worker: worker, opts: opts}) do
+  defp topic_child_spec(%{opts: opts} = config) do
     topic_opts = Keyword.merge(opts, base_topic: Keyword.fetch!(opts, :topic), partition: nil)
 
-    partition_supervisor_spec({:topic, :non_partitioned}, worker, topic_opts)
+    partition_supervisor_spec({:topic, :non_partitioned}, config, topic_opts)
   end
 
-  defp partition_child_spec(partition_index, %{worker: worker, opts: opts}) do
+  defp partition_child_spec(partition_index, %{opts: opts} = config) do
     base_topic = Keyword.fetch!(opts, :topic)
 
     partition_opts =
@@ -285,14 +285,14 @@ defmodule Pulsar.Topology.Root do
         name: Topic.partition(Keyword.fetch!(opts, :name), partition_index)
       )
 
-    partition_supervisor_spec({:partition, partition_index}, worker, partition_opts)
+    partition_supervisor_spec({:partition, partition_index}, config, partition_opts)
   end
 
   # A segment is consumed like a partition: its worker subscribes to the topic backing it, and
   # learns which segment it is so that the segment's lifecycle stays out of the callback. The
   # broker creates segment topics; one a worker created after the broker deleted it would hide
   # that its messages are gone.
-  defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, %{worker: worker, opts: opts}) do
+  defp segment_child_spec(%{id: id, topic: topic, bucket_ranges: ranges}, %{opts: opts} = config) do
     child_id = {:segment, id, {:stream, topic, ranges}}
 
     opts =
@@ -304,21 +304,21 @@ defmodule Pulsar.Topology.Root do
         ack_type: if(ranges == [], do: :cumulative, else: :individual)
       )
 
-    partition_supervisor_spec(child_id, worker, opts)
+    partition_supervisor_spec(child_id, config, opts)
   end
 
   # A producer's segment batches by the entry buckets its layout gives it, which never change: a
   # segment that rebuckets is replaced by a new one.
   defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{kind: :producers} = config) do
     opts = config.opts |> segment_options(id, topic) |> Keyword.put(:entry_bucket_splits, segment.entry_bucket_splits)
-    partition_supervisor_spec({:segment, id, created_at}, config.worker, opts)
+    partition_supervisor_spec({:segment, id, created_at}, config, opts)
   end
 
   # A queue consumer of a regular topic reads each of its partitions as an active legacy segment,
   # as a classic consumer would: it may create the topic, and waits for it if it is missing. A
   # migration seals the segment and starts its worker again, which then never creates the topic:
   # the broker deletes it once it is drained. See Pulsar.Topology.Controller.segments/3.
-  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{worker: worker, opts: opts}) do
+  defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{opts: opts} = config) do
     regular? = segment[:active?] == true and not Topic.segment?(topic)
 
     opts =
@@ -330,7 +330,7 @@ defmodule Pulsar.Topology.Root do
       )
       |> put_kept_latch(segment[:seek_latch])
 
-    partition_supervisor_spec({:segment, id, created_at}, worker, opts)
+    partition_supervisor_spec({:segment, id, created_at}, config, opts)
   end
 
   defp segment_options(opts, id, topic) do
@@ -346,7 +346,7 @@ defmodule Pulsar.Topology.Root do
 
   # A supervisor of its own gives each partition its own restart budget, so a broker dropping
   # every worker at once costs each partition one restart rather than exhausting the root's.
-  defp partition_supervisor_spec(id, worker, opts) do
+  defp partition_supervisor_spec(id, %{worker: worker} = config, opts) do
     client = Keyword.fetch!(opts, :client)
 
     # Allocated once per child specification, so restarts at either level keep the pool slot.
@@ -358,6 +358,7 @@ defmodule Pulsar.Topology.Root do
       opts
       |> Keyword.merge(connection_slot: connection_slot, name: "#{Keyword.fetch!(opts, :name)}-1")
       |> put_seek_latch()
+      |> put_kept_epoch(config.kind)
 
     supervisor_opts = [strategy: :one_for_one] ++ Client.restart_intensity(client, :worker)
 
@@ -368,6 +369,11 @@ defmodule Pulsar.Topology.Root do
       type: :supervisor
     }
   end
+
+  # A producer's topic epoch lives as long as the child specification, so a restarted worker asks
+  # with its predecessor's, or stays fenced off, while a producer started again asks as a new one.
+  defp put_kept_epoch(opts, :producers), do: Keyword.put(opts, :kept_epoch, :atomics.new(1, []))
+  defp put_kept_epoch(opts, :consumers), do: opts
 
   defp put_kept_latch(opts, nil), do: opts
   defp put_kept_latch(opts, latch), do: Keyword.put(opts, :seek_latch, latch)

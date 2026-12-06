@@ -46,7 +46,10 @@ defmodule Pulsar.Producer.CompressionTest do
   describe "zstd level" do
     test "defaults to 3 and follows a {:zstd, level: n} option" do
       for {compression, level} <- [{:zstd, 3}, {{:zstd, [level: 1]}, 1}, {{:zstd, [level: 22]}, 22}] do
-        opts = Options.validate!(topic: "persistent://public/default/level", compression: compression)
+        opts =
+          [topic: "persistent://public/default/level", compression: compression]
+          |> Options.validate!()
+          |> Keyword.put(:kept_epoch, :atomics.new(1, []))
 
         assert {:ok, state, _continue} = Worker.init(opts)
         assert state.compression == :zstd

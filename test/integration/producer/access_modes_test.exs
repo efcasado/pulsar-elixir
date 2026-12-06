@@ -1,6 +1,8 @@
 defmodule Pulsar.Integration.AccessModesTest do
   use Pulsar.Test.Case, async: true
 
+  alias Pulsar.Producer.Worker
+
   @opened [:pulsar, :producer, :opened, :stop]
 
   setup_all %{namespace: namespace} do
@@ -45,27 +47,29 @@ defmodule Pulsar.Integration.AccessModesTest do
     Pulsar.Producer.stop(root_2)
   end
 
-  test "recreating a default fencing producer preserves its broker name and topic epoch", %{
-    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  test "a default producer started again keeps its broker name and asks for the topic as a new one", %{
+    exclusive_topic: exclusive_topic
   } do
-    topic = exclusive_with_fencing_topic <> "-recreated"
-    opts = [access_mode: :exclusive_with_fencing, client: @client]
+    topic = exclusive_topic <> "-started-again"
+    opts = [access_mode: :exclusive, client: @client]
 
-    [{first_name, first_epoch}, {second_name, second_epoch}] =
-      for _start <- 1..2 do
-        {:ok, producer} = Pulsar.Producer.start(topic, opts)
-        assert :ok = Pulsar.Producer.await_ready(producer)
+    {:ok, producer} = Pulsar.Producer.start(topic, opts)
+    :ok = Pulsar.Producer.await_ready(producer)
+    [worker] = Topology.workers(producer)
+    %{producer_name: name} = :sys.get_state(worker)
+    :ok = Pulsar.Producer.stop(producer)
 
-        [worker] = Topology.workers(producer)
-        %{producer_name: name, topic_epoch: epoch} = :sys.get_state(worker)
+    {:ok, in_between} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "in-between"))
+    :ok = Pulsar.Producer.await_ready(in_between, timeout: 35_000)
+    :ok = Pulsar.Producer.stop(in_between)
 
-        assert :ok = Pulsar.Producer.stop(producer)
-        {name, epoch}
-      end
+    {:ok, producer} = Pulsar.Producer.start(topic, opts)
+    assert :ok = Pulsar.Producer.await_ready(producer, timeout: 35_000)
+    [worker] = Topology.workers(producer)
+    assert %{producer_name: ^name} = :sys.get_state(worker)
+    assert {:ok, _message_id} = Pulsar.Producer.send(producer, "from the producer started again")
 
-    assert is_integer(first_epoch)
-    assert second_name == first_name
-    assert second_epoch == first_epoch
+    Pulsar.Producer.stop(producer)
   end
 
   # As after a send error, which leaves it registered with its connection. The broker answers the
@@ -257,5 +261,36 @@ defmodule Pulsar.Integration.AccessModesTest do
 
     Pulsar.Producer.stop(root_1)
     Pulsar.Producer.stop(root_2)
+  end
+
+  test "a fenced-off producer whose worker restarts stays fenced off without asking for the topic", %{
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
+    topic = exclusive_with_fencing_topic <> "-fenced-restart"
+    opts = [access_mode: :exclusive_with_fencing, client: @client]
+
+    {:ok, original} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "original"))
+    :ok = Pulsar.Producer.await_ready(original)
+    {:ok, takeover} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "takeover"))
+    :ok = Pulsar.Producer.await_ready(takeover)
+
+    # Pulsar 5.0.1 drops the producer it evicts without telling it, so it learns of the fence by
+    # sending.
+    assert {:error, {:ProducerFenced, _message}} = Pulsar.Producer.send(original, "after the takeover")
+
+    {_id, partition, :supervisor, _modules} =
+      List.keyfind(Supervisor.which_children(original), {:topic, :non_partitioned}, 0)
+
+    Utils.report_lookups(topic: topic)
+    :ok = Supervisor.terminate_child(partition, Worker)
+    {:ok, restarted} = Supervisor.restart_child(partition, Worker)
+
+    assert {:error, {:ProducerFenced, _message}} = Pulsar.Producer.send(original, "after restarting")
+    # A worker looks the topic up before it registers, and before it takes the send.
+    refute_received {:lookup, ^restarted}
+    assert {:ok, _message_id} = Pulsar.Producer.send(takeover, "from the newer producer")
+
+    Pulsar.Producer.stop(original)
+    Pulsar.Producer.stop(takeover)
   end
 end
