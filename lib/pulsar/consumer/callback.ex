@@ -375,7 +375,6 @@ defmodule Pulsar.Consumer.Callback do
       @behaviour Pulsar.Consumer.Callback
       @before_compile Pulsar.Consumer.Callback
 
-      # Provide default implementations for optional callbacks
       def init(_init_args, _context), do: {:ok, nil}
 
       def terminate(_reason, _state), do: :ok

@@ -248,11 +248,6 @@ defmodule Pulsar.Consumer.Ack do
   ## Private
 
   # How far a cumulative ack of `message_id` can move the cursor, and the id that says so.
-  #
-  # A cursor normally names entries, so a message part-way through a batch is the awkward case.
-  # With batch-index acknowledgement the ack set can put the cumulative mark inside the entry.
-  # Without it, the entry before is as far as the cursor can safely go without acknowledging the
-  # messages batched after the target.
   defp cumulative_target(message_id, %{batch_index_ack_enabled: batch_index_ack_enabled}) do
     case batch_entry(message_id) do
       # Not batched, or the last message of its batch: the entry is covered in full.
@@ -290,8 +285,6 @@ defmodule Pulsar.Consumer.Ack do
 
   defp maybe_advance_cumulative_cursor(_target, ack), do: {[], ack}
 
-  # An entry acknowledged whole outranks any message within it, which `:whole` sorting above
-  # every integer index gives for free.
   defp whole_entry_cursor(%Binary.MessageIdData{} = message_id), do: {message_id.ledgerId, message_id.entryId, :whole}
 
   @spec cursor_position(message_id()) :: cursor_position()
