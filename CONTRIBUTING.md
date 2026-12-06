@@ -56,6 +56,7 @@ and update them where needed.
 ## Writing tests
 
 Tests document how the library behaves, so write them to be read by someone new to the feature.
+For a test-first workflow, use [pulsar-tdd](.agents/skills/pulsar-tdd/SKILL.md).
 
 - Start with a unit test for behavior you can exercise in isolation. Use an integration test when
   the observable result depends on a real broker or an interaction the unit setup cannot exercise
@@ -182,8 +183,8 @@ or tests. You are responsible for everything you submit, including generated cod
 documentation.
 
 Start agent sessions at the repository root. [AGENTS.md](AGENTS.md) gives the coding conventions and
-links to the project skills. Read the linked skill files from the checkout when your client does not
-list them.
+links to the project skills in `.agents/skills`, which Claude Code also finds through `.claude/skills`.
+Read the linked skill files from the checkout when your client does not list them.
 
 ### Review a design before coding
 
@@ -199,13 +200,22 @@ untested. Verify the findings against the repository and revise the sketch when 
 
 ### Review the diff before handoff
 
-Before handoff, review the changed code and prose with [deslop](.agents/skills/deslop/SKILL.md).
-Look for code that can be removed or made clearer while preserving the intended behavior. Keep the
-explanation of a protocol constraint or lifecycle decision when a reader would otherwise miss it.
+Before handoff, clean up the changed code and prose with [deslop](.agents/skills/deslop/SKILL.md).
+Claude Code and Codex run it from a `Stop` hook when the task diff has changed since the last pass.
+The hook compares against `upstream/main` when that ref exists, otherwise `origin/main`. Codex
+runs the hook in `.codex/hooks.json` once you have reviewed and trusted it with `/hooks`.
+
+An agent runs the hook and reads its instructions from the checked-out branch. Before opening an
+agent on someone else's branch, review its changes to `AGENTS.md`, `CLAUDE.md`, `.agents/`,
+`.claude/`, and `.codex/`.
+
+When you correct something in review that the agent should have caught, add the before and after
+to the examples in `deslop`.
 
 Run a separate adversarial AI review before submitting AI-generated code. We encourage the same
-review for other substantive changes. Ask the reviewer to look for regressions, edge cases,
-and gaps in test coverage. Verify the findings yourself and address the issues you confirm.
+review for other substantive changes. Give the reviewer the task, diff, and
+[pulsar-review](.agents/skills/pulsar-review/SKILL.md). Verify the findings yourself and address
+the issues you confirm.
 
 Review the full diff yourself. Be able to explain how the change works, why it fits the project,
 and what the tests demonstrate. Check generated suggestions against the project's APIs and
@@ -215,34 +225,27 @@ and make revisions.
 ### Run a review from the CLI
 
 Run the examples from the repository root with an authenticated CLI. Coding agents with shell
-access can use the same commands to start a separate review session.
+access can use the same commands to start a separate review session. A review takes several
+minutes, so an agent should run it in the background.
 
 Codex has built-in commands to select a review target.
 
 ```sh
 # Review staged, unstaged, and untracked changes before committing.
-codex review --uncommitted
+codex review --disable hooks --uncommitted
 
 # Review the PR against its up-to-date target branch from a clean working tree.
-codex review --base origin/main
+codex review --disable hooks --base origin/main
 ```
 
-For a focused review, include the requested behavior or the path to a design note in the checkout.
-The reviewer checks the diff against both the request and the repository conventions. Set the prompt
-and diff function below, then choose one CLI command. Replace `origin/main` with the up-to-date ref
-for your PR's target branch if it differs. See [Matt Pocock's code review skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/code-review/SKILL.md).
+For a focused review, set the prompt and diff function below, then choose one CLI command. Replace
+`origin/main` with the up-to-date ref for your PR's target branch if it differs. The first line
+takes the task from the open PR. Before opening one, use the commented line instead.
 
 ```sh
-review_task='Paste the requested behavior or give the path to its design note.'
-review_prompt="Check the supplied diff for missing requirements and behavior outside the task.
-Check it against AGENTS.md and CONTRIBUTING.md. Look for regressions, edge cases,
-and gaps in test coverage. For OTP changes, read
-docs/architecture.md and check process ownership, restart behavior, and recovery.
-For test changes, check them against the Writing tests section of CONTRIBUTING.md.
-Flag unnecessary indirection, defensive branches without a supported caller or failure case,
-and comments or prose that repeat what the reader can already see. For each, explain what
-can be removed or made clearer while preserving the contract.
-Return actionable findings with file and line references.
+review_task=$(gh pr view --json title,body --jq '.title + "\n\n" + .body')
+# review_task='The requested behavior, or the path to its design note.'
+review_prompt="Read .agents/skills/pulsar-review/SKILL.md and use it to review the supplied diff.
 
 Task
 $review_task"
@@ -263,15 +266,18 @@ capture_review_diff() {
 # Codex
 review_diff=$(capture_review_diff) &&
   printf '%s\n' "$review_diff" |
-  codex exec --sandbox read-only "$review_prompt"
+  codex exec --sandbox read-only --disable hooks "$review_prompt"
 ```
 
 ```sh
 # Claude Code
 review_diff=$(capture_review_diff) &&
   printf '%s\n' "$review_diff" |
-  claude --tools Read --disallowedTools 'mcp__*' --print "$review_prompt"
+  claude --tools Read,Grep,Glob --disallowedTools 'mcp__*' --settings '{"disableAllHooks":true}' \
+    --print "$review_prompt"
 ```
+
+The Codex and Claude Code commands turn hooks off so the cleanup hook cannot replace the review.
 
 Vibe loads repository instructions and skills from a trusted checkout. For a checkout you have
 reviewed, `--trust` grants trust for this run.

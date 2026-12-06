@@ -14,13 +14,15 @@ the source of truth for process ownership, topology lifecycle, recovery, and fai
 
 - Read the affected entry point, its callers, and the closest comparable implementation and test.
   Follow their terminology and reuse existing logic that has the same contract.
-- Start with direct control flow. Introduce a helper when its name makes the call site clearer or
-  when it gives multiple callers one implementation of the same rule.
+- Start with direct control flow. Introduce a helper when it names a step the call site would
+  otherwise spell out or gives multiple callers one implementation of the same rule. Do not add an abstraction
+  solely to remove a small amount of duplication, or an option for a value no caller needs to change.
 - Validate at the owning boundary. Trace the caller or contract that requires each new guard,
   default, retry, or fallback.
-- Write comments that explain constraints the code cannot show, such as a broker quirk, ordering
-  dependency, or failure boundary. Delete comments that paraphrase the code. Give docs and PRs
-  the facts readers need to use or review the change.
+- Comment only what a reader who knows Elixir and OTP would otherwise get wrong, such as a broker
+  quirk or a mechanism that is not visible where it takes effect. Do not justify standard idioms,
+  restate test names, or describe rejected alternatives. Give docs and PRs the facts readers need
+  to use or review the change.
 
 When plausible approaches differ in public behavior, process ownership, recovery, or compatibility,
 sketch and [review the design](CONTRIBUTING.md#review-a-design-before-coding) before implementing it.
@@ -31,9 +33,14 @@ Use the relevant skill. Read the linked `SKILL.md` directly if your agent does n
 
 - [pulsar-elixir](.agents/skills/pulsar-elixir/SKILL.md) before implementing or reviewing an Elixir
   change, including OTP and ExUnit changes.
+- [pulsar-tdd](.agents/skills/pulsar-tdd/SKILL.md) when developing an observable behavior test-first.
 - [pulsar-writing](.agents/skills/pulsar-writing/SKILL.md) when drafting or editing documentation,
   PR descriptions, or longer explanations in code.
-- [deslop](.agents/skills/deslop/SKILL.md) to check your code and prose diff before handoff.
+- [deslop](.agents/skills/deslop/SKILL.md) to check your code and prose diff before handoff. In
+  Claude Code and Codex, a project `Stop` hook asks for this pass when the task diff has changed
+  since the last one.
+- [pulsar-review](.agents/skills/pulsar-review/SKILL.md) when asked to review a diff or when running
+  the independent review after cleanup.
 
 Before submitting AI-generated code, run a separate adversarial review after the cleanup pass.
 Use the [CLI examples](CONTRIBUTING.md#run-a-review-from-the-cli) with an available reviewer and
