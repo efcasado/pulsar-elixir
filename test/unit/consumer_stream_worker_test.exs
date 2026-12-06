@@ -70,6 +70,17 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       assert {:noreply, %{phase: :draining}, {:continue, :release}} = assignment(:revoked, worker_state())
     end
 
+    test "delivers every message of a batch and refills flow when the callback accepts them" do
+      state = worker_state(acks: Ack.new(ack_type: :cumulative), flow_outstanding_permits: 2)
+      delivery = delivery(batch_payload(["one", "two"]), num_messages_in_batch: 2)
+
+      assert {:noreply, %{flow_outstanding_permits: 50}} = StreamWorker.handle_info(delivery, state)
+      assert_received {:handled, "one"}
+      assert_received {:handled, "two"}
+      assert_received {:"$gen_cast", {:send_ack_with_receipt, _from, %{ack_type: :Cumulative}}}
+      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 50}}}
+    end
+
     test "stops at a callback failure before acknowledging a later message of the batch, acknowledging cumulatively" do
       state = worker_state(acks: Ack.new(ack_type: :cumulative))
       delivery = delivery(batch_payload(["fail", "second"]), num_messages_in_batch: 2)
