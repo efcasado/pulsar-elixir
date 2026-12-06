@@ -42,7 +42,7 @@ updates. This change makes the reader close when the timeout expires.
 
 When a subtle behavior change or design tradeoff deserves a closer look, add
 `#### Notes for reviewers` under `### Description`. Point to the relevant part of the diff and
-explain why it matters.
+explain why it matters. If a regression test needs context, describe the failure it catches.
 
 If the PR resolves an issue in this repository, add a line like `Closes #123` to the description
 using the issue number. GitHub closes the linked issue when the PR merges into `main`.
@@ -148,9 +148,10 @@ and stop Pulsar. To run all integration tests, use
 
 For changes to published documentation, run `mix docs` and check the generated pages and links.
 
-Under `### Verification`, include the `off_broadway_pulsar` revision and test result. Add other
-results that help reviewers assess the change, such as a manual reproduction or a benchmark.
-Mention any pending checks that affect review. GitHub shows routine CI results on the PR.
+Under `### Verification`, include the `off_broadway_pulsar` revision and test result. For failures
+that also occur on the base revision, name the failures and cite the base revision. Include other
+results or pending checks that affect review, such as a manual reproduction or a benchmark.
+Omit routine pass summaries, test counts for standard suites, and lists of review tools used.
 
 ### Verify `off_broadway_pulsar` compatibility
 

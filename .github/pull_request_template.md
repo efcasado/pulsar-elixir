@@ -1,13 +1,14 @@
 ### Description
 
 <!-- Explain why the change is needed and what it does.
-If a subtle behavior change or tradeoff deserves a closer look, add #### Notes for reviewers.
+Use #### Notes for reviewers to explain subtle behavior changes, tradeoffs, or regression tests.
 If the PR resolves an issue in this repository, add Closes #<issue-number> below. -->
 
 ### Verification
 
-<!-- Include the off_broadway_pulsar revision and test result, plus any other results or
-pending checks that matter to the reviewer. -->
+<!-- Include the off_broadway_pulsar revision and test result. Name any failures that also occur
+on the base revision and cite that revision. Mention other results or pending checks that affect
+review. Omit routine pass summaries, standard suite counts, and lists of review tools. -->
 
 - [ ] New or existing tests cover any behavior changes.
 - [ ] I reviewed the documentation and updated it where needed.
