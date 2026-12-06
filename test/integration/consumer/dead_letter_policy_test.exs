@@ -367,14 +367,19 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
                    5_000
   end
 
-  test "crashes without acknowledging the message when the dead letter producer has gone", %{namespace: namespace} do
+  test "crashes without acknowledging the message when the dead letter producer has gone", %{
+    namespace: namespace,
+    broker: broker
+  } do
     topic = System.topic(namespace, "dlq-producer-gone-topic")
     subscription = "dlq-producer-gone"
     payload = "outlives-the-consumer"
+    # Its own client, so the crash loop cannot use up the restarts of the client the others share.
+    client = Utils.start_isolated_client(:dlq_producer_gone, broker)
 
     {:ok, consumer_group} =
       Pulsar.Consumer.start(topic, subscription, DummyConsumer,
-        client: @client,
+        client: client,
         redelivery_interval: 100,
         dead_letter_policy: [max_redelivery: 1],
         init_args: [fail_all: true, forward_to: self()]
@@ -401,7 +406,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
                    15_000
 
     # It is crashing on a loop by design, so take it down before reading the subscription.
-    :ok = Pulsar.Consumer.stop(consumer_group, client: @client)
+    :ok = Pulsar.Consumer.stop(consumer_group)
 
     {:ok, replacement} =
       Pulsar.Consumer.start(topic, subscription, DummyConsumer,
@@ -508,8 +513,6 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     assert origin(diverted) == %{"REAL_TOPIC" => topic, "REAL_SUBSCRIPTION" => "failing"}
   end
 
-  # #311: a root removing a segment waits on that segment's worker, so a worker that asks the root
-  # for its producer as it diverts waits on its own removal. A suspended root stands in for it.
   test "a worker still diverts while its consumer's root is busy", %{namespace: namespace, broker: broker} do
     client = Utils.start_isolated_client(:dlq_root_busy, broker)
     topic = System.topic(namespace, "dlq-root-busy")
@@ -518,14 +521,13 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     start_consumer(dlq_topic, "inspection", [])
     assert_receive {:consumer_started, failing_worker, %{topic: ^topic}}, @receive_timeout
     assert_receive {:consumer_started, dlq_worker, %{topic: ^dlq_topic}}, @receive_timeout
-    failing_ref = Process.monitor(failing_worker)
+    listen_for_diverts()
 
     :ok = :sys.suspend(consumer)
-    on_exit(fn -> if Process.alive?(consumer), do: :sys.resume(consumer) end)
     Utils.seed_topic(topic, ["keeps failing"], client: @client)
 
+    assert_receive {:diverted_by, ^failing_worker}, @receive_timeout
     assert_receive {:consumer, ^dlq_worker, %{payload: "keeps failing"}}, @receive_timeout
-    refute_received {:DOWN, ^failing_ref, :process, ^failing_worker, _reason}
   end
 
   test "a worker finds the dead letter producer again after it restarts", %{namespace: namespace, broker: broker} do
@@ -536,10 +538,10 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     start_consumer(dlq_topic, "inspection", [])
     assert_receive {:consumer_started, failing_worker, %{topic: ^topic}}, @receive_timeout
     assert_receive {:consumer_started, dlq_worker, %{topic: ^dlq_topic}}, @receive_timeout
-    failing_ref = Process.monitor(failing_worker)
+    listen_for_diverts()
 
     Utils.seed_topic(topic, ["before the restart"], client: @client)
-    assert_receive {:consumer, ^dlq_worker, %{payload: "before the restart"}}, @receive_timeout
+    assert_receive {:diverted_by, ^failing_worker}, @receive_timeout
 
     child_id = {:dead_letter, dlq_topic}
     :ok = Supervisor.terminate_child(consumer, child_id)
@@ -547,9 +549,19 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
     :ok = Pulsar.Producer.await_ready(restarted)
 
     Utils.seed_topic(topic, ["after the restart"], client: @client)
+    assert_receive {:diverted_by, ^failing_worker}, @receive_timeout
     assert_receive {:consumer, ^dlq_worker, %{payload: "after the restart"}}, @receive_timeout
-    refute_received {:DOWN, ^failing_ref, :process, ^failing_worker, _reason}
   end
+
+  # Telemetry handlers run in the process that emits, so this names the worker that diverted.
+  defp listen_for_diverts do
+    handler = {__MODULE__, make_ref()}
+    :ok = :telemetry.attach(handler, @diverted, &__MODULE__.handle_divert/4, self())
+    on_exit(fn -> :telemetry.detach(handler) end)
+  end
+
+  @doc false
+  def handle_divert(@diverted, _measurements, _metadata, test), do: send(test, {:diverted_by, self()})
 
   # On a client of its own, so a worker that crashes on every divert cannot use up the restarts
   # of the client the other tests share.

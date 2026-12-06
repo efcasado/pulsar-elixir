@@ -74,15 +74,14 @@ defmodule Pulsar.Producer do
 
   @doc false
   # For a producer owned by another resource: nothing outside that owner should resolve or stop it,
-  # so it stays out of the producers registry. `registration` names it where its owner's own
-  # processes find it, in a registry the owner already depends on.
-  @spec start_link_owned(keyword(), GenServer.name()) :: Supervisor.on_start()
-  def start_link_owned(opts, registration) do
+  # and it must not depend on a registry belonging to a branch that restarts separately from it.
+  @spec start_link_unregistered(keyword()) :: Supervisor.on_start()
+  def start_link_unregistered(opts) do
     opts = Options.validate!(opts)
     client = Keyword.fetch!(opts, :client)
 
     with {:ok, instance_id} <- Client.instance_id(client) do
-      Root.start_link(Worker, [name: registration], :producers, Keyword.put(opts, :name, "#{id(opts)}-#{instance_id}"))
+      Root.start_link(Worker, [], :producers, Keyword.put(opts, :name, "#{id(opts)}-#{instance_id}"))
     end
   end
 

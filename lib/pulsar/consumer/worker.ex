@@ -53,7 +53,7 @@ defmodule Pulsar.Consumer.Worker do
     :acks,
     :redelivery_interval,
     :max_redelivery,
-    :dead_letter_producer,
+    :dead_letter_table,
     :dead_letter_topic,
     {:chunked_message_contexts, %{}},
     :max_pending_chunked_messages,
@@ -94,7 +94,7 @@ defmodule Pulsar.Consumer.Worker do
           acks: Ack.t(),
           redelivery_interval: non_neg_integer() | nil,
           max_redelivery: non_neg_integer() | nil,
-          dead_letter_producer: GenServer.name() | nil,
+          dead_letter_table: :ets.tid() | nil,
           dead_letter_topic: String.t() | nil,
           chunked_message_contexts: %{optional(String.t()) => ChunkedMessageContext.t()},
           max_pending_chunked_messages: non_neg_integer(),
@@ -179,7 +179,7 @@ defmodule Pulsar.Consumer.Worker do
     # child is killed outright by that - skipping terminate/2, and with it the callback's.
     Process.flag(:trap_exit, true)
 
-    # The options carried across include :dead_letter_producer, named once for the whole consumer
+    # The options carried across include :dead_letter_table, created once for the whole consumer
     # by Pulsar.Consumer.DeadLetter.
     state = %{
       Subscription.init(__MODULE__, opts)
@@ -419,7 +419,7 @@ defmodule Pulsar.Consumer.Worker do
 
   # Answered before counting, so a consumer with no dead letter policy never walks a delivery.
   defp divert(%__MODULE__{max_redelivery: nil}, _messages), do: :deliver
-  defp divert(%__MODULE__{dead_letter_producer: nil}, _messages), do: :deliver
+  defp divert(%__MODULE__{dead_letter_table: nil}, _messages), do: :deliver
 
   defp divert(%__MODULE__{} = state, messages) do
     redelivery_count = batch_redelivery_count(messages)
@@ -442,9 +442,9 @@ defmodule Pulsar.Consumer.Worker do
         "#{state.max_redelivery}, diverting to the dead letter topic"
     )
 
-    # Found by name rather than asked of the consumer's root, which may be waiting on this worker
-    # to stop. Without a running producer the worker comes down, and the delivery with it.
-    {:ok, producer} = DeadLetter.producer(state.dead_letter_producer)
+    # Read from the consumer's table rather than asked of its root, which may be waiting on this
+    # worker to stop. Without a running producer the worker comes down, and the delivery with it.
+    {:ok, producer} = DeadLetter.producer(state.dead_letter_table)
 
     state =
       Enum.reduce(messages, state, fn %Pulsar.Message{} = message, acc_state ->

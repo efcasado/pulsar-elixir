@@ -44,7 +44,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     @moduledoc false
     use GenServer
 
-    def start_link({refuse, notify_pid, name}), do: GenServer.start_link(__MODULE__, {refuse, notify_pid}, name: name)
+    def start_link({refuse, notify_pid}), do: GenServer.start_link(__MODULE__, {refuse, notify_pid})
 
     @impl true
     def init(state), do: {:ok, state}
@@ -600,17 +600,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
   ## Helpers
 
   # A consumer whose dead letter producer is the stub above, past its redelivery limit.
-  # Named as DeadLetter.attach/2 names a consumer's producer, in a registry of the test's own.
+  # Recorded where DeadLetter.start_producer/2 records a consumer's producer.
   defp diverting_state(opts \\ []) do
-    registry = Module.concat(__MODULE__, DeadLetterRegistry)
-    start_supervised!({Registry, keys: :unique, name: registry})
-    name = {:via, Registry, {registry, {:dead_letter, "orders"}}}
-    start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self(), name}})
+    producer = start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self()}})
+    table = :ets.new(:dead_letter_producer, [:set, :protected])
+    :ets.insert(table, {:producer, producer})
 
     # A failed divert is nacked, so the consumer needs an interval for it to come back at all.
     %{
       worker_state(%{}, redelivery_interval: 1000)
-      | dead_letter_producer: name,
+      | dead_letter_table: table,
         dead_letter_topic: "dlq",
         max_redelivery: 1
     }
