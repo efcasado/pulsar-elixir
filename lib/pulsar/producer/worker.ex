@@ -597,15 +597,17 @@ defmodule Pulsar.Producer.Worker do
   end
 
   # A sealed segment's worker keeps what the broker refused for that, to hand it back.
-  def handle_info({:send_error, %Binary.CommandSendError{error: :TopicTerminatedError}}, state)
+  def handle_info({:send_error, %Binary.CommandSendError{error: :TopicTerminatedError}, _connection}, state)
       when is_integer(state.segment), do: {:noreply, state}
 
   # The broker reports an entry's error under its highest sequence id, which for a batch is not the
-  # one it is kept under. An error about the entry itself answers its callers, as the Java client
-  # answers them. Any other, such as one the broker could not persist, is the broker's: the
-  # producer registers again and sends again what it has not had acknowledged, as the Java client
-  # does, rather than failing sends that would likely succeed once the broker recovers.
-  def handle_info({:send_error, %Binary.CommandSendError{error: code} = error}, state) when code in @entry_errors do
+  # one it is kept under. An error about the entry itself answers its callers, whichever connection
+  # reports it, as the Java client answers them. Any other, such as one the broker could not persist,
+  # is the broker's: the producer registers again and sends again what it has not had acknowledged,
+  # as the Java client does, rather than failing sends that would likely succeed once the broker
+  # recovers.
+  def handle_info({:send_error, %Binary.CommandSendError{error: code} = error, _connection}, state)
+      when code in @entry_errors do
     reply = {:error, {error.error, error.message}}
 
     with sequence_id when is_integer(sequence_id) <- entry_holding(state.pending_frames, error.sequence_id),
@@ -618,16 +620,20 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # One that arrives while it is already away from the broker is about a send it will send again.
-  def handle_info({:send_error, %Binary.CommandSendError{}}, %__MODULE__{broker_pid: nil} = state), do: {:noreply, state}
-
   # It stays registered with the connection, under the same producer id, so that the receipts
   # already on their way still reach it. The broker answers that id's registration with the
   # producer it still has, if it has one, as it answers the Java client.
-  def handle_info({:send_error, %Binary.CommandSendError{} = error}, state) do
+  def handle_info(
+        {:send_error, %Binary.CommandSendError{} = error, broker_pid},
+        %__MODULE__{broker_pid: broker_pid} = state
+      ) do
     Logger.warning("Broker could not store sequence_id #{error.sequence_id}: #{inspect(error.error)} #{error.message}")
     reconnect_later(state, {:send_error, error.error})
   end
+
+  # One from a connection it is not attached to, which still lists it after an earlier send error,
+  # is about a send it will send again.
+  def handle_info({:send_error, %Binary.CommandSendError{}, _connection}, state), do: {:noreply, state}
 
   # Its router tells it, once the segment has been replaced. It answers the receipts already on
   # their way, each a send the broker stored, and leaves the rest unanswered: the router sends
@@ -780,7 +786,11 @@ defmodule Pulsar.Producer.Worker do
   # A send error other than the seal's answers its caller, as it would have.
   defp collect_answers(state) do
     receive do
-      {kind, _answer} = answer when kind in [:send_receipt, :send_error] ->
+      {:send_receipt, _receipt} = answer ->
+        {:noreply, state} = handle_info(answer, state)
+        collect_answers(state)
+
+      {:send_error, _error, _connection} = answer ->
         {:noreply, state} = handle_info(answer, state)
         collect_answers(state)
     after
