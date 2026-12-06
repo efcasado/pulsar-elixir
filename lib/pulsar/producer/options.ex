@@ -43,8 +43,9 @@ defmodule Pulsar.Producer.Options do
       default: :shared,
       doc: """
       How the topic is shared with other producers. `:shared` allows several,
-      `:exclusive` fails if one is already connected, `:wait_for_exclusive` waits for
-      it to disconnect, and `:exclusive_with_fencing` evicts it.
+      `:exclusive` is refused while one is connected and asks again with backoff,
+      `:wait_for_exclusive` queues until it disconnects, and `:exclusive_with_fencing`
+      evicts it. A producer evicted this way fails the sends it holds.
       """
     ],
     compression: [

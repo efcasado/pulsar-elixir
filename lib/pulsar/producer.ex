@@ -159,8 +159,9 @@ defmodule Pulsar.Producer do
   keeps the messages it had sent but not had acknowledged, takes new ones, and once registered
   sends them all in the order it took them. A send can therefore take longer across a
   reconnection, but it is not failed by one. `:send_timeout` and `:max_pending_messages` still
-  apply while it waits. If it cannot register again, every send it holds is answered with the
-  reason.
+  apply while it waits, however long the broker refuses to register it again. A producer that
+  another has fenced off the topic answers every send it holds with `{:error, {:ProducerFenced,
+  message}}`.
 
   A broker that fails to store a message, as when its storage is briefly unavailable, is treated
   the same way: the producer registers again, after a short wait that grows while the broker keeps

@@ -6,7 +6,6 @@ defmodule Pulsar.Consumer.Worker do
 
   use GenServer
 
-  alias Pulsar.Backoff
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Consumer.DeadLetter
@@ -214,7 +213,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_continue({:subscribe, init_args}, state) do
-    attempt_subscribe(state, init_args, 0, Backoff.deadline())
+    attempt_subscribe(state, init_args, 0)
   end
 
   def handle_continue({:seek_subscription, init_args}, state) do
@@ -399,8 +398,8 @@ defmodule Pulsar.Consumer.Worker do
     {:noreply, state, {:continue, {:subscribe, init_args}}}
   end
 
-  def handle_info({:retry_subscribe, init_args, backoff, deadline}, state) do
-    attempt_subscribe(state, init_args, backoff, deadline)
+  def handle_info({:retry_subscribe, init_args, backoff}, state) do
+    attempt_subscribe(state, init_args, backoff)
   end
 
   # Trapping exits solely to run terminate/2 must preserve the exit reason an untrapped process
@@ -630,13 +629,13 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
-  defp attempt_subscribe(state, init_args, backoff, deadline) do
-    case Subscription.attempt(state, [], backoff, deadline) do
+  defp attempt_subscribe(state, init_args, backoff) do
+    case Subscription.attempt(state, [], backoff) do
       {:ok, broker_pid} ->
         {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
 
-      {:retry, wait, next} ->
-        Process.send_after(self(), {:retry_subscribe, init_args, next, deadline}, wait)
+      {:retry, wait} ->
+        Process.send_after(self(), {:retry_subscribe, init_args, wait}, wait)
         {:noreply, state}
 
       {:stop, reason} ->

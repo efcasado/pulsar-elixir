@@ -3,7 +3,7 @@ defmodule Pulsar.Consumer.Subscription do
 
   # How a consumer worker subscribes to its topic, partition or segment, acknowledges on it and
   # reports on it. Pulsar.Consumer.Worker and Pulsar.Consumer.StreamWorker both go through it, so
-  # the two subscribe, retry and report the same way. attempt/5 registers the calling process
+  # the two subscribe, retry and report the same way. attempt/4 registers the calling process
   # with the broker, so it runs in the worker.
 
   alias Pulsar.Backoff
@@ -69,7 +69,8 @@ defmodule Pulsar.Consumer.Subscription do
   @doc """
   Subscribes `worker`, with `fields` set on its `command/2`, on the broker that serves its topic.
 
-  A failure is retried while `:retry_in` allows, `Pulsar.Backoff.retry_in/3` by default.
+  A failure `Pulsar.Backoff.retryable?/1` accepts is retried after a growing wait, however long it
+  lasts.
 
   The broker deletes a sealed segment's topic once it is garbage collected, which can reach the
   worker before the layout or assignment that drops the segment reaches its controller. The
@@ -78,9 +79,9 @@ defmodule Pulsar.Consumer.Subscription do
   reads a regular topic through an active legacy segment, which finds it missing as a classic
   consumer would.
   """
-  @spec attempt(worker(), keyword(), non_neg_integer(), integer() | :infinity, keyword()) ::
-          {:ok, pid()} | {:retry, pos_integer(), non_neg_integer()} | {:stop, term()}
-  def attempt(worker, fields, backoff, deadline, opts \\ []) do
+  @spec attempt(worker(), keyword(), non_neg_integer(), keyword()) ::
+          {:ok, pid()} | {:retry, pos_integer()} | {:stop, term()}
+  def attempt(worker, fields, backoff, opts \\ []) do
     with {:error, reason} <- subscribe(worker, fields) do
       segment? =
         Keyword.get_lazy(opts, :segment?, fn ->
@@ -91,8 +92,7 @@ defmodule Pulsar.Consumer.Subscription do
         Logger.info("Segment #{worker.segment} of #{worker.base_topic} no longer exists; its consumer stops")
         {:stop, :normal}
       else
-        retry_in = Keyword.get(opts, :retry_in, &Backoff.retry_in/3)
-        retry_or_give_up(worker, reason, retry_in.(reason, backoff, deadline))
+        retry_or_stop(worker, reason, backoff)
       end
     end
   end
@@ -104,17 +104,31 @@ defmodule Pulsar.Consumer.Subscription do
          {:ok, _response} <- Pulsar.Broker.send_request(broker_pid, command(worker, fields)) do
       {:ok, broker_pid}
     end
+  catch
+    # A connection can go down, or not answer, between being chosen and being called, as the
+    # producer's registration allows for.
+    :exit, reason -> {:error, {:resolver_failed, :exit, reason}}
   end
 
   defp topic_not_found?({:lookup_failed, :TopicNotFound}), do: true
   defp topic_not_found?({:TopicNotFound, _message}), do: true
   defp topic_not_found?(_reason), do: false
 
-  defp retry_or_give_up(_worker, _reason, {:retry, _wait, _next} = retry), do: retry
+  defp retry_or_stop(worker, reason, backoff) do
+    if Backoff.retryable?(reason) do
+      wait = Backoff.next(backoff)
 
-  defp retry_or_give_up(worker, reason, :give_up) do
-    Logger.error("Consumer for #{worker.topic} cannot subscribe: #{inspect(reason)}")
-    {:stop, reason}
+      Logger.log(
+        Backoff.log_level(wait),
+        "Consumer for #{worker.topic} cannot subscribe to #{worker.subscription_name}: #{inspect(reason)}; " <>
+          "retrying in #{wait}ms"
+      )
+
+      {:retry, wait}
+    else
+      Logger.error("Consumer for #{worker.topic} cannot subscribe: #{inspect(reason)}")
+      {:stop, reason}
+    end
   end
 
   @doc """

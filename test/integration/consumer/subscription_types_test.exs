@@ -108,9 +108,10 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
     refute_receive {:consumer, ^consumer, _message}
   end
 
-  test "a second consumer of an exclusive subscription stops rather than waiting for it", %{topic: topic, broker: broker} do
+  test "a second consumer of an exclusive subscription waits for it, asking again", %{topic: topic, broker: broker} do
     subscription = "exclusive-contended"
     contender_client = Utils.start_isolated_client(:exclusive_contender, broker)
+    Utils.report_lookups(client: contender_client)
 
     {:ok, holder} = Pulsar.Consumer.start(topic, subscription, @consumer_callback, subscription_options(:exclusive))
     :ok = Pulsar.Consumer.await_ready(holder, client: @client)
@@ -124,12 +125,14 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
           Keyword.put(subscription_options(:exclusive), :client, contender_client)
       )
 
-    ref = Process.monitor(contender)
+    worker = Utils.await_lookups()
 
-    assert_receive {:DOWN, ^ref, :process, ^contender, :shutdown}, 10_000
-    refute contender in Pulsar.Client.consumers(contender_client)
+    assert Topology.workers(contender) == [worker]
+    assert Pulsar.Consumer.await_ready(contender, client: contender_client, timeout: 100) == {:error, :timeout}
 
-    assert Process.alive?(holder)
+    :ok = Pulsar.Consumer.stop(holder, client: @client)
+    :ok = Pulsar.Consumer.await_ready(contender, client: contender_client, timeout: 35_000)
+    assert Topology.workers(contender) == [worker]
   end
 
   # Deliveries from the consumers of one subscription arrive interleaved, so they are grouped

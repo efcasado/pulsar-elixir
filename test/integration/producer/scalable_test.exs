@@ -233,20 +233,21 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
       assert_receive {:consumer, ^worker, %{payload: "created"}}, @receive_timeout
     end
 
-    test "stops the producer when missing and the broker does not create topics",
+    test "keeps the producer asking when missing and the broker does not create topics",
          %{namespace: namespace, broker: broker} do
       namespace = namespace <> "-no-auto-creation"
       :ok = System.create_namespace(namespace)
       on_exit(fn -> System.delete_namespace(namespace) end)
       :ok = System.disable_auto_topic_creation(namespace)
       client = Utils.start_isolated_client(:scalable_producer_not_created, broker)
+      Utils.report_lookups(client: client)
 
       topic = System.topic(namespace, "scalable-producer-missing")
       {:ok, producer} = Pulsar.Producer.start(topic, client: client, producer_type: :scalable)
-      ref = Process.monitor(producer)
 
-      assert_receive {:DOWN, ^ref, :process, ^producer, :shutdown}, @receive_timeout
-      refute producer in Pulsar.Client.producers(client)
+      worker = Utils.await_lookups()
+      assert Topology.workers(producer) == [worker]
+      assert Pulsar.Producer.await_ready(producer, timeout: 100) == {:error, :timeout}
     end
   end
 

@@ -100,8 +100,7 @@ defmodule Pulsar.Client do
               own intensity by default.
 
               Each partition has its own budget, so a broker dropping every worker registered
-              with it at once costs each partition one restart. See `docs/architecture.md` for
-              how the two numbers relate to `Pulsar.Backoff`.
+              with it at once costs each partition one restart.
               """
             ],
             resource_restart_intensity: [

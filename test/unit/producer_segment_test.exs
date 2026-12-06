@@ -155,7 +155,7 @@ defmodule Pulsar.Producer.SegmentTest do
     test "does not register again on a timer set before the seal", %{state: state} do
       state = seal(state)
 
-      assert {:noreply, ^state} = Worker.handle_info({:retry_register, 0, :infinity}, state)
+      assert {:noreply, ^state} = Worker.handle_info({:retry_register, 0}, state)
       assert {:noreply, ^state} = :register_now |> Worker.handle_info(state) |> continue()
     end
   end

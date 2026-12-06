@@ -211,7 +211,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   def handle_continue(:register_producer, state) do
-    attempt_register(state, 0, Backoff.deadline())
+    attempt_register(state, 0)
   end
 
   def handle_continue(:monitor_broker, state) do
@@ -234,9 +234,9 @@ defmodule Pulsar.Producer.Worker do
   end
 
   # A timer set before its segment was sealed finds nothing left to register.
-  defp attempt_register(%__MODULE__{sealed: true} = state, _backoff, _deadline), do: {:noreply, state}
+  defp attempt_register(%__MODULE__{sealed: true} = state, _backoff), do: {:noreply, state}
 
-  defp attempt_register(state, backoff, deadline) do
+  defp attempt_register(state, backoff) do
     case register(state) do
       {:ok, new_state} ->
         {:noreply, new_state, {:continue, :monitor_broker}}
@@ -244,7 +244,7 @@ defmodule Pulsar.Producer.Worker do
       {:error, reason} ->
         if segment_gone?(state, reason),
           do: await_hand_back(state),
-          else: register_failed(state, reason, backoff, deadline)
+          else: register_failed(state, reason, backoff)
     end
   end
 
@@ -252,8 +252,8 @@ defmodule Pulsar.Producer.Worker do
   # which is told of the seal by the layout that replaces the segment.
   # One the broker has since dropped is gone too, whether the lookup or the registration finds
   # out: its layout reaches the router once the watch catches up, as after missing the seal.
-  # A regular topic's partition that is missing is not: it gives up, as a classic producer's
-  # does. A migration terminates it, but deletes it only once its layout has sealed it.
+  # A regular topic's partition that is missing is not: it is retried, as any refusal is. A
+  # migration terminates it, but deletes it only once its layout has sealed it.
   defp segment_gone?(%__MODULE__{segment: segment} = state, reason) when is_integer(segment) do
     case reason do
       {:TopicTerminatedError, _msg} -> true
@@ -265,23 +265,33 @@ defmodule Pulsar.Producer.Worker do
 
   defp segment_gone?(_state, _reason), do: false
 
-  defp register_failed(state, {:ProducerFenced, _msg} = reason, _backoff, _deadline) do
-    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
-    Logger.error("Producer #{state.producer_name} for #{state.topic} was fenced")
-    {:stop, reason, fail_pending(state, reason)}
-  end
+  # Sends wait meanwhile, each until its :send_timeout.
+  defp register_failed(state, reason, backoff) do
+    if Backoff.retryable?(reason) do
+      wait = Backoff.next(backoff)
 
-  defp register_failed(state, reason, backoff, deadline) do
-    case Backoff.retry_in(reason, backoff, deadline) do
-      {:retry, wait, next} ->
-        Process.send_after(self(), {:retry_register, next, deadline}, wait)
-        {:noreply, state}
+      Logger.log(
+        Backoff.log_level(wait),
+        "Producer for #{state.topic} cannot register: #{inspect(reason)}; retrying in #{wait}ms"
+      )
 
-      :give_up ->
-        Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
-        {:stop, reason, fail_pending(state, reason)}
+      Process.send_after(self(), {:retry_register, wait}, wait)
+      {:noreply, fenced(state, reason)}
+    else
+      Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
+      {:stop, reason, fail_pending(state, reason)}
     end
   end
+
+  # Another producer holds the topic. What this one holds may no longer be written, so it is
+  # failed, and it asks again as a producer that has not registered: without its epoch, and
+  # refusing sends until it has the topic.
+  defp fenced(state, {:ProducerFenced, _msg} = reason) do
+    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
+    %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}
+  end
+
+  defp fenced(state, _reason), do: state
 
   defp register(state) do
     case Resolver.lookup_topic(state.topic,
@@ -291,8 +301,7 @@ defmodule Pulsar.Producer.Worker do
       {:ok, broker_pid} ->
         register_with_broker(state, broker_pid)
 
-      {:error, reason} = error ->
-        Logger.error("Producer cannot reach a broker for #{state.topic}: #{inspect(reason)}")
+      {:error, _reason} = error ->
         error
     end
   catch
@@ -521,8 +530,8 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, state, {:continue, :register_producer}}
   end
 
-  def handle_info({:retry_register, backoff, deadline}, state) do
-    attempt_register(state, backoff, deadline)
+  def handle_info({:retry_register, backoff}, state) do
+    attempt_register(state, backoff)
   end
 
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
@@ -1384,7 +1393,7 @@ defmodule Pulsar.Producer.Worker do
             {:ok, state}
           else
             {:error, reason} = error ->
-              Logger.error("Producer registration failed: #{inspect(reason)}")
+              Logger.debug("Producer registration failed: #{inspect(reason)}")
               error
           end
 

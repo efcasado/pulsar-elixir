@@ -9,7 +9,7 @@ First, update the dependency:
 {:pulsar, "~> 4.0", hex: :pulsar_elixir}
 ```
 
-Leaving `:consumer_count` in configuration raises a startup error. Three changes need an explicit
+Leaving `:consumer_count` in configuration raises a startup error. Four changes need an explicit
 review even after the application starts:
 
 - Replacing a consumer with several named resources changes how you stop, wait for, and grant
@@ -18,6 +18,8 @@ review even after the application starts:
   escalates sooner.
 - Reconciliation telemetry renames `:added_groups` to `:added_partitions`, which a handler
   matching the old key misses silently.
+- A resource the broker refuses keeps asking instead of exiting, so a supervisor no longer
+  hears about it.
 
 ## 1. Remove `:consumer_count`
 
@@ -81,12 +83,12 @@ it. The consumers above use broker producer names `orders-dead-letter-producer-1
 `orders_2-dead-letter-producer-1` for a non-partitioned dead letter topic. In 3.x only the first
 producer existed. The default `:shared` access mode lets both producers publish to the same
 dead letter topic. With `dead_letter_policy: [producer: [access_mode: :exclusive]]`, the broker
-refuses the second producer and the failure climbs through the consumer that owns it.
+refuses the second producer, which keeps asking for the topic. A message its consumer diverts
+meanwhile fails, and that failure climbs through the consumer.
 
 Each replacement also counts separately against the consumer branch's restart budget,
-`:resource_restart_intensity` on `Pulsar.Client`. A failure they all hit, such as losing
-authorization on the topic or a dead letter topic that refuses writes, cost the branch one restart
-in 3.x and now costs one per resource. With the default of 3 restarts in 5 seconds, four
+`:resource_restart_intensity` on `Pulsar.Client`. A failure they all hit, such as a dead letter
+topic that refuses writes, cost the branch one restart in 3.x and now costs one per resource. With the default of 3 restarts in 5 seconds, four
 replacements giving up together restart the branch: every consumer on the client restarts with
 them, and consumers started at runtime are not put back. To keep such a failure to the
 replacements, give them a client of their own. Raising `:resource_restart_intensity` also works,
@@ -135,6 +137,19 @@ one that matches only partition events needs a clause for the rest:
 def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, _metadata, _config), do: :ok
 ```
 
+## 4. Check resources the broker refuses
+
+In 3.x a consumer or producer the broker refused to start, as it does a missing topic with
+`:force_create_topic` off, a denied authorization or an incompatible schema, exited and climbed
+through the client's restart budgets. Restarting into the same refusal changed nothing but the
+load on the broker. In 4.0 it asks again with a growing wait, up to 30 seconds, for as long as the
+refusal lasts, and logs a warning once it is not a passing one. The resource stays registered and
+not ready meanwhile.
+
+An application that relied on the exit to stop, for example by watching the resource's root or
+the client for a `:DOWN`, now has to ask: `await_ready/2` returns `{:error, :timeout}` while the
+broker refuses. A crash, such as a callback that raises, still climbs as it did.
+
 ## Final checklist
 
 - Remove every `consumer_count` option, even when its value is `1`.
@@ -144,6 +159,7 @@ def handle_event([:pulsar, :topology, :reconciliation, :stop], _measurements, _m
 - Decide whether replacements that can fail together need a client of their own.
 - Update lifecycle and manual-flow operations to address the replacement resources.
 - Rename `:added_groups` to `:added_partitions` in reconciliation telemetry handlers.
+- Replace code that waits for a refused resource to exit with a bounded `await_ready/2`.
 
 ## Where to look next
 

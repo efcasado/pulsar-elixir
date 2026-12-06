@@ -101,6 +101,28 @@ defmodule Pulsar.Consumer.SubscriptionTest do
     end
   end
 
+  describe "attempt/4" do
+    # An unknown client, so that no broker is ever reached.
+    setup do
+      %{worker: Subscription.init(Worker, Keyword.put(@opts, :client, :no_such_client))}
+    end
+
+    test "asks again after a backoff, rather than giving up", %{worker: worker} do
+      assert {:retry, wait} = Subscription.attempt(worker, [], 0)
+      assert wait in 1..100
+    end
+
+    test "warns once the failure has lasted, and goes on asking", %{worker: worker} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:retry, wait} = Subscription.attempt(worker, [], 30_000)
+          assert wait > 30_000
+        end)
+
+      assert log =~ "Consumer for #{worker.topic} cannot subscribe to order-service"
+    end
+  end
+
   test "ack_command/3 acknowledges as the worker's acknowledgements are configured" do
     worker = Subscription.init(Worker, Keyword.put(@opts, :ack_type, :cumulative))
     id = %Binary.MessageIdData{ledgerId: 1, entryId: 2}

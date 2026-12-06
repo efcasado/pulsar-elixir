@@ -4,7 +4,6 @@ defmodule Pulsar.TopologyTest do
   import ExUnit.CaptureLog
   import TelemetryTest
 
-  alias Pulsar.Backoff
   alias Pulsar.Client
   alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology
@@ -364,6 +363,22 @@ defmodule Pulsar.TopologyTest do
       assert Agent.get(attempts, & &1) >= 2
     end
 
+    test "retries a metadata lookup the broker refuses, whatever its reason" do
+      attempts = start_supervised!({Agent, fn -> 0 end})
+
+      resolver = fn _topic, _opts ->
+        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+          0 -> {:error, {:partition_metadata_check_failed, {:AuthorizationError, "denied"}}}
+          _later -> {:ok, 1}
+        end
+      end
+
+      {root, _registry} = start_async_topology(resolver)
+
+      :ok = Topology.await_ready(root, 1_000)
+      assert Agent.get(attempts, & &1) >= 2
+    end
+
     test "retries connection loss during metadata discovery" do
       attempts = start_supervised!({Agent, fn -> 0 end})
 
@@ -412,9 +427,8 @@ defmodule Pulsar.TopologyTest do
       assert Utils.controller(root) == controller
     end
 
-    test "stops discovery on terminal metadata failures" do
+    test "stops discovery when the resolver fails rather than answers" do
       failures = [
-        {fn _topic, _opts -> {:error, {:AuthorizationError, "denied"}} end, {:AuthorizationError, "denied"}},
         {fn _topic, _opts -> {:ok, :invalid} end, {:invalid_partition_count, :invalid}},
         {fn _topic, _opts -> raise "resolver bug" end, {:resolver_failed, :error, %RuntimeError{message: "resolver bug"}}}
       ]
@@ -730,16 +744,6 @@ defmodule Pulsar.TopologyTest do
       assert Topology.stop(root) == :ok
 
       assert_receive {:DOWN, ^root_ref, :process, ^root, _reason}, 1_000
-    end
-
-    test "a broker that is away cannot spend a partition's restart budget" do
-      budget = Client.restart_intensity(:no_such_client, :worker)
-      window_ms = Keyword.fetch!(budget, :max_seconds) * 1_000
-
-      {paced_ms, {:error, :no_broker_available}} =
-        :timer.tc(fn -> Backoff.run(fn -> {:error, :no_broker_available} end) end, :millisecond)
-
-      assert div(window_ms, paced_ms) < Keyword.fetch!(budget, :max_restarts)
     end
 
     test "losing every worker at once costs each partition one restart, whatever the partition count" do

@@ -315,7 +315,7 @@ defmodule Pulsar.Topology.Root do
   end
 
   # A queue consumer of a regular topic reads each of its partitions as an active legacy segment,
-  # as a classic consumer would: it may create the topic, and gives up if it is missing. A
+  # as a classic consumer would: it may create the topic, and waits for it if it is missing. A
   # migration seals the segment and starts its worker again, which then never creates the topic:
   # the broker deletes it once it is drained. See Pulsar.Topology.Controller.segments/3.
   defp segment_child_spec(%{id: id, created_at: created_at, topic: topic} = segment, %{worker: worker, opts: opts}) do

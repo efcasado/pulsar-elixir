@@ -162,7 +162,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     test "ignores a subscription retry left over from before its release" do
       state = worker_state(phase: :released, broker_pid: nil)
 
-      assert {:noreply, ^state} = StreamWorker.handle_info({:retry_subscribe, 100, :infinity}, state)
+      assert {:noreply, ^state} = StreamWorker.handle_info({:retry_subscribe, 100}, state)
       assert {:noreply, ^state} = StreamWorker.handle_info(:subscribe_now, state)
     end
   end
