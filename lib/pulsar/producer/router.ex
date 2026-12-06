@@ -29,7 +29,6 @@ defmodule Pulsar.Producer.Router do
 
   require Logger
 
-  # How soon to look again for the worker of a segment whose worker is restarting.
   @resolve_retry 100
 
   defstruct [
@@ -68,9 +67,6 @@ defmodule Pulsar.Producer.Router do
      }}
   end
 
-  # Before its first layout there is nothing to route to, as with a producer still discovering
-  # its partitions.
-  # Ready once it has a layout, and a worker for each of its active segments.
   @impl true
   def handle_call(:ready?, _from, state) do
     {:reply, state.layout? and Enum.all?(state.segments, fn {_key, segment} -> is_pid(segment.worker) end), state}
@@ -119,7 +115,6 @@ defmodule Pulsar.Producer.Router do
 
   def handle_info({:handed_back, _worker}, state), do: {:noreply, state}
 
-  # A worker that fails takes what it had not had acknowledged with it, as a partition's does.
   def handle_info({:DOWN, _monitor, :process, worker, reason}, %__MODULE__{draining: draining} = state)
       when is_map_key(draining, worker) do
     {%{key: key}, draining} = Map.pop!(draining, worker)
@@ -152,10 +147,6 @@ defmodule Pulsar.Producer.Router do
 
   ## Routing
 
-  # A send goes to the active segment whose range holds its key's hash, and one without a key to
-  # any active segment. It waits while that range is still being handed back, or its segment's
-  # worker is restarting. Sends with the same key are routed alike at any one moment, and those
-  # that wait are released in order, so a key's messages keep the order this process took them in.
   defp dispatch(state, send) do
     case route(state, send.key) do
       {:ok, worker} -> forward(state, worker, send)
@@ -192,8 +183,6 @@ defmodule Pulsar.Producer.Router do
     end
   end
 
-  # A worker that sent to its own producer would wait for itself, as `Pulsar.Producer.send/3`
-  # refuses for a partition's worker.
   defp forward(state, worker, %{caller: worker} = send) do
     GenServer.reply(send.from, {:error, :calling_self})
     state
@@ -320,8 +309,6 @@ defmodule Pulsar.Producer.Router do
 
   ## Timeouts
 
-  # A send held here is answered once its `:send_timeout` has passed since this process first took
-  # it, as a worker answers one it holds.
   defp expire(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp expire(state) do

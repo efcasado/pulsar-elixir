@@ -1,9 +1,6 @@
 defmodule Pulsar.Producer.Worker do
   @moduledoc false
 
-  # The GenServer behind a single producer. Pulsar.Producer starts one for the
-  # topic or for each partition, each under a supervisor of its own.
-
   use GenServer
 
   alias Pulsar.Backoff
@@ -65,7 +62,6 @@ defmodule Pulsar.Producer.Worker do
     {:persisted_sequence_id, -1},
     :registration_request_id,
     :topic_epoch,
-    # Why the broker fenced it off for good, once it has.
     :fenced,
     :chunking_enabled,
     :max_message_size,
@@ -73,7 +69,6 @@ defmodule Pulsar.Producer.Worker do
     :batch_enabled,
     {:batch, []},
     {:batched, 0},
-    # The bytes the batch's messages take, encoded, against :batch_max_bytes.
     {:batch_bytes, 0},
     :batch_started_at,
     :batch_size,
@@ -160,7 +155,6 @@ defmodule Pulsar.Producer.Worker do
     name = Keyword.get(opts, :name)
     producer_id = System.unique_integer([:positive, :monotonic])
 
-    # Restored from ETS when this producer is restarting.
     topic_epoch =
       case EpochStore.get(client, topic, name, Keyword.fetch!(opts, :access_mode)) do
         {:ok, epoch} -> epoch
@@ -169,8 +163,6 @@ defmodule Pulsar.Producer.Worker do
 
     {compression, compression_level} = split_compression(Keyword.fetch!(opts, :compression))
 
-    # Option names and struct field names are the same, so struct/2 carries them across
-    # and ignores the topology options that are not part of a producer's state.
     state = %{
       struct(__MODULE__, opts)
       | producer_id: producer_id,
@@ -392,15 +384,13 @@ defmodule Pulsar.Producer.Worker do
   # Parked, not accepted: a send answered synchronously never waits. A chunked message parks once.
   defp park_send(%__MODULE__{} = state), do: %{state | pending_messages: state.pending_messages + 1}
 
-  # The only decrement, so the count cannot drift. `terminate/2` is the exception: no state left.
   defp answer(%__MODULE__{} = state, callers, reply) do
     Enum.each(callers, fn from -> GenServer.reply(from, reply) end)
 
     %{state | pending_messages: state.pending_messages - length(callers)}
   end
 
-  # Answers everyone a pending send owes and stops tracking it. A chunk takes the rest of its
-  # message with it: nothing can complete it now.
+  # A chunk takes the rest of its message with it: nothing can complete it now.
   defp resolve_send(%__MODULE__{} = state, sequence_id, reply) do
     case Map.pop(state.pending_frames, sequence_id) do
       {nil, _pending} ->
@@ -439,8 +429,6 @@ defmodule Pulsar.Producer.Worker do
 
     message = Map.put(message, :size, byte_size(payload))
 
-    # A message that would take the batch past its bound goes in the next one, so that messages
-    # small enough to publish on their own are not refused together.
     state = if room_for?(state, message.size), do: state, else: do_flush_batch(state)
 
     state = park_send(state)
@@ -490,7 +478,6 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # One send time for the whole message: its chunks share a deadline, as they share a caller.
   defp publish_messages(messages, base_metadata, from, sent_at, state) do
     result =
       Enum.reduce_while(messages, {:ok, state}, fn {chunk_payload, chunk_metadata}, {:ok, acc_state} ->
@@ -532,9 +519,6 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # A connection that goes down, one that reconnects and a broker that closes the producer are
-  # all routine: the producer registers again and sends what it is owed, in order. Only what it
-  # cannot recover from ends it.
   @impl true
   def handle_info(
         {:DOWN, monitor_ref, :process, broker_pid, reason},
@@ -893,9 +877,7 @@ defmodule Pulsar.Producer.Worker do
   defp expire_overdue(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
   defp expire_overdue(state), do: expire_due_sends(state)
 
-  # A stored chunk counts as acknowledged, with no message id. A message stored whole is answered
-  # as a send the broker discarded as already stored is. Counted in one pass, since a producer can
-  # hold many chunks when it reconnects.
+  # A stored chunk counts as acknowledged, with no message id.
   defp settle_stored_chunks(state) do
     stored = state.persisted_sequence_id
 
@@ -955,8 +937,7 @@ defmodule Pulsar.Producer.Worker do
   # Answered already, as a chunk of a message another chunk of which was refused.
   defp resend(_entry, acc), do: {:cont, acc}
 
-  # Nothing more can be sent, so everything still owed an answer is told why. The chunks of one
-  # message share their caller, who is answered once.
+  # The chunks of one message share their caller, who is answered once.
   defp fail_pending(state, reason) do
     pending =
       for {_sequence_id, {callers, _metadata, _sent_at, _frame}} <- state.pending_frames, from <- callers, do: from
@@ -995,7 +976,6 @@ defmodule Pulsar.Producer.Worker do
 
   defp batch_entries(batch, :default), do: [batch]
 
-  # One entry per group, in the order each group first appears, each keeping its messages' order.
   defp group_in_order(batch, group) do
     grouped = Enum.group_by(batch, group)
 
@@ -1012,8 +992,6 @@ defmodule Pulsar.Producer.Worker do
 
   defp batch_key({message, _from}), do: message.ordering_key || message.partition_key
 
-  # The low 16 bits of the key's Murmur3 hash, as the Java client computes it. A message without a
-  # key is in the first bucket.
   defp entry_hash(message) do
     case batch_key(message) do
       nil -> 0
@@ -1085,9 +1063,6 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # An entry the broker would refuse, though its messages could each be published, goes as two,
-  # in order, each split again if it still does not fit. Its framing, and compression, are only
-  # known once it is encoded.
   defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit), do: byte_size(frame) > limit
 
   defp too_large?(_state, _frame), do: false
@@ -1136,7 +1111,6 @@ defmodule Pulsar.Producer.Worker do
 
   defp stamp_entry_hashes(metadata, _batch, _state), do: metadata
 
-  # One timer, aimed at the oldest send: every send shares the timeout, so that one expires first.
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
 
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout_timer: timer} = state) when is_reference(timer), do: state
@@ -1226,7 +1200,6 @@ defmodule Pulsar.Producer.Worker do
 
   defp expire_due_batch(%__MODULE__{batch_started_at: started_at} = state, cutoff) when started_at > cutoff, do: state
 
-  # Only the messages whose own time has run out: the rest wait for the flush.
   defp expire_due_batch(%__MODULE__{} = state, cutoff) do
     {due, waiting} = Enum.split_with(state.batch, fn {message, _from} -> message.taken_at <= cutoff end)
     callers = Enum.map(due, fn {_message, from} -> from end)
@@ -1441,7 +1414,6 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  # Shared by every event this producer emits, so they all group the same way.
   defp producer_metadata(state) do
     %{
       topic: state.topic,
