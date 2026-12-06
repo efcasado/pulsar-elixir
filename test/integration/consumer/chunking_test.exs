@@ -38,6 +38,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
 
     assert byte_size(large_message) == 44
 
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, _msg_id} = Pulsar.Producer.send(producer, large_message)
 
     assert_receive {:consumer, ^consumer, %{payload: ^large_message} = received_msg}
@@ -88,11 +89,14 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
+    :ok = Pulsar.Producer.await_ready(producer1)
+    :ok = Pulsar.Producer.await_ready(producer2)
+
     task1 = Task.async(fn -> Pulsar.Producer.send(producer1, p1_large_message) end)
     task2 = Task.async(fn -> Pulsar.Producer.send(producer2, p2_large_message) end)
 
-    Task.await(task1)
-    Task.await(task2)
+    assert {:ok, _} = Task.await(task1)
+    assert {:ok, _} = Task.await(task2)
 
     payloads =
       for _message <- 1..2 do
@@ -131,6 +135,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, _} = Pulsar.Producer.send(producer, small_message)
     {:ok, _} = Pulsar.Producer.send(producer, large_message)
     {:ok, _} = Pulsar.Producer.send(producer, small_message)
@@ -199,6 +204,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
 
     assert byte_size(very_large_message) == 6_291_456
 
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, chunked_msg_id} = Pulsar.Producer.send(producer, very_large_message)
     assert is_map(chunked_msg_id)
     assert chunked_msg_id.uuid
@@ -244,6 +250,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
       :ok = Pulsar.Consumer.await_ready(consumer_group)
       [consumer] = Topology.workers(consumer_group)
 
+      :ok = Pulsar.Producer.await_ready(producer)
       {:ok, _msg_id} = Pulsar.Producer.send(producer, large_message)
 
       assert_receive {:consumer, ^consumer, %{payload: ^large_message} = received_msg}
@@ -299,6 +306,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, _msg_id} = Pulsar.Producer.send(producer, compressible_message)
 
     # No chunk metadata at all: compressing first left nothing to split.
@@ -333,6 +341,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, _msg_id} = Pulsar.Producer.send(producer, very_large_message, properties: bulky_properties)
 
     assert_receive {:consumer, ^consumer, %{payload: ^very_large_message} = received_msg}
@@ -366,6 +375,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     :ok = Pulsar.Consumer.await_ready(consumer_group)
     [consumer] = Topology.workers(consumer_group)
 
+    :ok = Pulsar.Producer.await_ready(producer)
     assert {:ok, _msg_id} = Pulsar.Producer.send(producer, message)
 
     assert_receive {:consumer, ^consumer, %{payload: ^message}}
@@ -430,6 +440,7 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
     assert map_size(:sys.get_state(consumer).chunked_message_contexts) == 2
 
     large_message = "This is a real message that will be chunked and trigger eviction"
+    :ok = Pulsar.Producer.await_ready(producer)
     {:ok, _msg_id} = Pulsar.Producer.send(producer, large_message)
 
     assert_receive {:telemetry_event,
