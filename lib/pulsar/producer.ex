@@ -161,7 +161,7 @@ defmodule Pulsar.Producer do
   reconnection, but it is not failed by one. `:send_timeout` and `:max_pending_messages` still
   apply while it waits, however long the broker refuses to register it again. A producer that
   another has fenced off the topic answers every send it holds with `{:error, {:ProducerFenced,
-  message}}`.
+  message}}`, and refuses new ones with `{:error, :not_ready}` while it is kept off.
 
   A broker that fails to store a message, as when its storage is briefly unavailable, is treated
   the same way: the producer registers again, after a short wait that grows while the broker keeps

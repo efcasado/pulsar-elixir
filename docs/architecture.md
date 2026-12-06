@@ -485,8 +485,8 @@ Recovery happens at the narrowest useful boundary:
   and has not had acknowledged exists only in the client, so it keeps those sends and takes new
   ones meanwhile. Once registered, it sends them all again in order, under their sequence ids.
   No restart budget is spent. Its sends wait meanwhile, each until its `:send_timeout`.
-- A broker that refuses to start a worker, whatever its reason, is asked again with backoff for
-  as long as it refuses. Nothing is restarted and nothing escalates. See
+- A broker that refuses to subscribe or register a worker, whatever its reason, is asked again
+  with backoff for as long as it refuses, without a restart. See
   [Error Propagation](#error-propagation).
 - A worker that is *finished* rather than failed is stopped, which costs no restart.
 - A consumer branch failure is isolated from the producer branch, and vice versa.
@@ -503,13 +503,15 @@ Two kinds of failure are handled differently.
 
 **A broker refusing to start something is retried, never escalated.** A worker that cannot
 subscribe or register, and a controller that cannot discover its topic, try again after
-`Pulsar.Backoff`, waiting up to 30 seconds between attempts, for as long as the refusal lasts.
+`Pulsar.Backoff`, waiting about 30 seconds at most between attempts, for as long as the refusal lasts.
 They warn once it has outlasted a broker restarting or handing a topic over. An outage and a
 misconfiguration are treated alike: a missing topic with `:force_create_topic` off, a denied
 authorization, an incompatible schema, an `:exclusive` subscription or producer held elsewhere. Retrying is
 all the client can do about either. A misconfiguration is fixed outside the application, and
-restarting into it would only load the broker. Meanwhile the resource stays registered and not
-ready, so `await_ready/2` times out, and the log says why.
+restarting into it would only load the broker. Meanwhile a resource that has not started stays
+registered and not ready, so `await_ready/2` times out, and the log says why. A consumer's later
+startup steps, the seek of `:start_message_id` or `:start_timestamp` and its first flow, still
+exit the worker when the broker refuses them.
 
 **A crash is a failure, and is allowed to travel.** That is any other abnormal exit: a callback
 that raises, or a fault in this library, including a resolver that fails rather than answering. A

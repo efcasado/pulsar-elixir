@@ -266,7 +266,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_messages == 0
     end
 
-    test "keeps its sends and asks again, however long it cannot register", ctx do
+    test "keeps its sends and asks again while it cannot register", ctx do
       {{_pid, first}, state} = send_message(ctx.state, "before")
       state = disconnect(state, ctx.broker)
       {{_pid, second}, state} = send_message(state, "during")

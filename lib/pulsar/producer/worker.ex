@@ -265,33 +265,33 @@ defmodule Pulsar.Producer.Worker do
 
   defp segment_gone?(_state, _reason), do: false
 
-  # Sends wait meanwhile, each until its :send_timeout.
+  # Another producer holds the topic. What this one holds may no longer be written, so it is
+  # failed, and sends are refused until it has the topic. It keeps its epoch, so one that a newer
+  # producer fenced off is refused for good rather than fencing that one off in turn.
+  defp register_failed(state, {:ProducerFenced, _msg} = reason, backoff) do
+    retry_register(%{fail_pending(state, reason) | reconnecting: false}, reason, backoff)
+  end
+
   defp register_failed(state, reason, backoff) do
     if Backoff.retryable?(reason) do
-      wait = Backoff.next(backoff)
-
-      Logger.log(
-        Backoff.log_level(wait),
-        "Producer for #{state.topic} cannot register: #{inspect(reason)}; retrying in #{wait}ms"
-      )
-
-      Process.send_after(self(), {:retry_register, wait}, wait)
-      {:noreply, fenced(state, reason)}
+      retry_register(state, reason, backoff)
     else
       Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
       {:stop, reason, fail_pending(state, reason)}
     end
   end
 
-  # Another producer holds the topic. What this one holds may no longer be written, so it is
-  # failed, and it asks again as a producer that has not registered: without its epoch, and
-  # refusing sends until it has the topic.
-  defp fenced(state, {:ProducerFenced, _msg} = reason) do
-    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
-    %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}
-  end
+  defp retry_register(state, reason, backoff) do
+    wait = Backoff.next(backoff)
 
-  defp fenced(state, _reason), do: state
+    Logger.log(
+      Backoff.log_level(wait),
+      "Producer for #{state.topic} cannot register: #{inspect(reason)}; retrying in #{wait}ms"
+    )
+
+    Process.send_after(self(), {:retry_register, wait}, wait)
+    {:noreply, state}
+  end
 
   defp register(state) do
     case Resolver.lookup_topic(state.topic,
@@ -1391,10 +1391,6 @@ defmodule Pulsar.Producer.Worker do
               |> Map.put(:persisted_sequence_id, response.last_sequence_id || -1)
 
             {:ok, state}
-          else
-            {:error, reason} = error ->
-              Logger.debug("Producer registration failed: #{inspect(reason)}")
-              error
           end
 
         stop_metadata_extra =

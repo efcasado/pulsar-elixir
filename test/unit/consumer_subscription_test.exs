@@ -114,7 +114,7 @@ defmodule Pulsar.Consumer.SubscriptionTest do
 
     test "warns once the failure has lasted, and goes on asking", %{worker: worker} do
       log =
-        ExUnit.CaptureLog.capture_log(fn ->
+        ExUnit.CaptureLog.capture_log([level: :warning], fn ->
           assert {:retry, wait} = Subscription.attempt(worker, [], 30_000)
           assert wait > 30_000
         end)

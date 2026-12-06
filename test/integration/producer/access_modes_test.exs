@@ -185,8 +185,8 @@ defmodule Pulsar.Integration.AccessModesTest do
   } do
     {:ok, root_1} =
       Pulsar.Producer.start(exclusive_with_fencing_topic,
-        access_mode: :exclusive,
-        name: "original-exclusive",
+        access_mode: :exclusive_with_fencing,
+        name: "original-fencing",
         client: @client
       )
 
@@ -213,8 +213,8 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert Process.alive?(worker_1)
     assert Process.alive?(worker_2)
 
-    # A send the fenced producer still holds when it registers again is told it was fenced. It
-    # then asks for the topic as a producer that has not registered, so a later one is refused.
+    # A send the fenced producer still holds when it registers again is told it was fenced, and a
+    # later one is refused while it is kept off the topic.
     Utils.wait_for(fn ->
       case Pulsar.Producer.send(root_1, "Message from fenced producer", client: @client) do
         {:error, {:ProducerFenced, _message}} -> true
@@ -224,7 +224,12 @@ defmodule Pulsar.Integration.AccessModesTest do
     end)
 
     assert {:error, :not_ready} = Pulsar.Producer.send(root_1, "Message after fencing", client: @client)
-    assert Topology.workers(root_1) == [worker_1]
+    :ok = Pulsar.Producer.await_ready(root_2)
+
+    # It keeps its epoch, so it asks again without fencing the newer producer off in turn.
+    Utils.report_lookups(topic: exclusive_with_fencing_topic)
+    assert Utils.await_lookups() == worker_1
+    assert :sys.get_state(worker_2).topic_epoch == 1
 
     Utils.wait_for(fn ->
       match?({:ok, _}, Pulsar.Producer.send(root_2, "Probe message", client: @client))
@@ -233,7 +238,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     # Both opened before either was fenced. A worker keeps the configured name with the sole
     # worker's suffix, so the prefix is what identifies it.
     assert_receive {:telemetry_event,
-                    %{event: @opened, metadata: %{success: true, producer_name: "original-exclusive" <> _}}}
+                    %{event: @opened, metadata: %{success: true, producer_name: "original-fencing" <> _}}}
 
     assert_receive {:telemetry_event,
                     %{event: @opened, metadata: %{success: true, producer_name: "fencing-takeover" <> _}}}
@@ -245,11 +250,12 @@ defmodule Pulsar.Integration.AccessModesTest do
                       metadata: %{
                         success: false,
                         error: :producer_fenced,
-                        producer_name: "original-exclusive" <> _
+                        producer_name: "original-fencing" <> _
                       }
                     }},
                    15_000
 
+    Pulsar.Producer.stop(root_1)
     Pulsar.Producer.stop(root_2)
   end
 end

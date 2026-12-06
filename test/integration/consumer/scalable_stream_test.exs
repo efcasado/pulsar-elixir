@@ -156,7 +156,7 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     contender = %{holder_state | broker_pid: nil, ready: false, consumer_id: contender_id}
 
     log =
-      capture_log(fn ->
+      capture_log([level: :warning], fn ->
         assert {:noreply, ^contender} = StreamWorker.handle_info({:retry_subscribe, 1_500}, contender)
       end)
 

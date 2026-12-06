@@ -39,7 +39,8 @@ defmodule Pulsar.Test.Support.Utils do
   @doc """
   Waits until one process has made `attempts` of the lookups `report_lookups/1` reports, and
   returns it: a resource the broker refuses keeps asking from the same process rather than being
-  restarted. Lookups that succeed, as a controller's before it starts the worker, are passed over.
+  restarted. Another process's lookups, as a controller's before it starts the worker, are passed
+  over.
   """
   def await_lookups(attempts \\ 3), do: await_lookups(attempts, %{})
 

@@ -363,12 +363,12 @@ defmodule Pulsar.TopologyTest do
       assert Agent.get(attempts, & &1) >= 2
     end
 
-    test "retries a metadata lookup the broker refuses, whatever its reason" do
-      attempts = start_supervised!({Agent, fn -> 0 end})
+    test "retries a metadata lookup the broker refuses, whatever its reason, from the same controller" do
+      askers = start_supervised!({Agent, fn -> [] end})
 
       resolver = fn _topic, _opts ->
-        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
-          0 -> {:error, {:partition_metadata_check_failed, {:AuthorizationError, "denied"}}}
+        case Agent.get_and_update(askers, &{&1, [self() | &1]}) do
+          [] -> {:error, {:partition_metadata_check_failed, {:AuthorizationError, "denied"}}}
           _later -> {:ok, 1}
         end
       end
@@ -376,7 +376,7 @@ defmodule Pulsar.TopologyTest do
       {root, _registry} = start_async_topology(resolver)
 
       :ok = Topology.await_ready(root, 1_000)
-      assert Agent.get(attempts, & &1) >= 2
+      assert [controller, controller | _earlier] = Agent.get(askers, &Enum.reverse/1)
     end
 
     test "retries connection loss during metadata discovery" do
