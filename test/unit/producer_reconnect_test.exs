@@ -2,8 +2,10 @@ defmodule Pulsar.Producer.ReconnectTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
+  alias Pulsar.Broker
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -27,11 +29,24 @@ defmodule Pulsar.Producer.ReconnectTest do
       close = %Binary.CommandCloseProducer{producer_id: ctx.state.producer_id}
 
       assert {:noreply, state, {:continue, :register_producer}} =
-               Worker.handle_info({:broker_message, close}, ctx.state)
+               Worker.handle_info({:broker_message, close, ctx.broker}, ctx.state)
 
       assert %{broker_pid: nil, ready: false, reconnecting: true} = state
       assert_receive {:broker_cast, {:forget_producer, id}} when id == ctx.state.producer_id
       assert_received {:disconnected, :broker_close_requested}
+    end
+
+    test "ignores a close forwarded by a connection it is not attached to", ctx do
+      old_connection = %Broker{producers: %{ctx.state.producer_id => {self(), make_ref()}}}
+      close = %Binary.CommandCloseProducer{producer_id: ctx.state.producer_id}
+      capture_log(fn -> Broker.connected(:internal, {:command, close}, old_connection) end)
+      assert_received forwarded
+
+      state = ctx.state
+      assert {:noreply, ^state} = Worker.handle_info(forwarded, state)
+
+      :sys.get_state(ctx.broker)
+      refute_received {:broker_cast, {:forget_producer, _producer_id}}
     end
 
     test "registers again when its connection reconnects", ctx do

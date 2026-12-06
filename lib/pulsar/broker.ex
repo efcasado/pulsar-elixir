@@ -904,8 +904,7 @@ defmodule Pulsar.Broker do
 
       {producer_pid, _monitor_ref} ->
         Logger.warning("Broker requested producer #{producer_id} closure")
-
-        send(producer_pid, {:broker_message, command})
+        send(producer_pid, {:broker_message, command, self()})
         :keep_state_and_data
     end
   end
