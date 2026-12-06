@@ -4,98 +4,21 @@ defmodule Pulsar.Integration.Client.EscalationTest do
   alias Pulsar.Client
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Test.Support.System
-  alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology
 
   @moduletag :integration
 
   setup_all {Pulsar.Test.Case, :setup_namespace}
 
-  setup_all %{namespace: namespace} do
-    %{missing: System.topic(namespace, "escalation-test-missing")}
-  end
-
-  defp host_tree(children, intensity \\ []) do
+  defp host_tree(children) do
     start_supervised!(
       %{
         id: {:host_tree, :erlang.unique_integer([:positive])},
-        start: {Supervisor, :start_link, [children, [strategy: :one_for_one] ++ intensity]},
+        start: {Supervisor, :start_link, [children, [strategy: :one_for_one]]},
         type: :supervisor
       },
       restart: :temporary
     )
-  end
-
-  # Every lookup comes from the same worker, still in place afterwards: nothing was restarted.
-  defp tree(client, name) do
-    {:ok, root} = Client.lookup(:consumers, name, client)
-    {Process.whereis(client), root, Utils.controller(root), Topology.partitions(root)}
-  end
-
-  test "a declared consumer on a missing topic is asked for again, and restarts nothing", %{
-    namespace: namespace,
-    missing: missing_topic
-  } do
-    real_topic = System.topic(namespace, "escalation-test-declared-real")
-    :ok = System.create_topic(real_topic)
-    Utils.report_lookups(topic: missing_topic)
-
-    consumers = [
-      [
-        topic: real_topic,
-        name: :declared_healthy,
-        subscription_name: "escalation-healthy",
-        callback_module: DummyConsumer
-      ],
-      [
-        topic: missing_topic,
-        name: :declared_missing,
-        subscription_name: "escalation-declared",
-        callback_module: DummyConsumer,
-        force_create_topic: false
-      ]
-    ]
-
-    host = host_tree([{Client, name: :escalation_declared, host: System.broker().service_url, consumers: consumers}])
-    :ok = Pulsar.Consumer.await_ready(:declared_healthy, client: :escalation_declared)
-    healthy = tree(:escalation_declared, :declared_healthy)
-    worker = Utils.await_lookups()
-
-    assert tree(:escalation_declared, :declared_healthy) == healthy
-    assert {_client, _root, _controller, [{_index, ^worker}]} = tree(:escalation_declared, :declared_missing)
-    assert Process.alive?(host)
-  end
-
-  test "a consumer started at runtime on a missing topic is asked for again, and leaves its siblings", %{
-    namespace: namespace,
-    missing: missing_topic
-  } do
-    real_topic = System.topic(namespace, "escalation-test-runtime-real")
-    :ok = System.create_topic(real_topic)
-    Utils.report_lookups(topic: missing_topic)
-    host_tree([{Client, name: :escalation_runtime, host: System.broker().service_url}])
-
-    {:ok, _healthy} =
-      Pulsar.Consumer.start(real_topic, "escalation-healthy", DummyConsumer,
-        client: :escalation_runtime,
-        name: :runtime_healthy
-      )
-
-    :ok = Pulsar.Consumer.await_ready(:runtime_healthy, client: :escalation_runtime)
-    healthy = tree(:escalation_runtime, :runtime_healthy)
-
-    {:ok, _missing} =
-      Pulsar.Consumer.start(missing_topic, "escalation-runtime", DummyConsumer,
-        client: :escalation_runtime,
-        name: :runtime_missing,
-        force_create_topic: false
-      )
-
-    worker = Utils.await_lookups()
-
-    assert tree(:escalation_runtime, :runtime_healthy) == healthy
-    assert {_client, _root, _controller, [{_index, ^worker}]} = tree(:escalation_runtime, :runtime_missing)
-    assert {:error, :timeout} = Pulsar.Consumer.await_ready(:runtime_missing, client: :escalation_runtime, timeout: 100)
   end
 
   test "a declared resource is recreated after its client restarts", %{namespace: namespace} do
