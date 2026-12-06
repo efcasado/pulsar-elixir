@@ -148,9 +148,10 @@ and stop Pulsar. To run all integration tests, use
 
 For changes to published documentation, run `mix docs` and check the generated pages and links.
 
-Under `### Verification`, include the `off_broadway_pulsar` revision and test result. For failures
-that also occur on the base revision, name the failures and cite the base revision. Include other
-results or pending checks that affect review, such as a manual reproduction or a benchmark.
+Under `### Verification`, briefly state what any new tests cover. Include the `off_broadway_pulsar`
+revision and test result. For failures that also occur on the base revision, name the failures and
+cite the base revision. Include other results or pending checks that affect review, such as a
+manual reproduction or a benchmark.
 Omit routine pass summaries, test counts for standard suites, and lists of review tools used.
 
 ### Verify `off_broadway_pulsar` compatibility
