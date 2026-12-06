@@ -29,9 +29,11 @@ defmodule Pulsar.Consumer.Worker do
     :consumer_id,
     :consumer_name,
     :callback_module,
+    :init_args,
     :callback_state,
     :broker_pid,
     :broker_monitor,
+    :subscribe_timer,
     {:ready, false},
     # A change of the active consumer that came before the callback could be told of it.
     :withheld_activity,
@@ -73,9 +75,11 @@ defmodule Pulsar.Consumer.Worker do
           consumer_id: integer(),
           consumer_name: String.t() | nil,
           callback_module: module(),
+          init_args: term(),
           callback_state: term(),
           broker_pid: pid(),
           broker_monitor: reference(),
+          subscribe_timer: reference() | nil,
           ready: boolean(),
           withheld_activity: :became_active | :became_passive | nil,
           flow_policy: :auto | flow_mfa(),
@@ -181,49 +185,47 @@ defmodule Pulsar.Consumer.Worker do
     startup_delay_ms = Keyword.fetch!(opts, :startup_delay_ms)
     startup_jitter_ms = Keyword.fetch!(opts, :startup_jitter_ms)
 
-    init_args = Keyword.fetch!(opts, :init_args)
-
     if startup_delay_ms + startup_jitter_ms > 0 do
-      {:ok, state, {:continue, {:startup_delay, startup_delay_ms, startup_jitter_ms, init_args}}}
+      {:ok, state, {:continue, {:startup_delay, startup_delay_ms, startup_jitter_ms}}}
     else
-      {:ok, state, {:continue, {:subscribe, init_args}}}
+      {:ok, state, {:continue, :subscribe}}
     end
   end
 
   @impl true
-  def handle_continue({:startup_delay, base_delay_ms, jitter_ms, init_args}, state) do
+  def handle_continue({:startup_delay, base_delay_ms, jitter_ms}, state) do
     jitter = if jitter_ms > 0, do: :rand.uniform(jitter_ms), else: 0
     total_delay_ms = base_delay_ms + jitter
     Logger.debug("Consumer waiting #{total_delay_ms}ms (base: #{base_delay_ms}ms, jitter: #{jitter}ms)")
-    Process.send_after(self(), {:subscribe_now, init_args}, total_delay_ms)
+    timer = :erlang.start_timer(total_delay_ms, self(), {:subscribe, 0})
 
-    {:noreply, state}
+    {:noreply, %{state | subscribe_timer: timer}}
   end
 
-  def handle_continue({:subscribe, init_args}, state) do
-    attempt_subscribe(state, init_args, 0)
+  def handle_continue(:subscribe, state) do
+    attempt_subscribe(state, 0)
   end
 
-  def handle_continue({:seek_subscription, init_args}, state) do
+  def handle_continue(:seek_subscription, state) do
     {message_id, timestamp} =
       if sought?(state), do: {nil, nil}, else: {state.start_message_id, state.start_timestamp}
 
     case maybe_seek_subscription(state.broker_pid, state.consumer_id, message_id, timestamp) do
       {:ok, :skipped} ->
-        {:noreply, state, {:continue, {:send_initial_flow, init_args}}}
+        {:noreply, state, {:continue, :send_initial_flow}}
 
       {:ok, _response} ->
-        {:noreply, state, {:continue, {:resubscribe, init_args}}}
+        {:noreply, state, {:continue, :resubscribe}}
 
       {:error, {:UnknownError, "Reset subscription to publish time error: Failed to fence subscription"}} ->
-        {:noreply, state, {:continue, {:resubscribe, init_args}}}
+        {:noreply, state, {:continue, :resubscribe}}
 
       {:error, reason} ->
         {:stop, reason, state}
     end
   end
 
-  def handle_continue({:resubscribe, init_args}, state) do
+  def handle_continue(:resubscribe, state) do
     receive do
       # When sending a Seek, we expect the broker to send a CloseConsumer
       {:broker_message, %Binary.CommandCloseConsumer{}} ->
@@ -232,7 +234,7 @@ defmodule Pulsar.Consumer.Worker do
 
         case Pulsar.Broker.send_request(state.broker_pid, Subscription.command(state)) do
           {:ok, _response} ->
-            {:noreply, state, {:continue, {:send_initial_flow, init_args}}}
+            {:noreply, state, {:continue, :send_initial_flow}}
 
           {:error, reason} ->
             {:stop, reason, state}
@@ -243,7 +245,7 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  def handle_continue({:send_initial_flow, init_args}, state) do
+  def handle_continue(:send_initial_flow, state) do
     result =
       if state.flow_initial > 0 do
         Flow.grant(state, state.flow_initial)
@@ -262,15 +264,15 @@ defmodule Pulsar.Consumer.Worker do
            state
            | broker_monitor: broker_monitor,
              flow_outstanding_permits: state.flow_initial
-         }, {:continue, {:init_callback, init_args}}}
+         }, {:continue, :init_callback}}
 
       {:error, reason} ->
         {:stop, reason, state}
     end
   end
 
-  def handle_continue({:init_callback, init_args}, state) do
-    case Dispatch.init(state, init_args) do
+  def handle_continue(:init_callback, state) do
+    case Dispatch.init(%{state | init_args: nil}, state.init_args) do
       {:ok, %__MODULE__{withheld_activity: nil} = state} -> {:noreply, state}
       {:ok, state} -> Dispatch.notify(%{state | withheld_activity: nil}, state.withheld_activity)
       {:error, reason} -> {:stop, reason, state}
@@ -381,12 +383,9 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   @impl true
-  def handle_info({:subscribe_now, init_args}, state) do
-    {:noreply, state, {:continue, {:subscribe, init_args}}}
-  end
-
-  def handle_info({:retry_subscribe, init_args, backoff}, state) do
-    attempt_subscribe(state, init_args, backoff)
+  def handle_info({:timeout, timer, {:subscribe, backoff}}, %__MODULE__{subscribe_timer: timer} = state)
+      when is_reference(timer) do
+    attempt_subscribe(%{state | subscribe_timer: nil}, backoff)
   end
 
   # Trapping exits solely to run terminate/2 must preserve the exit reason an untrapped process
@@ -456,19 +455,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp process_messages_normally(state, messages) when is_list(messages) do
-    result =
-      Enum.reduce_while(messages, {:continue, state, []}, fn message, {:continue, acc_state, nacked_acc} ->
-        case process_single_message(acc_state, message, nacked_acc) do
-          {:continue, _state, _nacked_ids} = result -> {:cont, result}
-          {:stop, _reason, _state, _nacked_ids} = result -> {:halt, result}
-        end
-      end)
-
     {outcome, new_state, nacked_ids} =
-      case result do
-        {:continue, new_state, nacked_ids} -> {:continue, new_state, nacked_ids}
-        {:stop, reason, new_state, nacked_ids} -> {{:stop, reason}, new_state, nacked_ids}
-      end
+      Enum.reduce_while(messages, {:continue, state, []}, &process_single_message/2)
 
     if nacked_ids != [] do
       :telemetry.execute(
@@ -532,17 +520,17 @@ defmodule Pulsar.Consumer.Worker do
     state
   end
 
-  defp process_single_message(state, %Pulsar.Message{} = message, nacked_acc) do
+  defp process_single_message(%Pulsar.Message{} = message, {:continue, state, nacked_ids}) do
     result = Dispatch.message(state, message)
     message_ids_list = List.wrap(message.message_id)
 
     case result do
       {:ok, new_callback_state} ->
         state = ack_message_ids(state, message_ids_list, Decoder.wire_validation_error(message))
-        {:continue, %{state | callback_state: new_callback_state}, nacked_acc}
+        {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
 
       {:noreply, new_callback_state} ->
-        {:continue, %{state | callback_state: new_callback_state}, nacked_acc}
+        {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
 
       {:error, reason, new_callback_state} ->
         redelivery_count = Pulsar.Message.redelivery_count(message)
@@ -551,13 +539,13 @@ defmodule Pulsar.Consumer.Worker do
           "Message processing failed: #{inspect(reason)}, tracking for redelivery (count: #{redelivery_count})"
         )
 
-        {:continue, %{state | callback_state: new_callback_state}, message_ids_list ++ nacked_acc}
+        {:cont, {:continue, %{state | callback_state: new_callback_state}, message_ids_list ++ nacked_ids}}
 
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
         state = ack_message_ids(state, message_ids_list, Decoder.wire_validation_error(message))
-        {:stop, reason, %{state | callback_state: new_callback_state}, nacked_acc}
+        {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, nacked_ids}}
     end
   end
 
@@ -616,14 +604,14 @@ defmodule Pulsar.Consumer.Worker do
 
   ## Private Functions
 
-  defp attempt_subscribe(state, init_args, backoff) do
+  defp attempt_subscribe(state, backoff) do
     case Subscription.attempt(state, [], backoff) do
       {:ok, broker_pid} ->
-        {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, init_args}}}
+        {:noreply, %{state | broker_pid: broker_pid}, {:continue, :seek_subscription}}
 
       {:retry, wait} ->
-        Process.send_after(self(), {:retry_subscribe, init_args, wait}, wait)
-        {:noreply, state}
+        timer = :erlang.start_timer(wait, self(), {:subscribe, wait})
+        {:noreply, %{state | subscribe_timer: timer}}
 
       {:stop, reason} ->
         {:stop, reason, state}
