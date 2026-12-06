@@ -265,31 +265,32 @@ defmodule Pulsar.Producer.Worker do
 
   defp segment_gone?(_state, _reason), do: false
 
-  # Another producer holds the topic, so what this one holds may no longer be written, and it
-  # refuses sends until it has the topic. One that fences others off was itself fenced off by a
-  # newer one: asking again would take the topic from that one, so it stops asking, as the Java
-  # client's does. Any other asks again as a new producer would, without its epoch. Either way a
-  # producer started again under its name starts without it.
-  defp register_failed(state, {:ProducerFenced, _msg} = reason, backoff) do
-    EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
-    state = %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}
-
-    if state.access_mode == :exclusive_with_fencing do
-      Logger.warning("Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking")
-      {:noreply, state}
-    else
-      retry_register(state, reason, backoff)
-    end
-  end
-
+  # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
+  # has had the topic since. It would never let this one back, and a fencing one would evict the
+  # newer one each time it asked, so it stops asking, as the Java client's does, and fails what it
+  # holds. Started again, it asks as a new producer would. Any other fence is a held topic.
   defp register_failed(state, reason, backoff) do
-    if Backoff.retryable?(reason) do
-      retry_register(state, reason, backoff)
-    else
-      Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
-      {:stop, reason, fail_pending(state, reason)}
+    cond do
+      superseded?(reason) ->
+        EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
+
+        Logger.warning(
+          "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
+        )
+
+        {:noreply, %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false}}
+
+      Backoff.retryable?(reason) ->
+        retry_register(state, reason, backoff)
+
+      true ->
+        Logger.error("Producer for #{state.topic} cannot register: #{inspect(reason)}")
+        {:stop, reason, fail_pending(state, reason)}
     end
   end
+
+  defp superseded?({:ProducerFenced, message}), do: message =~ "Topic epoch has already moved"
+  defp superseded?(_reason), do: false
 
   defp retry_register(state, reason, backoff) do
     wait = Backoff.next(backoff)

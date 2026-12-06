@@ -209,7 +209,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     worker_2_state = :sys.get_state(worker_2)
     assert worker_2_state.topic_epoch == 1
 
-    # Both producers are still alive (broker doesn't proactively close fenced producers)
+    # Being fenced off stops neither process.
     assert Process.alive?(worker_1)
     assert Process.alive?(worker_2)
 

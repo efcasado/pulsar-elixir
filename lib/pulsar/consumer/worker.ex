@@ -406,8 +406,8 @@ defmodule Pulsar.Consumer.Worker do
   # would receive. In particular, transient children must remain stopped after a linked shutdown.
   def handle_info({:EXIT, _pid, :normal}, state), do: {:noreply, state}
 
-  # A connection the worker is not subscribed through, as one that refused it, still lists it
-  # so that it closes a subscription the broker completed late. Losing it is not this worker's.
+  # A subscribe that failed or timed out leaves the worker listed on its connection, so that it
+  # closes a subscription the broker completes late. Only the one it is subscribed through counts.
   def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
       when broker_pid != attached, do: {:noreply, state}
 

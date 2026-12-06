@@ -213,13 +213,17 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert {:stop, :boom, ^state} = Worker.handle_info({:EXIT, self(), :boom}, state)
     end
 
-    test "stops when the connection it subscribed through goes down, and only then", %{state: state} do
+    test "ignores the loss of a connection it is not subscribed through", %{state: state} do
       broker = spawn(fn -> :ok end)
       other = spawn(fn -> :ok end)
-      state = %{state | broker_pid: broker}
+      retrying = %{state | broker_pid: nil}
+      subscribed = %{state | broker_pid: broker}
 
-      assert {:noreply, ^state} = Worker.handle_info({:EXIT, other, :broker_disconnected}, state)
-      assert {:stop, :broker_disconnected, ^state} = Worker.handle_info({:EXIT, broker, :broker_disconnected}, state)
+      assert {:noreply, ^retrying} = Worker.handle_info({:EXIT, other, :broker_disconnected}, retrying)
+      assert {:noreply, ^subscribed} = Worker.handle_info({:EXIT, other, :broker_disconnected}, subscribed)
+
+      assert {:stop, :broker_disconnected, ^subscribed} =
+               Worker.handle_info({:EXIT, broker, :broker_disconnected}, subscribed)
     end
   end
 
