@@ -289,9 +289,8 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
   end
 
-  describe "the worker started in its place" do
-    test "asks for the topic with the epoch the broker last gave it", ctx do
-      # As a queued :wait_for_exclusive producer is told once it has the topic.
+  describe "a restarted worker" do
+    test "asks with the epoch its predecessor was given once its queued registration succeeded", ctx do
       success = %Binary.CommandProducerSuccess{request_id: 7, producer_ready: true, topic_epoch: 3}
       {:noreply, _state} = Worker.handle_info({:broker_message, success}, %{ctx.state | registration_request_id: 7})
 

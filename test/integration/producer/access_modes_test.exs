@@ -60,11 +60,11 @@ defmodule Pulsar.Integration.AccessModesTest do
     :ok = Pulsar.Producer.stop(producer)
 
     {:ok, in_between} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "in-between"))
-    :ok = Pulsar.Producer.await_ready(in_between, timeout: 35_000)
+    :ok = Pulsar.Producer.await_ready(in_between)
     :ok = Pulsar.Producer.stop(in_between)
 
     {:ok, producer} = Pulsar.Producer.start(topic, opts)
-    assert :ok = Pulsar.Producer.await_ready(producer, timeout: 35_000)
+    assert :ok = Pulsar.Producer.await_ready(producer)
     [worker] = Topology.workers(producer)
     assert %{producer_name: ^name} = :sys.get_state(worker)
     assert {:ok, _message_id} = Pulsar.Producer.send(producer, "from the producer started again")
@@ -261,6 +261,30 @@ defmodule Pulsar.Integration.AccessModesTest do
 
     Pulsar.Producer.stop(root_1)
     Pulsar.Producer.stop(root_2)
+  end
+
+  test "a producer whose worker restarts after a newer one took the topic leaves it to the newer one", %{
+    exclusive_with_fencing_topic: exclusive_with_fencing_topic
+  } do
+    topic = exclusive_with_fencing_topic <> "-restart-after-takeover"
+    opts = [access_mode: :exclusive_with_fencing, client: @client]
+
+    {:ok, original} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "original"))
+    :ok = Pulsar.Producer.await_ready(original)
+    {:ok, takeover} = Pulsar.Producer.start(topic, Keyword.put(opts, :name, "takeover"))
+    :ok = Pulsar.Producer.await_ready(takeover)
+
+    {_id, partition, :supervisor, _modules} =
+      List.keyfind(Supervisor.which_children(original), {:topic, :non_partitioned}, 0)
+
+    :ok = Supervisor.terminate_child(partition, Worker)
+    {:ok, _restarted} = Supervisor.restart_child(partition, Worker)
+
+    assert {:error, {:ProducerFenced, _message}} = Pulsar.Producer.send(original, "after restarting")
+    assert {:ok, _message_id} = Pulsar.Producer.send(takeover, "from the newer producer")
+
+    Pulsar.Producer.stop(original)
+    Pulsar.Producer.stop(takeover)
   end
 
   test "a fenced-off producer whose worker restarts stays fenced off without asking for the topic", %{

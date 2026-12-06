@@ -31,7 +31,7 @@ defmodule Pulsar.Producer.Worker do
   # A worker's kept epoch, in the :atomics its child specification gives it (see Pulsar.Topology.Root):
   # topic epoch n is kept as n + 1.
   @no_epoch 0
-  @fenced -1
+  @fenced_off -1
 
   # The broker's -1, as it arrives over an unsigned 64-bit field.
   @unpersisted 18_446_744_073_709_551_615
@@ -71,7 +71,6 @@ defmodule Pulsar.Producer.Worker do
     :topic_epoch,
     # Why the broker fenced it off for good, once it has.
     :fenced,
-    # Its topic epoch or fence, kept for the worker that replaces it.
     :kept_epoch,
     :chunking_enabled,
     :max_message_size,
@@ -180,7 +179,7 @@ defmodule Pulsar.Producer.Worker do
     }
 
     case :atomics.get(state.kept_epoch, 1) do
-      @fenced ->
+      @fenced_off ->
         Logger.debug("Starting producer #{producer_id} for topic #{topic}, fenced off by a newer one")
         {:ok, %{state | fenced: {:ProducerFenced, "Topic epoch has already moved"}}}
 
@@ -279,12 +278,12 @@ defmodule Pulsar.Producer.Worker do
   # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
   # has had the topic since. It would never let this one back, and a fencing one would evict the
   # newer one each time it asked, so it stops asking, as the Java client's does, and answers every
-  # send with the fence. Started again, it asks as a new producer would. Any other fence is a held
-  # topic.
+  # send with the fence. A worker restarted in its place stays fenced off; a producer started
+  # again asks as a new one. Any other fence is a held topic.
   defp register_failed(state, reason, backoff) do
     cond do
       superseded?(reason) ->
-        :atomics.put(state.kept_epoch, 1, @fenced)
+        :atomics.put(state.kept_epoch, 1, @fenced_off)
 
         Logger.warning(
           "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
