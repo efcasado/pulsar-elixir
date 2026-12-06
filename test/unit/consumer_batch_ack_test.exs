@@ -183,6 +183,17 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   describe "nacking a batched message" do
+    test "keeps an earlier nack when a callback stops the batch" do
+      state = worker_state(%{"a" => :nack, "b" => {:stop, :normal}}, redelivery_interval: 100)
+
+      assert {:stop, :normal, state} = deliver_result(state, ["a", "b", "c"])
+
+      assert delivered_payloads() == ["a", "b"]
+      assert acks() == []
+      assert {[id], _acks} = Ack.take_nacked(state.acks)
+      assert id == message_id()
+    end
+
     test "does not queue a nack for a redelivery that will never be requested" do
       state = deliver(worker_state(%{"b" => :nack}), ["a", "b", "c"])
 
