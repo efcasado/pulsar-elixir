@@ -27,14 +27,12 @@ defmodule Pulsar.Topology.Controller do
 
   require Logger
 
-  # How long to wait before looking again for a worker its supervisor is restarting.
   @restart_recheck 100
 
   # How long a new session may go without its first layout before it is given up on. The broker
   # answers a lookup on its own, with no request id, so nothing else would time it out.
   @layout_timeout 30_000
 
-  # The outcome keys of a reconciliation that say what it changed.
   @changes [:added_partitions, :added_segments, :removed_segments]
 
   # What every strategy shares, and a field for each strategy's own state, which its init/3 sets.
@@ -296,7 +294,6 @@ defmodule Pulsar.Topology.Controller do
   # Sends `message` to this controller once a worker its supervisor is restarting may be running.
   def recheck(message), do: Process.send_after(self(), message, @restart_recheck)
 
-  # How every scalable strategy starts: by watching the topic's segment layout.
   def watch_layout(state) do
     Logger.debug("Watching the segment layout of #{state.topic}")
 

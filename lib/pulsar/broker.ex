@@ -13,7 +13,6 @@ defmodule Pulsar.Broker do
 
   require Logger
 
-  # Main connection state (unified from Connection)
   defstruct [
     :name,
     :connection_slot,
@@ -33,7 +32,6 @@ defmodule Pulsar.Broker do
     {:buffer, <<>>},
     {:requests, %{}},
     {:actions, []},
-    # Broker-specific state
     {:consumers, %{}},
     {:producers, %{}},
     # nil until the handshake says whether this connection's broker serves scalable topics.
@@ -298,16 +296,12 @@ defmodule Pulsar.Broker do
 
   ## State Functions
 
-  # Disconnected state
   def disconnected(:enter, :connected, broker) do
     wait = Backoff.next(broker.prev_backoff)
     Logger.error("Broker #{broker.name} connection closed. Reconnecting in #{wait}ms.")
 
-    # Explicitly close the socket to ensure the remote broker cleans up consumers/producers.
-    # This is safe to call even if the socket is already closed.
     close_socket(broker)
 
-    # Fail all pending requests immediately to prevent timeouts
     fail_all_pending_requests(broker, :connection_lost)
 
     # Exit every consumer and producer on this connection. A consumer restarts under its
@@ -399,7 +393,6 @@ defmodule Pulsar.Broker do
     :keep_state_and_data
   end
 
-  # Connected state
   def connected(:enter, _old_state, broker) do
     actions = [
       {{:timeout, :ping}, broker.ping_interval, nil},
@@ -524,7 +517,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  # Consumer/Producer registration with monitoring
   def connected({:call, from}, {:register_consumer, consumer_id, consumer_pid}, broker) do
     case Map.get(broker.consumers, consumer_id) do
       {^consumer_pid, _monitor} ->
@@ -563,7 +555,6 @@ defmodule Pulsar.Broker do
     {:keep_state, send_close(broker, :producer, id)}
   end
 
-  # Automatic cleanup when monitored processes exit
   def connected(:info, {:DOWN, monitor_ref, :process, _pid, reason}, broker) do
     {consumer_id, new_consumers} = remove_by_monitor_ref(broker.consumers, monitor_ref)
     {producer_id, new_producers} = remove_by_monitor_ref(broker.producers, monitor_ref)
@@ -643,7 +634,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  # Command sending
   def connected(:cast, {:send_command, command}, broker) do
     case send_command_internal(command, broker) do
       {:ok, new_broker} ->
@@ -692,7 +682,6 @@ defmodule Pulsar.Broker do
     command_with_id = Map.put(command, :request_id, request_id)
     timestamp = System.monotonic_time(:millisecond)
 
-    # Store the request with timestamp for correlation and cleanup
     new_requests = Map.put(broker.requests, request_id, {from, timestamp})
     updated_broker = %{broker | requests: new_requests}
 
@@ -701,7 +690,6 @@ defmodule Pulsar.Broker do
         {:keep_state, final_broker}
 
       {{:error, reason}, final_broker} ->
-        # Remove the failed request
         cleaned_requests = Map.delete(final_broker.requests, request_id)
         cleaned_broker = %{final_broker | requests: cleaned_requests}
         actions = [{:reply, from, {:error, reason}}]
@@ -709,7 +697,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  # Service Discovery
   def connected({:call, from}, {:lookup_topic, topic, authoritative}, broker) do
     request_id = System.unique_integer([:positive, :monotonic])
     timestamp = System.monotonic_time(:millisecond)
@@ -758,14 +745,12 @@ defmodule Pulsar.Broker do
   end
 
   def connected({:call, from}, :get_consumers, broker) do
-    # Return map with consumer_id -> pid (strip monitor refs)
     consumers = Map.new(broker.consumers, fn {id, {pid, _ref}} -> {id, pid} end)
     actions = [{:reply, from, consumers}]
     {:keep_state, broker, actions}
   end
 
   def connected({:call, from}, :get_producers, broker) do
-    # Return map with producer_id -> pid (strip monitor refs)
     producers = Map.new(broker.producers, fn {id, {pid, _ref}} -> {id, pid} end)
     actions = [{:reply, from, producers}]
     {:keep_state, broker, actions}
@@ -871,7 +856,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  # Handle broker-initiated closures - crash the consumer/producer and let supervisor restart
   defp handle_command(%Binary.CommandCloseConsumer{consumer_id: consumer_id} = command, broker) do
     case Map.get(broker.consumers, consumer_id) do
       nil ->
@@ -886,8 +870,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  # Failover subscriptions: broker notifies a consumer when it becomes the
-  # active (or passive) consumer for the subscription.
   defp handle_command(%Binary.CommandActiveConsumerChange{consumer_id: consumer_id} = command, broker) do
     case Map.get(broker.consumers, consumer_id) do
       nil ->
@@ -953,18 +935,15 @@ defmodule Pulsar.Broker do
   end
 
   defp handle_command(%Binary.CommandProducerSuccess{} = command, broker) do
-    # CommandProducerSuccess can arrive twice for WaitForExclusive mode:
-    # 1. First with producer_ready: false (pending state, request_id in broker.requests)
-    # 2. Second with producer_ready: true (final state, request_id NOT in broker.requests, find pid by name)
+    # A WaitForExclusive producer gets a second CommandProducerSuccess, with producer_ready: true,
+    # once it is granted access. Its request is answered by then, so every producer on this
+    # connection is sent it, and the one that registered with this request id applies it.
     request_id = command.request_id
 
     if Map.has_key?(broker.requests, request_id) do
-      # Initial registration response - request is still pending
-      # handle_producer_registration_response(command, broker, request_id)
       new_broker = reply_to_request(broker, request_id, {:ok, command})
       {:keep_state, new_broker}
     else
-      # Subsequent notification: broadcast to all producers and let the correct one handle it
       Enum.each(broker.producers, fn {_id, {producer_pid, _ref}} ->
         send(producer_pid, {:broker_message, command})
       end)
@@ -1039,7 +1018,6 @@ defmodule Pulsar.Broker do
   end
 
   defp restart_consumers_and_producers(broker) do
-    # Exit all consumer processes - supervision trees will restart them
     Enum.each(broker.consumers, fn {consumer_id, {consumer_pid, _monitor_ref}} ->
       if Process.alive?(consumer_pid) do
         Logger.debug("Restarting consumer #{consumer_id}")
@@ -1047,7 +1025,6 @@ defmodule Pulsar.Broker do
       end
     end)
 
-    # Exit all producer processes - supervision trees will restart them
     Enum.each(broker.producers, fn {producer_id, {producer_pid, _monitor_ref}} ->
       if Process.alive?(producer_pid) do
         Logger.debug("Restarting producer #{producer_id}")
@@ -1069,7 +1046,6 @@ defmodule Pulsar.Broker do
         current_time - timestamp > timeout_threshold
       end)
 
-    # Reply with timeout errors to stale requests
     Enum.each(stale_requests, fn {request_id, {from, _timestamp}} ->
       Logger.warning("Request #{request_id} timed out after #{timeout_threshold}ms")
       reply_to_caller(from, {:error, :timeout})
@@ -1079,7 +1055,6 @@ defmodule Pulsar.Broker do
       Logger.info("Cleaned up #{length(stale_requests)} stale requests")
     end
 
-    # Keep only active requests
     %{broker | requests: Map.new(active_requests)}
   end
 
@@ -1127,7 +1102,6 @@ defmodule Pulsar.Broker do
 
       {from, _timestamp} ->
         reply_to_caller(from, reply)
-        # Remove the request after replying
         new_requests = Map.delete(broker.requests, request_id)
         %{broker | requests: new_requests}
 
