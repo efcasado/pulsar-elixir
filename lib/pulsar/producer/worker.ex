@@ -5,7 +5,6 @@ defmodule Pulsar.Producer.Worker do
 
   alias Pulsar.Backoff
   alias Pulsar.Hash
-  alias Pulsar.Producer.EpochStore
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
@@ -25,6 +24,11 @@ defmodule Pulsar.Producer.Worker do
   # Stands in while the budget is measured, so a message that turns out not to need chunking
   # never generates a uuid. Only its encoded length matters here.
   @uuid_placeholder "00000000-0000-0000-0000-000000000000"
+
+  # A worker's kept epoch, in the :atomics its child specification gives it (see Pulsar.Topology.Root):
+  # topic epoch n is kept as n + 1.
+  @no_epoch 0
+  @fenced_off -1
 
   # The broker's -1, as it arrives over an unsigned 64-bit field.
   @unpersisted 18_446_744_073_709_551_615
@@ -63,6 +67,7 @@ defmodule Pulsar.Producer.Worker do
     :registration_request_id,
     :topic_epoch,
     :fenced,
+    :kept_epoch,
     :chunking_enabled,
     :max_message_size,
     :broker_max_message_size,
@@ -114,6 +119,7 @@ defmodule Pulsar.Producer.Worker do
           registration_request_id: integer() | nil,
           topic_epoch: integer() | nil,
           fenced: {:ProducerFenced, String.t()} | nil,
+          kept_epoch: :atomics.atomics_ref(),
           chunking_enabled: boolean(),
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
@@ -150,16 +156,9 @@ defmodule Pulsar.Producer.Worker do
   def init(opts) do
     Process.flag(:trap_exit, true)
 
-    client = Keyword.fetch!(opts, :client)
     topic = Keyword.fetch!(opts, :topic)
     name = Keyword.get(opts, :name)
     producer_id = System.unique_integer([:positive, :monotonic])
-
-    topic_epoch =
-      case EpochStore.get(client, topic, name, Keyword.fetch!(opts, :access_mode)) do
-        {:ok, epoch} -> epoch
-        :error -> nil
-      end
 
     {compression, compression_level} = split_compression(Keyword.fetch!(opts, :compression))
 
@@ -167,18 +166,27 @@ defmodule Pulsar.Producer.Worker do
       struct(__MODULE__, opts)
       | producer_id: producer_id,
         producer_name: name,
-        topic_epoch: topic_epoch,
         compression: compression,
         compression_level: compression_level,
         schema: build_schema(Keyword.get(opts, :schema))
     }
 
-    if is_nil(topic_epoch) do
-      Logger.debug("Starting producer #{producer_id} for topic #{topic}")
-    else
-      Logger.debug("Starting producer #{producer_id} for topic #{topic} (restoring topic_epoch: #{topic_epoch})")
-    end
+    case :atomics.get(state.kept_epoch, 1) do
+      @fenced_off ->
+        Logger.debug("Starting producer #{producer_id} for topic #{topic}, fenced off by a newer one")
+        {:ok, %{state | fenced: {:ProducerFenced, "Topic epoch has already moved"}}}
 
+      @no_epoch ->
+        Logger.debug("Starting producer #{producer_id} for topic #{topic}")
+        start_registering(state, opts)
+
+      kept ->
+        Logger.debug("Starting producer #{producer_id} for topic #{topic} (restoring topic_epoch: #{kept - 1})")
+        start_registering(%{state | topic_epoch: kept - 1}, opts)
+    end
+  end
+
+  defp start_registering(state, opts) do
     startup_delay_ms = Keyword.fetch!(opts, :startup_delay_ms)
     startup_jitter_ms = Keyword.fetch!(opts, :startup_jitter_ms)
 
@@ -263,12 +271,12 @@ defmodule Pulsar.Producer.Worker do
   # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
   # has had the topic since. It would never let this one back, and a fencing one would evict the
   # newer one each time it asked, so it stops asking, as the Java client's does, and answers every
-  # send with the fence. Started again, it asks as a new producer would. Any other fence is a held
-  # topic.
+  # send with the fence. A worker restarted in its place stays fenced off; a producer started
+  # again asks as a new one. Any other fence is a held topic.
   defp register_failed(state, reason, backoff) do
     cond do
       superseded?(reason) ->
-        EpochStore.delete(state.client, state.topic, state.producer_name, state.access_mode)
+        :atomics.put(state.kept_epoch, 1, @fenced_off)
 
         Logger.warning(
           "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
@@ -287,6 +295,9 @@ defmodule Pulsar.Producer.Worker do
 
   defp superseded?({:ProducerFenced, message}), do: message =~ "Topic epoch has already moved"
   defp superseded?(_reason), do: false
+
+  defp keep_epoch(_state, nil), do: :ok
+  defp keep_epoch(state, epoch), do: :atomics.put(state.kept_epoch, 1, epoch + 1)
 
   defp retry_register(state, reason, backoff) do
     wait = Backoff.next(backoff)
@@ -643,7 +654,7 @@ defmodule Pulsar.Producer.Worker do
 
   def handle_info({:broker_message, %Binary.CommandProducerSuccess{} = command}, state) do
     if state.registration_request_id == command.request_id do
-      store_epoch(state, command.topic_epoch)
+      keep_epoch(state, command.topic_epoch)
 
       state = %{
         state
@@ -1312,7 +1323,7 @@ defmodule Pulsar.Producer.Worker do
         result =
           with :ok <- Pulsar.Broker.register_producer(broker_pid, state.producer_id, self()),
                {:ok, response} <- create_producer(broker_pid, state) do
-            store_epoch(state, response.topic_epoch)
+            keep_epoch(state, response.topic_epoch)
 
             {:ok,
              %{
@@ -1351,11 +1362,6 @@ defmodule Pulsar.Producer.Worker do
       end
     )
   end
-
-  defp store_epoch(_state, nil), do: :ok
-
-  defp store_epoch(state, epoch),
-    do: EpochStore.put(state.client, state.topic, state.producer_name, state.access_mode, epoch)
 
   defp producer_metadata(state) do
     %{

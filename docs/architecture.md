@@ -191,9 +191,14 @@ change while its workers churn.
 
 The client creates a random instance ID at startup. Default and dead letter producer names
 sent to the broker use this ID as a suffix. Recreating a producer under the same client
-reuses its broker name and its key in the client's topic-epoch store. Restarting the client
-creates a new instance ID and epoch store. Explicit producer names provide a stable broker
-identity across client restarts.
+reuses its broker name. Restarting the client creates a new instance ID. Explicit producer
+names provide a stable broker identity across client restarts.
+
+A producer worker's topic epoch lives as long as its child specification below the root. A
+worker restarted by its supervisors asks for the topic with its predecessor's epoch, and one
+the broker fenced off because a newer producer has had the topic since stays fenced off
+without asking again. A producer that is stopped and started again, or whose root restarts,
+asks for the topic as a new producer.
 
 Consumer workers are `restart: :transient`: a callback can finish its worker with `:normal`,
 `:shutdown`, or `{:shutdown, reason}` and leave it absent. Every supervisory boundary above

@@ -29,6 +29,7 @@ defmodule Pulsar.Test.Support.ProducerState do
       producer_id: unique,
       producer_name: "producer-#{unique}",
       broker_pid: broker,
+      kept_epoch: :atomics.new(1, []),
       ready: true,
       compression: :none,
       chunking_enabled: false,

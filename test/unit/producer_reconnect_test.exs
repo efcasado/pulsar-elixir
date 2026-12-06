@@ -4,6 +4,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
+  alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
@@ -285,6 +286,20 @@ defmodule Pulsar.Producer.ReconnectTest do
       refute_received {^first, _reply}
       refute_received {^second, _reply}
       assert state.pending_messages == 2
+    end
+  end
+
+  describe "a restarted worker" do
+    test "asks with the epoch its predecessor was given once its queued registration succeeded", ctx do
+      success = %Binary.CommandProducerSuccess{request_id: 7, producer_ready: true, topic_epoch: 3}
+      {:noreply, _state} = Worker.handle_info({:broker_message, success}, %{ctx.state | registration_request_id: 7})
+
+      opts =
+        [topic: ctx.state.topic, access_mode: :wait_for_exclusive]
+        |> Options.validate!()
+        |> Keyword.put(:kept_epoch, ctx.state.kept_epoch)
+
+      assert {:ok, %{topic_epoch: 3}, {:continue, :register_producer}} = Worker.init(opts)
     end
   end
 
