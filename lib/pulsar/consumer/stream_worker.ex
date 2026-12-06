@@ -11,8 +11,8 @@ defmodule Pulsar.Consumer.StreamWorker do
   # Its controller sends {:segment_assignment, :assigned | :revoked, controller} whenever it
   # applies an assignment, and the worker owns the transitions:
   #
-  # - A waiting worker has no subscription. One its supervisor restarts attaches only once
-  #   its controller confirms the assignment, so a revoked segment is never reattached.
+  # - A waiting worker has no subscription. A restarted one attaches only once its controller
+  #   confirms the assignment, so a revoked segment is never reattached.
   # - A draining worker delivers nothing more. It waits for the acknowledgements of what it
   #   delivered and their broker receipts, then closes its subscription.
   # - A released worker replies {:segment_released, self()} and stays, idle, until its
@@ -176,17 +176,8 @@ defmodule Pulsar.Consumer.StreamWorker do
     handle_assignment(status, %{state | controller: controller})
   end
 
-  def handle_info(:subscribe_now, %__MODULE__{phase: :active, broker_pid: nil} = state) do
-    attempt_subscribe(state, 0)
-  end
-
-  def handle_info({:retry_subscribe, backoff}, %__MODULE__{phase: :active, broker_pid: nil} = state) do
-    attempt_subscribe(state, backoff)
-  end
-
-  # Left over from an attachment this worker gave up when its segment was revoked.
-  def handle_info(:subscribe_now, state), do: {:noreply, state}
-  def handle_info({:retry_subscribe, _backoff}, state), do: {:noreply, state}
+  def handle_info(:subscribe_now, state), do: attempt_subscribe(state, 0)
+  def handle_info({:retry_subscribe, backoff}, state), do: attempt_subscribe(state, backoff)
 
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
     {:stop, :broker_close_requested, state}
@@ -217,8 +208,8 @@ defmodule Pulsar.Consumer.StreamWorker do
       |> Flow.consume(permits)
       |> record_skipped_ids(skipped_ids)
 
-    case Enum.reduce_while(messages, {:cont, state}, &deliver/2) do
-      {:cont, state} -> {:noreply, Flow.refill(state, permits)}
+    case Enum.reduce_while(messages, state, &deliver/2) do
+      %__MODULE__{} = state -> {:noreply, Flow.refill(state, permits)}
       {:stop, reason, state} -> {:stop, reason, state}
     end
   end
@@ -334,7 +325,15 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   defp handle_assignment(:revoked, %__MODULE__{phase: :active, broker_pid: nil} = state), do: release(state)
 
-  defp handle_assignment(:revoked, %__MODULE__{phase: :active} = state) do
+  defp handle_assignment(:revoked, %__MODULE__{phase: :active} = state), do: start_draining(state)
+
+  # A drain finishes even if the segment is assigned again: what was not delivered while it
+  # drained comes back only once the subscription closes. The controller then starts afresh.
+  defp handle_assignment(_status, %__MODULE__{phase: :draining} = state), do: {:noreply, state}
+
+  defp handle_assignment(_status, %__MODULE__{phase: :released} = state), do: release(state)
+
+  defp start_draining(state) do
     :telemetry.execute(
       [:pulsar, :consumer, :segment, :draining],
       %{pending: map_size(state.pending)},
@@ -344,12 +343,6 @@ defmodule Pulsar.Consumer.StreamWorker do
     state = %{state | phase: :draining}
     {:noreply, state, drain_continue(state)}
   end
-
-  # A drain finishes even if the segment is assigned again: what was not delivered while it
-  # drained comes back only once the subscription closes. The controller then starts afresh.
-  defp handle_assignment(_status, %__MODULE__{phase: :draining} = state), do: {:noreply, state}
-
-  defp handle_assignment(_status, %__MODULE__{phase: :released} = state), do: release(state)
 
   # The callback's part ends with the release. Removing the idle worker later then waits on no
   # callback cleanup, and nothing more reaches the callback in the meantime.
@@ -370,7 +363,7 @@ defmodule Pulsar.Consumer.StreamWorker do
   # on a legacy segment is marked as managed, even if its assignment carried no segment id. While
   # the previous owner drains, the broker answers that the subscription is busy, as it would a
   # lasting conflict, so both are retried alike.
-  defp attempt_subscribe(state, backoff) do
+  defp attempt_subscribe(%__MODULE__{phase: :active, broker_pid: nil} = state, backoff) do
     fields = [
       keySharedMeta: bucket_dispatch(state.bucket_ranges),
       metadata: Protocol.managed_metadata(state.topic)
@@ -389,6 +382,9 @@ defmodule Pulsar.Consumer.StreamWorker do
     end
   end
 
+  # Left over from an attachment this worker gave up when its segment was revoked.
+  defp attempt_subscribe(state, _backoff), do: {:noreply, state}
+
   defp bucket_dispatch([]), do: nil
 
   defp bucket_dispatch(ranges) do
@@ -397,18 +393,17 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   ## Delivery
 
-  defp deliver(%Pulsar.Message{} = message, {:cont, state}) do
+  defp deliver(%Pulsar.Message{} = message, state) do
     result = Dispatch.message(state, message)
     ids = List.wrap(message.message_id)
     state = track_delivery(state, ids)
 
     case result do
       {:ok, callback_state} ->
-        {:cont,
-         {:cont, %{acknowledge(state, ids, Decoder.wire_validation_error(message)) | callback_state: callback_state}}}
+        {:cont, %{acknowledge(state, ids, Decoder.wire_validation_error(message)) | callback_state: callback_state}}
 
       {:noreply, callback_state} ->
-        {:cont, {:cont, %{state | callback_state: callback_state}}}
+        {:cont, %{state | callback_state: callback_state}}
 
       # A later cumulative acknowledgement would cover this delivery. Exiting lets the broker
       # replay it when the segment reattaches, and leaves the rest of the batch unread.
