@@ -3,7 +3,8 @@ defmodule Pulsar.Broker do
 
   # One connection to one broker, as a gen_statem with :disconnected and :connected states:
   # framing, handshake and auth, request/response correlation, and reconnection with backoff.
-  # Consumers and producers registered here are monitored so they are cleaned up when they exit.
+  # Consumers, producers and scalable topic sessions registered here are monitored so they are
+  # cleaned up when they exit.
 
   @behaviour :gen_statem
 
@@ -32,12 +33,15 @@ defmodule Pulsar.Broker do
     {:buffer, <<>>},
     {:requests, %{}},
     {:actions, []},
-    {:consumers, %{}},
-    {:producers, %{}},
+    # Consumer, producer and session ids share one node-wide counter, so they never collide.
+    {:registrations, %{}},
+    # A subscribe stays here after its owner's registration goes, until it is answered or expires.
+    {:unanswered_subscribes, MapSet.new()},
     # nil until the handshake says whether this connection's broker serves scalable topics.
-    {:supports_scalable_topics, nil},
-    {:scalable_topic_sessions, %{}}
+    {:supports_scalable_topics, nil}
   ]
+
+  @typep registration_kind :: :consumer | :producer | :layout_watch | :scalable_consumer
 
   @type t :: %__MODULE__{
           name: String.t(),
@@ -62,10 +66,9 @@ defmodule Pulsar.Broker do
                | {:scalable_leave, :gen_tcp.socket() | :ssl.sslsocket(), non_neg_integer(), non_neg_integer()}, integer()}
           },
           actions: list(),
-          consumers: %{integer() => {pid(), reference()}},
-          producers: %{integer() => {pid(), reference()}},
-          supports_scalable_topics: boolean() | nil,
-          scalable_topic_sessions: %{integer() => {pid(), reference(), :watch | :subscribing | :subscribed | :closing}}
+          registrations: %{integer() => {registration_kind(), pid(), reference()}},
+          unanswered_subscribes: MapSet.t(integer()),
+          supports_scalable_topics: boolean() | nil
         }
 
   # Scoped to a single TCP connection: a frame cut in half by a dropped socket
@@ -74,11 +77,10 @@ defmodule Pulsar.Broker do
     socket: nil,
     buffer: <<>>,
     requests: %{},
-    consumers: %{},
-    producers: %{},
+    registrations: %{},
+    unanswered_subscribes: MapSet.new(),
     max_message_size: nil,
-    supports_scalable_topics: nil,
-    scalable_topic_sessions: %{}
+    supports_scalable_topics: nil
   }
 
   @client_version "Pulsar Elixir Client"
@@ -138,36 +140,6 @@ defmodule Pulsar.Broker do
   end
 
   @doc """
-  Opens a session that follows the segment layout of the scalable topic `topic`.
-
-  The broker pushes the layout to `watcher` once the session opens and again whenever it changes,
-  as `{:scalable_topic_update, broker, update}`, where `update` is a
-  `CommandScalableTopicUpdate` carrying the returned session id. A lookup the broker refuses
-  arrives the same way, with `:error` set. The session lasts as long as this connection does:
-  when it is lost, `watcher` receives `{:scalable_topic_session_lost, broker, session_id}` and
-  has to open a new one. A watcher that exits has its session closed for it.
-
-  Answers `{:error, :disconnected}` until the handshake has completed or when the request cannot be
-  sent, and `{:error, :scalable_topics_not_supported}` from a broker that does not serve scalable
-  topics.
-
-  ## Options
-
-    * `:create_if_missing` - whether the broker may create a topic that does not exist yet,
-      subject to its auto-creation policy (default: `true`)
-  """
-  @spec watch_scalable_topic(GenServer.server(), String.t(), pid(), keyword()) ::
-          {:ok, non_neg_integer()} | {:error, term()}
-  def watch_scalable_topic(broker, topic, watcher, opts \\ []) do
-    create_if_missing = Keyword.get(opts, :create_if_missing, true)
-
-    open_scalable_session(broker, watcher, %Binary.CommandScalableTopicLookup{
-      topic: topic,
-      create_if_missing: create_if_missing
-    })
-  end
-
-  @doc """
   Closes a scalable layout watch or assignment session.
   """
   @spec unwatch_scalable_topic(GenServer.server(), non_neg_integer()) :: :ok
@@ -175,9 +147,30 @@ defmodule Pulsar.Broker do
     :gen_statem.cast(broker, {:unwatch_scalable_topic, session_id})
   end
 
+  @doc """
+  Opens a scalable topic session for `owner` and returns its id. `command` is a
+  `CommandScalableTopicLookup` or a `CommandScalableTopicSubscribe`, whose ids this connection
+  fills in.
+
+  A lookup watches the topic's segment layout. The broker pushes the layout to `owner` once the
+  session opens and again whenever it changes, as `{:scalable_topic_update, broker, update}`, where
+  `update` is a `CommandScalableTopicUpdate` carrying the session id. A lookup the broker refuses
+  arrives the same way, with `:error` set.
+
+  A subscribe's `CommandScalableTopicSubscribeResponse` arrives as
+  `{:scalable_assignment, broker, session_id, response}`, and each later `ScalableConsumerAssignment`
+  as `{:scalable_assignment, broker, session_id, assignment}`. A refused subscribe ends its session.
+
+  The session lasts as long as this connection does: when it is lost, `owner` receives
+  `{:scalable_topic_session_lost, broker, session_id}` and has to open a new one. An owner that
+  exits has its session closed for it.
+
+  Answers `{:error, :disconnected}` until the handshake has completed or when the request cannot be
+  sent, and `{:error, :scalable_topics_not_supported}` from a broker that does not serve scalable
+  topics.
+  """
   @spec open_scalable_session(GenServer.server(), pid(), struct()) :: {:ok, non_neg_integer()} | {:error, term()}
   def open_scalable_session(broker, owner, command) do
-    # A caller supplies the command fields other than the connection-local ids.
     :gen_statem.call(broker, {:open_scalable_session, owner, command}, 5_000)
   end
 
@@ -261,7 +254,7 @@ defmodule Pulsar.Broker do
   @impl true
   def terminate(reason, _state, broker) do
     Logger.info(
-      "Broker #{broker.name} terminating: #{inspect(reason)}; #{map_size(broker.consumers)} consumers and #{map_size(broker.producers)} producers will observe the connection exit"
+      "Broker #{broker.name} terminating: #{inspect(reason)}; #{map_size(broker.registrations)} registrations will observe the connection exit"
     )
 
     :ok
@@ -304,15 +297,7 @@ defmodule Pulsar.Broker do
 
     fail_all_pending_requests(broker, :connection_lost)
 
-    # Exit every consumer and producer on this connection. A consumer restarts under its
-    # supervisor; a producer traps the exit and registers again, keeping what it was sending.
-    restart_consumers_and_producers(broker)
-
-    # A session lives on its connection, so its watcher opens a new one rather than restarting.
-    notify_lost_scalable_topic_sessions(broker)
-
-    # Producers outlive the connection's state, so the monitors that state held go with it.
-    release_monitors(broker)
+    notify_connection_lost(broker)
 
     actions = [{{:timeout, :reconnect}, wait, nil}]
     cleared_broker = %{reset_connection_state(broker) | prev_backoff: wait}
@@ -406,7 +391,7 @@ defmodule Pulsar.Broker do
     pending_requests = map_size(broker.requests)
 
     Logger.error(
-      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.consumers)} consumers, #{map_size(broker.producers)} producers)"
+      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.registrations)} registrations)"
     )
 
     {:next_state, :disconnected, broker}
@@ -416,7 +401,7 @@ defmodule Pulsar.Broker do
     pending_requests = map_size(broker.requests)
 
     Logger.error(
-      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.consumers)} consumers, #{map_size(broker.producers)} producers)"
+      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.registrations)} registrations)"
     )
 
     {:next_state, :disconnected, broker}
@@ -517,38 +502,17 @@ defmodule Pulsar.Broker do
     end
   end
 
-  def connected({:call, from}, {:register_consumer, consumer_id, consumer_pid}, broker) do
-    case Map.get(broker.consumers, consumer_id) do
-      {^consumer_pid, _monitor} ->
-        {:keep_state_and_data, [{:reply, from, :ok}]}
-
-      previous ->
-        if previous, do: Process.demonitor(elem(previous, 1), [:flush])
-        consumers = Map.put(broker.consumers, consumer_id, {consumer_pid, Process.monitor(consumer_pid)})
-        {:keep_state, %{broker | consumers: consumers}, [{:reply, from, :ok}]}
-    end
+  def connected({:call, from}, {:register_consumer, id, pid}, broker) do
+    {:keep_state, register(broker, :consumer, id, pid), [{:reply, from, :ok}]}
   end
 
-  def connected(:cast, {:forget_consumer, id}, broker) do
-    case Map.pop(broker.consumers, id) do
-      {nil, _consumers} ->
-        :keep_state_and_data
-
-      {{_pid, monitor}, consumers} ->
-        Process.demonitor(monitor, [:flush])
-        {:keep_state, %{broker | consumers: consumers}}
-    end
+  # A producer registers again under its id after a reconnection, on this connection or another.
+  def connected({:call, from}, {:register_producer, id, pid}, broker) do
+    {:keep_state, register(broker, :producer, id, pid), [{:reply, from, :ok}]}
   end
 
-  def connected(:cast, {:forget_producer, id}, broker) do
-    case Map.pop(broker.producers, id) do
-      {nil, _producers} ->
-        :keep_state_and_data
-
-      {{_pid, monitor}, producers} ->
-        Process.demonitor(monitor, [:flush])
-        {:keep_state, %{broker | producers: producers}}
-    end
+  def connected(:cast, {event, id}, broker) when event in [:forget_consumer, :forget_producer] do
+    {:keep_state, forget(broker, id)}
   end
 
   def connected(:cast, {:close_producer, id}, broker) do
@@ -556,29 +520,24 @@ defmodule Pulsar.Broker do
   end
 
   def connected(:info, {:DOWN, monitor_ref, :process, _pid, reason}, broker) do
-    {consumer_id, new_consumers} = remove_by_monitor_ref(broker.consumers, monitor_ref)
-    {producer_id, new_producers} = remove_by_monitor_ref(broker.producers, monitor_ref)
+    case Enum.find(broker.registrations, &match?({_id, {_kind, _pid, ^monitor_ref}}, &1)) do
+      {id, {kind, _pid, _monitor}} when kind in [:consumer, :producer] ->
+        {:keep_state, close_after_exit(broker, kind, id, reason)}
 
-    session_id =
-      Enum.find_value(broker.scalable_topic_sessions, fn
-        {id, {_owner, ^monitor_ref, _kind}} -> id
-        _session -> nil
-      end)
+      {id, _session} ->
+        {:keep_state, close_scalable_topic_session(broker, id)}
 
-    broker =
-      broker
-      |> close_after_exit(:consumer, consumer_id, reason)
-      |> close_after_exit(:producer, producer_id, reason)
-      |> close_scalable_topic_session(session_id)
-
-    {:keep_state, %{broker | consumers: new_consumers, producers: new_producers}}
+      nil ->
+        {:keep_state, broker}
+    end
   end
 
   # As in the Java client, a registration that is never answered still gets its leave.
   def connected(:info, {:expire_scalable_session, id}, broker) do
-    case Map.get(broker.scalable_topic_sessions, id) do
-      {_owner, _monitor, :closing} -> {:keep_state, unsubscribe_scalable(forget_scalable_session(broker, id), id)}
-      _session -> :keep_state_and_data
+    if MapSet.member?(broker.unanswered_subscribes, id) do
+      {:keep_state, unsubscribe_scalable(answered(broker, id), id)}
+    else
+      :keep_state_and_data
     end
   end
 
@@ -608,8 +567,14 @@ defmodule Pulsar.Broker do
 
     case send_command_internal(command, broker) do
       {:ok, broker} ->
-        sessions = Map.put(broker.scalable_topic_sessions, id, {owner, Process.monitor(owner), kind})
-        {:keep_state, %{broker | scalable_topic_sessions: sessions}, [{:reply, from, {:ok, id}}]}
+        broker = register(broker, kind, id, owner)
+
+        broker =
+          if kind == :scalable_consumer,
+            do: update_in(broker.unanswered_subscribes, &MapSet.put(&1, id)),
+            else: broker
+
+        {:keep_state, broker, [{:reply, from, {:ok, id}}]}
 
       {{:error, _reason}, broker} ->
         {:keep_state, broker, [{:reply, from, {:error, :disconnected}}]}
@@ -618,20 +583,6 @@ defmodule Pulsar.Broker do
 
   def connected(:cast, {:unwatch_scalable_topic, session_id}, broker) do
     {:keep_state, close_scalable_topic_session(broker, session_id)}
-  end
-
-  # A producer registers again under its id after a reconnection, on this connection or another.
-  def connected({:call, from}, {:register_producer, producer_id, producer_pid}, broker) do
-    case Map.get(broker.producers, producer_id) do
-      {^producer_pid, _monitor} ->
-        {:keep_state_and_data, [{:reply, from, :ok}]}
-
-      previous ->
-        if previous, do: Process.demonitor(elem(previous, 1), [:flush])
-        producers = Map.put(broker.producers, producer_id, {producer_pid, Process.monitor(producer_pid)})
-        Logger.debug("Registered producer #{producer_id} and monitoring process")
-        {:keep_state, %{broker | producers: producers}, [{:reply, from, :ok}]}
-    end
   end
 
   def connected(:cast, {:send_command, command}, broker) do
@@ -745,15 +696,11 @@ defmodule Pulsar.Broker do
   end
 
   def connected({:call, from}, :get_consumers, broker) do
-    consumers = Map.new(broker.consumers, fn {id, {pid, _ref}} -> {id, pid} end)
-    actions = [{:reply, from, consumers}]
-    {:keep_state, broker, actions}
+    {:keep_state_and_data, [{:reply, from, registered(broker, :consumer)}]}
   end
 
   def connected({:call, from}, :get_producers, broker) do
-    producers = Map.new(broker.producers, fn {id, {pid, _ref}} -> {id, pid} end)
-    actions = [{:reply, from, producers}]
-    {:keep_state, broker, actions}
+    {:keep_state_and_data, [{:reply, from, registered(broker, :producer)}]}
   end
 
   def connected({:call, from}, :get_max_message_size, broker) do
@@ -831,103 +778,102 @@ defmodule Pulsar.Broker do
          {%Binary.CommandMessage{consumer_id: consumer_id} = command, metadata, payload, broker_metadata},
          broker
        ) do
-    case Map.get(broker.consumers, consumer_id) do
-      nil ->
-        Logger.warning("Received message for unknown consumer #{consumer_id}")
+    case Map.get(broker.registrations, consumer_id) do
+      {:consumer, consumer_pid, _monitor} ->
+        send(consumer_pid, {:broker_message, {command, metadata, payload, broker_metadata}})
         :keep_state_and_data
 
-      {consumer_pid, _monitor_ref} ->
-        send(consumer_pid, {:broker_message, {command, metadata, payload, broker_metadata}})
+      _registration ->
+        Logger.warning("Received message for unknown consumer #{consumer_id}")
         :keep_state_and_data
     end
   end
 
   defp handle_command({:invalid, %Binary.CommandMessage{consumer_id: consumer_id} = command, bytes, reason}, broker) do
-    case Map.get(broker.consumers, consumer_id) do
-      nil ->
-        Logger.warning("Received #{reason} for unknown consumer #{consumer_id}")
-        :keep_state_and_data
-
-      {consumer_pid, _monitor_ref} ->
+    case Map.get(broker.registrations, consumer_id) do
+      {:consumer, consumer_pid, _monitor} ->
         Logger.warning("Message for consumer #{consumer_id} failed validation: #{reason}")
 
         send(consumer_pid, {:broker_message, {:invalid, command, bytes, reason}})
+        :keep_state_and_data
+
+      _registration ->
+        Logger.warning("Received #{reason} for unknown consumer #{consumer_id}")
         :keep_state_and_data
     end
   end
 
   defp handle_command(%Binary.CommandCloseConsumer{consumer_id: consumer_id} = command, broker) do
-    case Map.get(broker.consumers, consumer_id) do
-      nil ->
-        Logger.warning("Received close command for unknown consumer #{consumer_id}")
-        :keep_state_and_data
-
-      {consumer_pid, _monitor_ref} ->
+    case Map.get(broker.registrations, consumer_id) do
+      {:consumer, consumer_pid, _monitor} ->
         Logger.warning("Broker requested consumer #{consumer_id} closure")
 
         send(consumer_pid, {:broker_message, command})
+        :keep_state_and_data
+
+      _registration ->
+        Logger.warning("Received close command for unknown consumer #{consumer_id}")
         :keep_state_and_data
     end
   end
 
   defp handle_command(%Binary.CommandActiveConsumerChange{consumer_id: consumer_id} = command, broker) do
-    case Map.get(broker.consumers, consumer_id) do
-      nil ->
-        Logger.warning("Received active consumer change for unknown consumer #{consumer_id}")
+    case Map.get(broker.registrations, consumer_id) do
+      {:consumer, consumer_pid, _monitor} ->
+        send(consumer_pid, {:broker_message, command})
         :keep_state_and_data
 
-      {consumer_pid, _monitor_ref} ->
-        send(consumer_pid, {:broker_message, command})
+      _registration ->
+        Logger.warning("Received active consumer change for unknown consumer #{consumer_id}")
         :keep_state_and_data
     end
   end
 
-  # Informational, so an unknown consumer is only worth a debug line: nothing to clean up.
-  defp handle_command(%Binary.CommandReachedEndOfTopic{consumer_id: consumer_id}, %__MODULE__{consumers: consumers})
-       when not is_map_key(consumers, consumer_id) do
-    Logger.debug("Received end of topic for unknown consumer #{consumer_id}")
-    :keep_state_and_data
-  end
-
   defp handle_command(%Binary.CommandReachedEndOfTopic{consumer_id: consumer_id} = command, broker) do
-    {consumer_pid, _monitor_ref} = Map.fetch!(broker.consumers, consumer_id)
-    send(consumer_pid, {:broker_message, command})
+    case Map.get(broker.registrations, consumer_id) do
+      {:consumer, consumer_pid, _monitor} ->
+        send(consumer_pid, {:broker_message, command})
+
+      # Informational, so an unknown consumer is only worth a debug line: nothing to clean up.
+      _registration ->
+        Logger.debug("Received end of topic for unknown consumer #{consumer_id}")
+    end
 
     :keep_state_and_data
   end
 
   defp handle_command(%Binary.CommandCloseProducer{producer_id: producer_id} = command, broker) do
-    case Map.get(broker.producers, producer_id) do
-      nil ->
-        Logger.warning("Received close command for unknown producer #{producer_id}")
-        :keep_state_and_data
-
-      {producer_pid, _monitor_ref} ->
+    case Map.get(broker.registrations, producer_id) do
+      {:producer, producer_pid, _monitor} ->
         Logger.warning("Broker requested producer #{producer_id} closure")
         send(producer_pid, {:broker_message, command, self()})
+        :keep_state_and_data
+
+      _registration ->
+        Logger.warning("Received close command for unknown producer #{producer_id}")
         :keep_state_and_data
     end
   end
 
   defp handle_command(%Binary.CommandSendReceipt{producer_id: producer_id} = receipt, broker) do
-    case Map.get(broker.producers, producer_id) do
-      {producer_pid, _ref} ->
+    case Map.get(broker.registrations, producer_id) do
+      {:producer, producer_pid, _monitor} ->
         send(producer_pid, {:send_receipt, receipt})
         :keep_state_and_data
 
-      nil ->
+      _registration ->
         Logger.warning("Received send receipt for unknown producer #{producer_id}")
         :keep_state_and_data
     end
   end
 
   defp handle_command(%Binary.CommandSendError{producer_id: producer_id} = error, broker) do
-    case Map.get(broker.producers, producer_id) do
-      {producer_pid, _ref} ->
+    case Map.get(broker.registrations, producer_id) do
+      {:producer, producer_pid, _monitor} ->
         send(producer_pid, {:send_error, error, self()})
         :keep_state_and_data
 
-      nil ->
+      _registration ->
         Logger.warning("Received send error for unknown producer #{producer_id}")
         :keep_state_and_data
     end
@@ -943,9 +889,8 @@ defmodule Pulsar.Broker do
       new_broker = reply_to_request(broker, request_id, {:ok, command})
       {:keep_state, new_broker}
     else
-      Enum.each(broker.producers, fn {_id, {producer_pid, _ref}} ->
-        send(producer_pid, {:broker_message, command})
-      end)
+      for {_id, {:producer, producer_pid, _monitor}} <- broker.registrations,
+          do: send(producer_pid, {:broker_message, command})
 
       :keep_state_and_data
     end
@@ -958,8 +903,8 @@ defmodule Pulsar.Broker do
   end
 
   defp handle_command(%Binary.CommandScalableTopicUpdate{session_id: session_id} = update, broker) do
-    case Map.get(broker.scalable_topic_sessions, session_id) do
-      {watcher, _monitor_ref, :watch} ->
+    case Map.get(broker.registrations, session_id) do
+      {:layout_watch, watcher, _monitor} ->
         send(watcher, {:scalable_topic_update, self(), update})
 
       _session ->
@@ -970,33 +915,24 @@ defmodule Pulsar.Broker do
   end
 
   defp handle_command(%Binary.CommandScalableTopicSubscribeResponse{request_id: id} = response, broker) do
-    case Map.get(broker.scalable_topic_sessions, id) do
-      {owner, monitor, :subscribing} ->
+    case {MapSet.member?(broker.unanswered_subscribes, id), Map.get(broker.registrations, id)} do
+      {true, {:scalable_consumer, owner, _monitor}} ->
         send(owner, {:scalable_assignment, self(), id, response})
+        broker = answered(broker, id)
+        {:keep_state, if(is_nil(response.error), do: broker, else: forget(broker, id))}
 
-        if is_nil(response.error) do
-          sessions = Map.put(broker.scalable_topic_sessions, id, {owner, monitor, :subscribed})
-          {:keep_state, %{broker | scalable_topic_sessions: sessions}}
-        else
-          Process.demonitor(monitor, [:flush])
-          {:keep_state, forget_scalable_session(broker, id)}
-        end
+      {true, nil} ->
+        {:keep_state, unsubscribe_scalable(answered(broker, id), id)}
 
-      {_owner, _monitor, :closing} ->
-        {:keep_state, unsubscribe_scalable(forget_scalable_session(broker, id), id)}
-
-      _session ->
+      {false, _registration} ->
         :keep_state_and_data
     end
   end
 
   defp handle_command(%Binary.CommandScalableTopicAssignmentUpdate{consumer_id: id, assignment: assignment}, broker) do
-    case Map.get(broker.scalable_topic_sessions, id) do
-      {owner, _monitor, :subscribed} ->
-        send(owner, {:scalable_assignment, self(), id, assignment})
-
-      _session ->
-        :ok
+    with {:scalable_consumer, owner, _monitor} <- Map.get(broker.registrations, id),
+         false <- MapSet.member?(broker.unanswered_subscribes, id) do
+      send(owner, {:scalable_assignment, self(), id, assignment})
     end
 
     :keep_state_and_data
@@ -1016,24 +952,18 @@ defmodule Pulsar.Broker do
     Enum.reject(socket_opts, &match?({key, _value} when key in @ssl_only_opts, &1))
   end
 
-  defp restart_consumers_and_producers(broker) do
-    Enum.each(broker.consumers, fn {consumer_id, {consumer_pid, _monitor_ref}} ->
-      if Process.alive?(consumer_pid) do
-        Logger.debug("Restarting consumer #{consumer_id}")
-        Process.exit(consumer_pid, :broker_disconnected)
-      end
-    end)
+  # A consumer stops on the exit and restarts under its supervisor; a producer traps it and
+  # registers again, keeping what it was sending. A session lives on its connection, so its owner
+  # opens a new one.
+  defp notify_connection_lost(broker) do
+    for {id, {kind, pid, monitor}} <- broker.registrations do
+      Process.demonitor(monitor, [:flush])
 
-    Enum.each(broker.producers, fn {producer_id, {producer_pid, _monitor_ref}} ->
-      if Process.alive?(producer_pid) do
-        Logger.debug("Restarting producer #{producer_id}")
-        Process.exit(producer_pid, :broker_disconnected)
+      case kind do
+        kind when kind in [:consumer, :producer] -> Process.exit(pid, :broker_disconnected)
+        _session -> send(pid, {:scalable_topic_session_lost, self(), id})
       end
-    end)
-
-    Logger.info(
-      "Restarted #{map_size(broker.consumers)} consumers and #{map_size(broker.producers)} producers due to broker disconnect"
-    )
+    end
   end
 
   defp cleanup_stale_requests(broker) do
@@ -1061,11 +991,6 @@ defmodule Pulsar.Broker do
     Enum.each(broker.requests, fn {_request_id, {from, _timestamp}} ->
       reply_to_caller(from, {:error, reason})
     end)
-  end
-
-  defp release_monitors(broker) do
-    for {_id, {_pid, monitor}} <- Map.merge(broker.consumers, broker.producers),
-        do: Process.demonitor(monitor, [:flush])
   end
 
   defp reset_connection_state(broker) do
@@ -1145,14 +1070,38 @@ defmodule Pulsar.Broker do
     _ -> :ok
   end
 
+  defp register(broker, kind, id, pid) do
+    case Map.get(broker.registrations, id) do
+      {^kind, ^pid, _monitor} ->
+        broker
+
+      previous ->
+        if previous, do: Process.demonitor(elem(previous, 2), [:flush])
+        put_in(broker.registrations[id], {kind, pid, Process.monitor(pid)})
+    end
+  end
+
+  defp forget(broker, id) do
+    case Map.pop(broker.registrations, id) do
+      {{_kind, _pid, monitor}, registrations} ->
+        Process.demonitor(monitor, [:flush])
+        %{broker | registrations: registrations}
+
+      {nil, _registrations} ->
+        broker
+    end
+  end
+
+  defp registered(broker, kind) do
+    for {id, {^kind, pid, _monitor}} <- broker.registrations, into: %{}, do: {id, pid}
+  end
+
   # A registered consumer or producer that exits owes the server a close. A failed send is
   # dropped rather than retried: the entry goes either way, so a reconnect never carries a stale one.
-  defp close_after_exit(broker, _kind, nil, _reason), do: broker
-
   defp close_after_exit(broker, kind, id, reason) do
     label = label(kind)
     Logger.info("#{label} #{id} exited: #{inspect(reason)}, sending Close#{label} to server")
-    send_close(broker, kind, id)
+    send_close(forget(broker, id), kind, id)
   end
 
   # Nobody waits for the answer. Registering the request anyway keeps one bookkeeping path: the
@@ -1183,38 +1132,37 @@ defmodule Pulsar.Broker do
   end
 
   defp scalable_session_command(%Binary.CommandScalableTopicLookup{} = command, id) do
-    {%{command | session_id: id}, :watch}
+    {%{command | session_id: id}, :layout_watch}
   end
 
   defp scalable_session_command(%Binary.CommandScalableTopicSubscribe{} = command, id) do
-    {%{command | consumer_id: id, request_id: id}, :subscribing}
+    {%{command | consumer_id: id, request_id: id}, :scalable_consumer}
   end
 
   defp close_scalable_topic_session(broker, id) do
-    case Map.get(broker.scalable_topic_sessions, id) do
-      {_, monitor, :watch} ->
-        Process.demonitor(monitor, [:flush])
-        send_scalable_close(forget_scalable_session(broker, id), %Binary.CommandScalableTopicClose{session_id: id})
+    case Map.get(broker.registrations, id) do
+      {:layout_watch, _owner, _monitor} ->
+        send_scalable_close(forget(broker, id), %Binary.CommandScalableTopicClose{session_id: id})
 
-      # An unsubscribe sent now could overtake the registration and leave it behind, so it
-      # is sent on the subscribe response, or at the request timeout if none comes.
-      {owner, monitor, :subscribing} ->
-        Process.demonitor(monitor, [:flush])
-        Process.send_after(self(), {:expire_scalable_session, id}, broker.request_timeout)
-        %{broker | scalable_topic_sessions: Map.put(broker.scalable_topic_sessions, id, {owner, monitor, :closing})}
+      # An unsubscribe sent before the subscribe is answered could overtake the registration and
+      # leave it behind, so it is sent on the subscribe response, or at the request timeout if
+      # none comes.
+      {:scalable_consumer, _owner, _monitor} ->
+        broker = forget(broker, id)
 
-      {_, monitor, :subscribed} ->
-        Process.demonitor(monitor, [:flush])
-        unsubscribe_scalable(forget_scalable_session(broker, id), id)
+        if MapSet.member?(broker.unanswered_subscribes, id) do
+          Process.send_after(self(), {:expire_scalable_session, id}, broker.request_timeout)
+          broker
+        else
+          unsubscribe_scalable(broker, id)
+        end
 
-      _session ->
+      _registration ->
         broker
     end
   end
 
-  defp forget_scalable_session(broker, id) do
-    %{broker | scalable_topic_sessions: Map.delete(broker.scalable_topic_sessions, id)}
-  end
+  defp answered(broker, id), do: update_in(broker.unanswered_subscribes, &MapSet.delete(&1, id))
 
   # A clean leave lets the controller rebalance at once. The broker keeps a registration whose
   # leave fails and expects the leave to be retried, so it is retried on this connection until
@@ -1254,24 +1202,6 @@ defmodule Pulsar.Broker do
       {{:error, reason}, broker} ->
         Logger.warning("Failed to send #{inspect(command.__struct__)}: #{inspect(reason)}")
         broker
-    end
-  end
-
-  defp notify_lost_scalable_topic_sessions(broker) do
-    Enum.each(broker.scalable_topic_sessions, fn
-      {_id, {_owner, _monitor, :closing}} ->
-        :ok
-
-      {id, {owner, monitor, _kind}} ->
-        Process.demonitor(monitor, [:flush])
-        send(owner, {:scalable_topic_session_lost, self(), id})
-    end)
-  end
-
-  defp remove_by_monitor_ref(map, monitor_ref) do
-    case Enum.find(map, fn {_id, {_pid, ref}} -> ref == monitor_ref end) do
-      nil -> {nil, map}
-      {id, _entry} -> {id, Map.delete(map, id)}
     end
   end
 end
