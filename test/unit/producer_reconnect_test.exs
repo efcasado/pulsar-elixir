@@ -37,7 +37,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
 
     test "ignores a close forwarded by a connection it is not attached to", ctx do
-      old_connection = %Broker{producers: %{ctx.state.producer_id => {self(), make_ref()}}}
+      old_connection = %Broker{registrations: %{ctx.state.producer_id => {:producer, self(), make_ref()}}}
       close = %Binary.CommandCloseProducer{producer_id: ctx.state.producer_id}
       capture_log(fn -> Broker.connected(:internal, {:command, close}, old_connection) end)
       assert_received forwarded
@@ -138,7 +138,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
 
     test "from a connection it is not attached to changes nothing", ctx do
-      old_connection = %Broker{producers: %{ctx.state.producer_id => {self(), make_ref()}}}
+      old_connection = %Broker{registrations: %{ctx.state.producer_id => {:producer, self(), make_ref()}}}
 
       error = %Binary.CommandSendError{
         producer_id: ctx.state.producer_id,

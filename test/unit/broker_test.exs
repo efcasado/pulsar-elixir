@@ -72,8 +72,6 @@ defmodule Pulsar.BrokerTest do
       buffer: {<<0, 0, 0, 99>>, [], 4},
       prev_backoff: 0,
       requests: %{},
-      consumers: %{},
-      producers: %{},
       max_frame_size: 5_000_000
     }
 
@@ -114,13 +112,14 @@ defmodule Pulsar.BrokerTest do
       buffer: <<>>,
       prev_backoff: 0,
       requests: %{},
-      consumers: %{},
-      producers: %{1 => {producer, monitor}},
+      registrations: %{1 => {:producer, producer, monitor}},
       max_frame_size: 5_000_000
     }
 
-    assert {:keep_state, %Broker{producers: producers}, _actions} = Broker.disconnected(:enter, :connected, broker)
-    assert producers == %{}
+    assert {:keep_state, %Broker{registrations: registrations}, _actions} =
+             Broker.disconnected(:enter, :connected, broker)
+
+    assert registrations == %{}
 
     Process.exit(producer, :kill)
     refute_receive {:DOWN, ^monitor, :process, ^producer, _reason}, 100
@@ -147,8 +146,7 @@ defmodule Pulsar.BrokerTest do
     producer = start_supervised!(%{id: :broker_producer, start: {Agent, :start_link, [fn -> :producer end]}})
 
     broker = %Broker{
-      consumers: %{1 => {consumer, make_ref()}},
-      producers: %{2 => {producer, make_ref()}}
+      registrations: %{1 => {:consumer, consumer, make_ref()}, 2 => {:producer, producer, make_ref()}}
     }
 
     assert Broker.terminate(:normal, :connected, broker) == :ok
@@ -161,6 +159,34 @@ defmodule Pulsar.BrokerTest do
 
   defp down(broker, monitor_ref, pid \\ self()) do
     Broker.connected(:info, {:DOWN, monitor_ref, :process, pid, :shutdown}, broker)
+  end
+
+  defp subscribe(broker, server) do
+    command = %Proto.CommandScalableTopicSubscribe{
+      topic: "topic://public/default/t",
+      subscription: "sub",
+      consumer_name: "stream",
+      consumer_type: :STREAM
+    }
+
+    broker = %{broker | request_timeout: 100}
+
+    assert {:keep_state, broker, [{:reply, :from, {:ok, id}}]} =
+             Broker.connected({:call, :from}, {:open_scalable_session, self(), command}, broker)
+
+    assert {:ok, %Proto.CommandScalableTopicSubscribe{consumer_id: ^id}} = read_command(server)
+
+    {broker, id}
+  end
+
+  defp exit_while_subscribing(broker, server) do
+    {broker, id} = subscribe(broker, server)
+
+    %{^id => {:scalable_consumer, _owner, monitor}} = broker.registrations
+    assert {:keep_state, broker} = down(broker, monitor)
+    assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
+
+    {broker, id}
   end
 
   defp age_requests(broker, by) do
@@ -211,17 +237,17 @@ defmodule Pulsar.BrokerTest do
 
   test "closes a producer on the server and keeps it registered" do
     {client, server} = socket_pair()
-    registration = {self(), make_ref()}
-    broker = %Broker{socket_module: :gen_tcp, socket: client, producers: %{3 => registration}}
+    registration = {:producer, self(), make_ref()}
+    broker = %Broker{socket_module: :gen_tcp, socket: client, registrations: %{3 => registration}}
 
     assert {:keep_state, updated} = Broker.connected(:cast, {:close_producer, 3}, broker)
-    assert updated.producers == %{3 => registration}
+    assert updated.registrations == %{3 => registration}
     assert {:ok, %Proto.CommandCloseProducer{producer_id: 3, request_id: request_id}} = read_command(server)
     assert %{^request_id => {:closed, _sent_at}} = updated.requests
   end
 
   test "tells a producer which connection forwards its close" do
-    broker = %Broker{producers: %{3 => {self(), make_ref()}}}
+    broker = %Broker{registrations: %{3 => {:producer, self(), make_ref()}}}
     command = %Proto.CommandCloseProducer{producer_id: 3}
     connection = self()
 
@@ -240,49 +266,47 @@ defmodule Pulsar.BrokerTest do
 
     test "closes the consumer it was registered as", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      broker = %{broker | consumers: %{7 => {self(), monitor_ref}}}
+      broker = %{broker | registrations: %{7 => {:consumer, self(), monitor_ref}}}
 
       {result, log} = with_log(fn -> down(broker, monitor_ref) end)
 
       assert {:keep_state, updated} = result
-      assert updated.consumers == %{}
+      assert updated.registrations == %{}
       assert {:ok, %Proto.CommandCloseConsumer{consumer_id: 7}} = read_command(server)
       assert log =~ "Consumer 7 exited: :shutdown, sending CloseConsumer to server"
     end
 
     test "closes the producer it was registered as", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      broker = %{broker | producers: %{3 => {self(), monitor_ref}}}
+      broker = %{broker | registrations: %{3 => {:producer, self(), monitor_ref}}}
 
       {result, log} = with_log(fn -> down(broker, monitor_ref) end)
 
       assert {:keep_state, updated} = result
-      assert updated.producers == %{}
+      assert updated.registrations == %{}
       assert {:ok, %Proto.CommandCloseProducer{producer_id: 3}} = read_command(server)
       assert log =~ "Producer 3 exited: :shutdown, sending CloseProducer to server"
     end
 
     test "leaves the other registrations alone when a consumer exits", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      sibling = {spawn(fn -> :ok end), make_ref()}
-      producer = {spawn(fn -> :ok end), make_ref()}
-      broker = %{broker | consumers: %{7 => {self(), monitor_ref}, 8 => sibling}, producers: %{3 => producer}}
+      sibling = {:consumer, spawn(fn -> :ok end), make_ref()}
+      producer = {:producer, spawn(fn -> :ok end), make_ref()}
+      broker = %{broker | registrations: %{7 => {:consumer, self(), monitor_ref}, 8 => sibling, 3 => producer}}
 
       assert {:keep_state, updated} = down(broker, monitor_ref)
-      assert updated.consumers == %{8 => sibling}
-      assert updated.producers == %{3 => producer}
+      assert updated.registrations == %{8 => sibling, 3 => producer}
       assert {:ok, %Proto.CommandCloseConsumer{consumer_id: 7}} = read_command(server)
     end
 
     test "leaves the other registrations alone when a producer exits", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      sibling = {spawn(fn -> :ok end), make_ref()}
-      consumer = {spawn(fn -> :ok end), make_ref()}
-      broker = %{broker | producers: %{3 => {self(), monitor_ref}, 4 => sibling}, consumers: %{7 => consumer}}
+      sibling = {:producer, spawn(fn -> :ok end), make_ref()}
+      consumer = {:consumer, spawn(fn -> :ok end), make_ref()}
+      broker = %{broker | registrations: %{3 => {:producer, self(), monitor_ref}, 4 => sibling, 7 => consumer}}
 
       assert {:keep_state, updated} = down(broker, monitor_ref)
-      assert updated.producers == %{4 => sibling}
-      assert updated.consumers == %{7 => consumer}
+      assert updated.registrations == %{4 => sibling, 7 => consumer}
       assert {:ok, %Proto.CommandCloseProducer{producer_id: 3}} = read_command(server)
     end
 
@@ -300,18 +324,18 @@ defmodule Pulsar.BrokerTest do
       :ok = :gen_tcp.close(broker.socket)
 
       monitor_ref = make_ref()
-      broker = %{broker | consumers: %{7 => {self(), monitor_ref}}}
+      broker = %{broker | registrations: %{7 => {:consumer, self(), monitor_ref}}}
 
       {result, log} = with_log(fn -> down(broker, monitor_ref) end)
 
       assert {:keep_state, updated} = result
-      assert updated.consumers == %{}
+      assert updated.registrations == %{}
       assert log =~ "Failed to send CloseConsumer for consumer 7"
     end
 
     test "registers the close so its reply is not reported as unmatched", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      broker = %{broker | consumers: %{7 => {self(), monitor_ref}}}
+      broker = %{broker | registrations: %{7 => {:consumer, self(), monitor_ref}}}
 
       assert {:keep_state, updated} = down(broker, monitor_ref)
       assert {:ok, %Proto.CommandCloseConsumer{request_id: request_id}} = read_command(server)
@@ -328,8 +352,8 @@ defmodule Pulsar.BrokerTest do
 
     test "lets the sweeper time out a close the server never acknowledged", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      consumers = %{7 => {dead_pid(), monitor_ref}}
-      broker = %{broker | consumers: consumers, request_timeout: 1_000, cleanup_interval: 60_000}
+      registrations = %{7 => {:consumer, dead_pid(), monitor_ref}}
+      broker = %{broker | registrations: registrations, request_timeout: 1_000, cleanup_interval: 60_000}
 
       assert {:keep_state, pending} = down(broker, monitor_ref, dead_pid())
       assert {:ok, %Proto.CommandCloseConsumer{}} = read_command(server)
@@ -355,7 +379,7 @@ defmodule Pulsar.BrokerTest do
   end
 
   test "tells a producer which connection forwards its send error" do
-    broker = %Broker{producers: %{3 => {self(), make_ref()}}}
+    broker = %Broker{registrations: %{3 => {:producer, self(), make_ref()}}}
     error = %Proto.CommandSendError{producer_id: 3, sequence_id: 1, error: :PersistenceError}
     connection = self()
 
@@ -365,7 +389,7 @@ defmodule Pulsar.BrokerTest do
 
   describe "reaching the end of a terminated topic" do
     test "hands the command to the consumer it names" do
-      broker = %Broker{consumers: %{7 => {self(), make_ref()}}}
+      broker = %Broker{registrations: %{7 => {:consumer, self(), make_ref()}}}
       command = %Proto.CommandReachedEndOfTopic{consumer_id: 7}
 
       assert :keep_state_and_data = Broker.connected(:internal, {:command, command}, broker)
@@ -373,7 +397,7 @@ defmodule Pulsar.BrokerTest do
     end
 
     test "drops it for a consumer that has already gone" do
-      broker = %Broker{consumers: %{}}
+      broker = %Broker{}
       command = %Proto.CommandReachedEndOfTopic{consumer_id: 7}
 
       assert :keep_state_and_data = Broker.connected(:internal, {:command, command}, broker)
@@ -429,7 +453,7 @@ defmodule Pulsar.BrokerTest do
       assert {:keep_state, broker, [{:reply, :from, {:error, :disconnected}}]} =
                Broker.connected({:call, :from}, call, broker)
 
-      assert broker.scalable_topic_sessions == %{}
+      assert broker.registrations == %{}
       assert Pulsar.Backoff.retryable?(:disconnected)
     end
 
@@ -470,7 +494,7 @@ defmodule Pulsar.BrokerTest do
       assert_receive {:scalable_assignment, _broker, ^id, ^assignment}
 
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
-      assert broker.scalable_topic_sessions == %{}
+      assert broker.registrations == %{}
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id, request_id: request}} = read_command(server)
 
       assert {:keep_state, broker} =
@@ -484,7 +508,7 @@ defmodule Pulsar.BrokerTest do
       server: server
     } do
       id = 7
-      broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :subscribed}}}
+      broker = %{broker | registrations: %{id => {:scalable_consumer, self(), make_ref()}}}
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id, request_id: request}} = read_command(server)
 
@@ -509,7 +533,7 @@ defmodule Pulsar.BrokerTest do
 
     test "stops retrying a clean leave once the controller has moved", %{broker: broker, server: server} do
       id = 7
-      broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :subscribed}}}
+      broker = %{broker | registrations: %{id => {:scalable_consumer, self(), make_ref()}}}
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{request_id: request}} = read_command(server)
 
@@ -529,7 +553,14 @@ defmodule Pulsar.BrokerTest do
       server: server
     } do
       id = 7
-      broker = %{broker | request_timeout: 1_000, scalable_topic_sessions: %{id => {self(), make_ref(), :subscribing}}}
+
+      broker = %{
+        broker
+        | request_timeout: 1_000,
+          registrations: %{id => {:scalable_consumer, self(), make_ref()}},
+          unanswered_subscribes: MapSet.new([id])
+      }
+
       assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
       assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
 
@@ -537,7 +568,7 @@ defmodule Pulsar.BrokerTest do
       response = %Proto.CommandScalableTopicSubscribeResponse{request_id: id, assignment: assignment}
       assert {:keep_state, broker} = Broker.connected(:internal, {:command, response}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
-      assert broker.scalable_topic_sessions == %{}
+      assert broker.registrations == %{}
     end
 
     test "leaves at the request timeout when an in-flight registration is never answered", %{
@@ -545,12 +576,76 @@ defmodule Pulsar.BrokerTest do
       server: server
     } do
       id = 7
-      broker = %{broker | scalable_topic_sessions: %{id => {self(), make_ref(), :closing}}}
+      broker = %{broker | unanswered_subscribes: MapSet.new([id])}
       assert {:keep_state, broker} = Broker.connected(:info, {:expire_scalable_session, id}, broker)
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
-      assert broker.scalable_topic_sessions == %{}
+      assert broker.unanswered_subscribes == MapSet.new()
 
       assert :keep_state_and_data = Broker.connected(:info, {:expire_scalable_session, id}, broker)
+    end
+
+    test "starts a leave's expiry when its owner exits, not when it subscribes", %{broker: broker, server: server} do
+      {broker, id} = subscribe(broker, server)
+      refute_receive {:expire_scalable_session, ^id}, 2 * broker.request_timeout
+
+      %{^id => {:scalable_consumer, _owner, monitor}} = broker.registrations
+      left_at = System.monotonic_time(:millisecond)
+      assert {:keep_state, _broker} = down(broker, monitor)
+
+      assert_receive {:expire_scalable_session, ^id}, 1_000
+      assert System.monotonic_time(:millisecond) - left_at >= broker.request_timeout
+    end
+
+    test "leaves once, on the answer, when the owner exits during its registration", %{broker: broker, server: server} do
+      {broker, id} = exit_while_subscribing(broker, server)
+
+      response = %Proto.CommandScalableTopicSubscribeResponse{
+        request_id: id,
+        assignment: %Proto.ScalableConsumerAssignment{}
+      }
+
+      assert {:keep_state, broker} = Broker.connected(:internal, {:command, response}, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+      refute_received {:scalable_assignment, _broker, ^id, _response}
+
+      assert_receive {:expire_scalable_session, ^id} = expiry, 1_000
+      assert :keep_state_and_data = Broker.connected(:info, expiry, broker)
+      assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
+    end
+
+    test "leaves once, at the timeout, when the owner exits during a registration never answered", %{
+      broker: broker,
+      server: server
+    } do
+      {broker, id} = exit_while_subscribing(broker, server)
+
+      assert_receive {:expire_scalable_session, ^id} = expiry, 1_000
+      assert {:keep_state, broker} = Broker.connected(:info, expiry, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+
+      response = %Proto.CommandScalableTopicSubscribeResponse{
+        request_id: id,
+        assignment: %Proto.ScalableConsumerAssignment{}
+      }
+
+      assert :keep_state_and_data = Broker.connected(:internal, {:command, response}, broker)
+      assert {:error, :timeout} = :gen_tcp.recv(server, 0, 100)
+      refute_received {:scalable_assignment, _broker, ^id, _response}
+    end
+
+    test "retries a clean leave the broker never answers", %{broker: broker, server: server} do
+      id = 7
+      broker = %{broker | request_timeout: 1_000, registrations: %{id => {:scalable_consumer, self(), make_ref()}}}
+      assert {:keep_state, broker} = Broker.connected(:cast, {:unwatch_scalable_topic, id}, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
+
+      {{:keep_state, broker, _actions}, _log} =
+        with_log(fn -> Broker.connected({:timeout, :cleanup_stale_requests}, nil, age_requests(broker, 60_000)) end)
+
+      socket = broker.socket
+      assert_receive {:retry_scalable_leave, {^socket, ^id, _backoff}} = retry, 1_000
+      assert {:keep_state, _broker} = Broker.connected(:info, retry, broker)
+      assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
     end
 
     test "drops an update for a session it does not know" do
@@ -561,29 +656,29 @@ defmodule Pulsar.BrokerTest do
     end
 
     test "closes a session on request", %{broker: broker, server: server} do
-      broker = %{broker | scalable_topic_sessions: %{7 => {self(), make_ref(), :watch}}}
+      broker = %{broker | registrations: %{7 => {:layout_watch, self(), make_ref()}}}
 
       assert {:keep_state, updated} = Broker.connected(:cast, {:unwatch_scalable_topic, 7}, broker)
-      assert updated.scalable_topic_sessions == %{}
+      assert updated.registrations == %{}
       assert {:ok, %Proto.CommandScalableTopicClose{session_id: 7}} = read_command(server)
     end
 
     test "closes the session of a watcher that exits", %{broker: broker, server: server} do
       monitor_ref = make_ref()
-      broker = %{broker | scalable_topic_sessions: %{7 => {self(), monitor_ref, :watch}}}
+      broker = %{broker | registrations: %{7 => {:layout_watch, self(), monitor_ref}}}
 
       assert {:keep_state, updated} = down(broker, monitor_ref)
-      assert updated.scalable_topic_sessions == %{}
+      assert updated.registrations == %{}
       assert {:ok, %Proto.CommandScalableTopicClose{session_id: 7}} = read_command(server)
     end
 
     test "tells each watcher its session is lost when the connection goes", %{broker: broker} do
-      broker = %{broker | scalable_topic_sessions: %{7 => {self(), Process.monitor(self()), :watch}}}
+      broker = %{broker | registrations: %{7 => {:layout_watch, self(), Process.monitor(self())}}}
 
       {result, _log} = with_log(fn -> Broker.disconnected(:enter, :connected, broker) end)
 
       assert {:keep_state, cleared, _actions} = result
-      assert cleared.scalable_topic_sessions == %{}
+      assert cleared.registrations == %{}
       assert cleared.supports_scalable_topics == nil
       assert_receive {:scalable_topic_session_lost, _broker, 7}
     end
