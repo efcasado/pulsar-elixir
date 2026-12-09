@@ -756,9 +756,8 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # Registered on another connection after a send error, it closes its producer on the one it
-  # left. That connection forwards the receipts still on their way ahead of the close's answer, so
-  # resuming answers what that broker stored rather than sending it again.
+  # The connection it left forwards the receipts still on their way ahead of the answer to its
+  # close, so resuming answers what that broker stored rather than sending it again.
   defp leave_previous_connection(%__MODULE__{registered_on: previous, broker_pid: current} = state)
        when previous in [nil, current], do: %{state | registered_on: nil}
 

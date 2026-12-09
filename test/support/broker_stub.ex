@@ -30,7 +30,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   @impl true
-  def init({notify_pid, refuse}), do: {:ok, %{notify_pid: notify_pid, refuse: refuse, attempts: 0}}
+  def init({notify_pid, refuse}), do: {:ok, %{notify_pid: notify_pid, refuse: refuse, attempts: 0, receipts: []}}
 
   # A producer tells its broker to forget it when it leaves; the test hears of it.
   @impl true
@@ -40,10 +40,13 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.
+  # The receipts it holds reach the caller ahead of the answer, as a connection forwards those of a
+  # producer's pending writes before the broker answers its close.
   @impl true
-  def handle_call({:send_request, command}, _from, state) do
+  def handle_call({:send_request, command}, {caller, _tag}, state) do
     send(state.notify_pid, {:broker_request, command})
-    {:reply, {:ok, :sent}, state}
+    for receipt <- Enum.reverse(state.receipts), do: send(caller, receipt)
+    {:reply, {:ok, :sent}, %{state | receipts: []}}
   end
 
   def handle_call({:open_scalable_session, _owner, _id, _command, _deadline} = request, _from, state) do
@@ -61,4 +64,9 @@ defmodule Pulsar.Test.Support.BrokerStub do
       {:reply, :ok, state}
     end
   end
+
+  # A receipt sent to it is one still on its way, held until the next request.
+  @impl true
+  def handle_info({:send_receipt, _receipt} = receipt, state),
+    do: {:noreply, %{state | receipts: [receipt | state.receipts]}}
 end

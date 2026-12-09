@@ -123,18 +123,24 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "from such a broker closes its producer on that connection once it has registered on another", ctx do
       left = start_supervised!({BrokerStub, tagging(:left)}, id: :left)
-      {_from, state} = send_message(ProducerState.new(left, client: :no_such_client), "failed")
-      [failed_id] = Map.keys(state.pending_frames)
+      {stored, state} = send_message(ProducerState.new(left, client: :no_such_client), "stored")
+      {_failed, state} = send_message(state, "failed")
+      [stored_id, failed_id] = state.pending_frames |> Map.keys() |> Enum.sort()
 
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, left}, state)
+      send(left, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
       _state = registered(state, ctx.broker)
 
       producer_id = state.producer_id
       assert_receive {:left, {:broker_request, %Binary.CommandCloseProducer{producer_id: ^producer_id}}}
       assert_receive {:left, {:broker_cast, {:forget_producer, ^producer_id}}}
-      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
+      assert_replied(stored, {:ok, message_id()})
       assert [%{metadata: %{sequence_id: ^failed_id}}] = published()
+
+      :sys.get_state(ctx.broker)
+      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
+      refute_received {:broker_cast, {:forget_producer, _producer_id}}
     end
 
     test "a chunk the broker stores starts the wait over", ctx do
@@ -354,7 +360,6 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   ## Helpers
 
-  # Hands the test what a connection stub hears, tagged with which connection heard it.
   defp tagging(tag) do
     test = self()
     spawn_link(fn -> relay(test, tag) end)
