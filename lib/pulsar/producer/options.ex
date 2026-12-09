@@ -156,6 +156,10 @@ defmodule Pulsar.Producer.Options do
       Counts every send taken and not yet answered, waiting to be batched or waiting for a
       receipt. A chunked message counts once, however many frames carry it, so a producer
       chunking large payloads tracks more frames than this bounds.
+
+      On a scalable topic each segment's producer has this limit. A send already taken is never
+      refused for it, so a segment that replaces another can carry more until it has answered
+      what moved to it. See the [Scalable Topics](scalable_topics.md) guide.
       """
     ],
     max_message_size: [

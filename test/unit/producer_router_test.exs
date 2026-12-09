@@ -21,8 +21,8 @@ defmodule Pulsar.Producer.RouterTest do
     def init(test), do: {:ok, test}
 
     @impl true
-    def handle_cast({:send_message, payload, opts, from, taken_at}, test) do
-      send(test, {:sent, self(), %{payload: payload, opts: opts, from: from, taken_at: taken_at}})
+    def handle_cast({:send_message, payload, opts, from, taken_at, admission}, test) do
+      send(test, {:sent, self(), %{payload: payload, opts: opts, from: from, taken_at: taken_at, admission: admission}})
       {:noreply, test}
     end
 
@@ -255,10 +255,7 @@ defmodule Pulsar.Producer.RouterTest do
       send_message(router, "handed back", partition_key: @lower_half_key)
       assert_receive {:sent, ^parent_worker, %{payload: "handed back"}}
 
-      stopped_child = spawn(fn -> :ok end)
-      ref = Process.monitor(stopped_child)
-      assert_receive {:DOWN, ^ref, :process, ^stopped_child, _reason}
-      push_layout(router, %{{1, 2} => {@whole_range, stopped_child}}, %{{0, 1} => parent})
+      push_layout(router, %{{1, 2} => {@whole_range, stopped_segment()}}, %{{0, 1} => parent})
       assert_receive {:sealed, ^parent_worker, ^router}
 
       held = send_message(router, "held", partition_key: @lower_half_key)
@@ -266,6 +263,76 @@ defmodule Pulsar.Producer.RouterTest do
 
       assert router |> held_payloads() |> Enum.sort() == ["handed back", "held"]
       refute_received {^held, {:error, :producer_queue_full}}
+    end
+  end
+
+  describe "a merge" do
+    test "sends what it had accepted to the merged segment as accepted, in order and with its time, and later sends as new" do
+      router = start_router()
+      {lower, lower_worker} = start_segment()
+      {upper, upper_worker} = start_segment()
+      push_layout(router, %{{1, 1} => {@lower_half, lower}, {2, 1} => {@upper_half, upper}})
+      send_message(router, "lower", partition_key: @lower_half_key)
+      send_message(router, "upper", partition_key: @upper_half_key)
+      assert_receive {:sent, ^lower_worker, %{payload: "lower", taken_at: lower_taken_at}}
+      assert_receive {:sent, ^upper_worker, %{payload: "upper", taken_at: upper_taken_at}}
+
+      {merged, merged_worker} = start_segment()
+      push_layout(router, %{{3, 2} => {@whole_range, merged}}, %{{1, 1} => lower, {2, 1} => upper})
+      held = send_message(router, "held", partition_key: @lower_half_key)
+      assert held_payloads(router) == ["held"]
+
+      send(router, {:handed_back, lower_worker})
+      send(router, {:handed_back, upper_worker})
+
+      assert_receive {:sent, ^merged_worker, first}
+      assert_receive {:sent, ^merged_worker, second}
+      assert_receive {:sent, ^merged_worker, third}
+
+      assert Enum.map([first, second, third], &{&1.payload, &1.admission}) == [
+               {"lower", :accepted},
+               {"held", :accepted},
+               {"upper", :accepted}
+             ]
+
+      assert {first.taken_at, third.taken_at} == {lower_taken_at, upper_taken_at}
+      refute_received {^held, _reply}
+
+      send_message(router, "later", partition_key: @upper_half_key)
+      assert_receive {:sent, ^merged_worker, %{payload: "later", admission: :new}}
+    end
+  end
+
+  describe "the sends it holds" do
+    test "count what was handed back against its limit" do
+      router = start_router(max_pending_messages: 1)
+      {parent, parent_worker} = start_segment()
+      push_layout(router, %{{0, 1} => {@whole_range, parent}})
+      send_message(router, "handed back", partition_key: @lower_half_key)
+      assert_receive {:sent, ^parent_worker, %{payload: "handed back"}}
+
+      push_layout(router, %{{1, 2} => {@whole_range, stopped_segment()}}, %{{0, 1} => parent})
+      assert_receive {:sealed, ^parent_worker, ^router}
+      send(router, {:handed_back, parent_worker})
+      assert held_payloads(router) == ["handed back"]
+
+      ref = send_message(router, "refused", partition_key: @lower_half_key)
+      assert_receive {^ref, {:error, :producer_queue_full}}
+    end
+
+    test "make room for another once one runs out of time" do
+      router = start_router(max_pending_messages: 1, send_timeout: 50)
+      {parent, _parent_worker} = start_segment()
+      push_layout(router, %{{0, 1} => {@whole_range, parent}})
+      {child, _child_worker} = start_segment()
+      push_layout(router, %{{1, 2} => {@whole_range, child}}, %{{0, 1} => parent})
+
+      expired = send_message(router, "expired", partition_key: @lower_half_key)
+      assert_receive {^expired, {:error, :send_timeout}}, 1_000
+      held = send_message(router, "held", partition_key: @lower_half_key)
+
+      assert held_payloads(router) == ["held"]
+      refute_received {^held, _reply}
     end
   end
 
@@ -339,6 +406,14 @@ defmodule Pulsar.Producer.RouterTest do
 
     [{_id, worker, :worker, _modules}] = Supervisor.which_children(segment)
     {segment, worker}
+  end
+
+  # A segment whose supervisor has stopped, so that the sends for its range wait.
+  defp stopped_segment do
+    segment = spawn(fn -> :ok end)
+    ref = Process.monitor(segment)
+    assert_receive {:DOWN, ^ref, :process, ^segment, _reason}
+    segment
   end
 
   defp push_layout(router, active, sealed \\ %{}) do

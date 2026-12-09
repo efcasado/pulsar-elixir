@@ -222,7 +222,7 @@ defmodule Pulsar.Producer.BatchTest do
 
     test "counts a batch's deadline from the oldest send its router took", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
-      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at}, state)
+      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
 
       assert state.batch_started_at == taken_at
     end

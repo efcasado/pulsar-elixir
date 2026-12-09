@@ -385,8 +385,9 @@ producer does, where a segment's batch carries none.
 The router keeps every send it forwards until the worker answers it, and relays the answer to the
 caller, who waits on the router. A segment's worker owns a send's deadline and its pending limit,
 as a partition's does. The router hands it the time it first took the send, so a send that moves
-between segments keeps one deadline. The router answers, and bounds, only the sends it holds
-itself. A worker that goes down fails what it had not had answered, as a partition's worker
+between segments keeps one deadline, and tells it whether the send is new. A send the router held,
+or another worker handed back, was accepted already, and the worker takes it even over its limit.
+The router answers, and bounds, only the sends it holds itself. A worker that goes down fails what it had not had answered, as a partition's worker
 does. The router holds sends for its segment until its replacement is found under the segment's
 supervisor. A segment's supervisor that restarts has a new pid, which the router asks the
 controller for. `await_ready/2` waits for the router to know a worker for every active segment.
