@@ -9,7 +9,7 @@ First, update the dependency:
 {:pulsar, "~> 4.0", hex: :pulsar_elixir}
 ```
 
-Leaving `:consumer_count` in configuration raises a startup error. Four changes need an explicit
+Leaving `:consumer_count` in configuration raises a startup error. Five changes need an explicit
 review even after the application starts:
 
 - Replacing a consumer with several named resources changes how you stop, wait for, and grant
@@ -20,6 +20,8 @@ review even after the application starts:
   matching the old key misses silently.
 - A resource the broker refuses keeps asking instead of exiting, so a supervisor no longer
   hears about it.
+- A producer that loses its broker registers again in place, so its sends wait instead of
+  failing, and one fenced off no longer takes its topic back.
 
 ## 1. Remove `:consumer_count`
 
@@ -79,11 +81,12 @@ standby worker for an affected partition. Give the replacements separate clients
 independent connections.
 
 Each named consumer with a `:dead_letter_policy` starts its own dead letter producer, named after
-it. The consumers above use broker producer names `orders-dead-letter-producer-1` and
-`orders_2-dead-letter-producer-1` for a non-partitioned dead letter topic. In 3.x only the first
-producer existed. The default `:shared` access mode lets both producers publish to the same
-dead letter topic. With `dead_letter_policy: [producer: [access_mode: :exclusive]]`, the broker
-refuses the second producer, which keeps asking for the topic. A message its consumer diverts
+it. The consumers above use broker producer names `orders-dead-letter-producer-atom-<id>-1` and
+`orders_2-dead-letter-producer-atom-<id>-1` for a non-partitioned dead letter topic, where `<id>`
+is chosen at random each time the client starts. In 3.x only the first producer existed. The
+default `:shared` access mode lets both producers publish to the same dead letter topic. With
+`dead_letter_policy: [producer: [access_mode: :exclusive]]`, the broker refuses the second
+producer, which keeps asking for the topic. A message its consumer diverts
 meanwhile fails, and that failure climbs through the consumer.
 
 Each replacement also counts separately against the consumer branch's restart budget,
@@ -150,6 +153,32 @@ An application that relied on the exit to stop, for example by watching the reso
 the client for a `:DOWN`, now has to ask: `await_ready/2` returns `{:error, :timeout}` while the
 broker refuses. A crash, such as a callback that raises, still climbs as it did.
 
+## 5. Check how producers recover
+
+In 3.x a producer worker exited when it lost its broker or the broker closed it, as a topic
+unload does. Its pending sends failed with `{:error, {:producer_died, reason}}`, and each restart
+counted against the client's restart budgets. In 4.0 the producer registers again in place and
+keeps those sends:
+
+- It takes new sends while it registers, and once registered sends everything it holds in the
+  order it took them. Only `:send_timeout` and a fence, described below, fail a send it holds, so
+  with `send_timeout: false` a send waits for as long as the broker stays away. A caller's
+  `:timeout` on `send/3` or `await/2` stops waiting with `{:error, :timeout}`, but the producer
+  still sends the message.
+- A message sent again keeps its sequence id. On a topic without deduplication, a message the
+  broker stored but had not acknowledged when the connection went down is stored twice. With
+  deduplication, its send answers `{:ok, :deduplicated}`.
+- A broker that fails to store a message, as with `:PersistenceError`, answered the send with that
+  error in 3.x. In 4.0 the producer registers again and sends it again. `:ChecksumError`,
+  `:NotAllowedError` and `:TopicTerminatedError` still answer the sends they concern.
+
+A producer the broker fences off, because a newer one has had the topic since, also stays up. In
+3.x it exited, and under `:exclusive_with_fencing` its restart took the topic back from the
+producer that had fenced it. In 4.0 it stays not ready and answers every send with
+`{:error, {:ProducerFenced, message}}`. Stop it and start it again for it to ask for the topic as a
+new producer. A dead letter producer belongs to its consumer, so stop and start the consumer
+instead.
+
 ## Final checklist
 
 - Remove every `consumer_count` option, even when its value is `1`.
@@ -160,6 +189,10 @@ broker refuses. A crash, such as a callback that raises, still climbs as it did.
 - Update lifecycle and manual-flow operations to address the replacement resources.
 - Rename `:added_groups` to `:added_partitions` in reconciliation telemetry handlers.
 - Replace code that waits for a refused resource to exit with a bounded `await_ready/2`.
+- Keep a `:send_timeout` on producers whose callers must not wait out a broker outage.
+- Enable deduplication on topics where a message stored twice after a reconnection matters.
+- Stop and start a fenced-off producer, or the consumer of a fenced-off dead letter producer,
+  that should ask for its topic again.
 
 ## Where to look next
 
