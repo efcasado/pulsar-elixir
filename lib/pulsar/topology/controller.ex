@@ -73,7 +73,7 @@ defmodule Pulsar.Topology.Controller do
   def init({topology, config, controller_opts}) do
     opts = config.opts
     topic = Keyword.fetch!(opts, :topic)
-    strategy = strategy(config, topic)
+    strategy = strategy(config)
 
     state = %__MODULE__{
       topology: topology,
@@ -89,14 +89,16 @@ defmodule Pulsar.Topology.Controller do
     {:ok, strategy.init(state, opts, controller_opts), {:continue, :discover}}
   end
 
-  defp strategy(%{kind: kind, opts: opts}, topic) do
-    cond do
-      kind == :consumers and opts[:consumer_type] == :queue -> QueueLayout
-      kind == :producers and opts[:producer_type] == :scalable -> ProducerLayout
-      not Topic.scalable?(topic) -> Partitions
-      opts[:consumer_type] == :stream -> StreamAssignment
-      true -> QueueLayout
+  defp strategy(%{kind: :consumers, opts: opts}) do
+    case opts[:consumer_type] do
+      :queue -> QueueLayout
+      :stream -> StreamAssignment
+      _classic -> Partitions
     end
+  end
+
+  defp strategy(%{kind: :producers, opts: opts}) do
+    if opts[:producer_type] == :scalable, do: ProducerLayout, else: Partitions
   end
 
   @impl true

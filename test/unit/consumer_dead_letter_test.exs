@@ -29,9 +29,9 @@ defmodule Pulsar.Consumer.DeadLetterTest do
     )
   end
 
-  defp attach(overrides \\ []), do: DeadLetter.attach(opts(overrides), self())
+  defp attach(overrides \\ []), do: DeadLetter.attach(opts(overrides))
 
-  describe "attach/2" do
+  describe "attach/1" do
     test "a consumer without a dead letter policy attaches nothing" do
       assert {annotated, []} = attach(dead_letter_policy: nil)
       refute Keyword.has_key?(annotated, :dead_letter)
@@ -223,8 +223,8 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       registry = Client.registry(:consumers, @client)
       test = self()
 
-      companions = fn opts, root ->
-        {annotated, specs} = DeadLetter.attach(opts, root)
+      companions = fn opts ->
+        {annotated, specs} = DeadLetter.attach(opts)
         send(test, {:dead_letter, annotated[:dead_letter]})
         {annotated, specs}
       end

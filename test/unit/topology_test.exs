@@ -867,12 +867,8 @@ defmodule Pulsar.TopologyTest do
 
   describe "companions" do
     test "runs what a resource attaches and tells its workers what it answered" do
-      test_pid = self()
-
-      attach = fn opts, root ->
-        send(test_pid, {:attached, root})
-
-        {Keyword.put(opts, :companion_root, root),
+      attach = fn opts ->
+        {Keyword.put(opts, :companion, :attached),
          [%{id: :companion, start: {Agent, :start_link, [fn -> :companion end]}}]}
       end
 
@@ -881,20 +877,18 @@ defmodule Pulsar.TopologyTest do
 
       :ok = Topology.await_ready(root, 1_000)
 
-      assert_receive {:attached, ^root}
-
       assert {:companion, companion, :worker, _modules} =
                root |> Supervisor.which_children() |> List.keyfind(:companion, 0)
 
       assert is_pid(companion)
 
       assert [{0, opts}] = worker_opts(root)
-      assert Keyword.fetch!(opts, :companion_root) == root
+      assert Keyword.fetch!(opts, :companion) == :attached
     end
 
     # It configures the root, so a worker is started without it either way.
     test "keeps the declaration out of the options its workers are started with" do
-      attach = fn opts, _root -> {opts, []} end
+      attach = fn opts -> {opts, []} end
 
       for declared <- [[companions: attach], []] do
         {root, _registry} =
@@ -961,7 +955,7 @@ defmodule Pulsar.TopologyTest do
     test "excludes workers belonging to a companion topology" do
       companion_topic = "#{@topic}-dead-letter"
 
-      attach = fn opts, _root ->
+      attach = fn opts ->
         companion_opts = Keyword.merge(opts, topic: companion_topic, name: "dead-letter-producer")
         resolver = fn _topic, _opts -> {:ok, 0} end
 

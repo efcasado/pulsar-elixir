@@ -131,7 +131,7 @@ defmodule Pulsar.Consumer do
       |> Keyword.put_new_lazy(:name, fn ->
         default_name(topic, Keyword.fetch!(opts, :subscription_name))
       end)
-      |> Keyword.put(:companions, &DeadLetter.attach/2)
+      |> Keyword.put(:companions, &DeadLetter.attach/1)
 
     registration = {:via, Registry, {Client.registry(:consumers, client), Keyword.fetch!(opts, :name)}}
     Root.start_link(worker(Keyword.fetch!(opts, :consumer_type)), [name: registration], :consumers, opts)
