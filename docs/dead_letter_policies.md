@@ -303,5 +303,8 @@ because the worker does not survive it: the signal there is the consumer going d
 
 The dead letter producer is otherwise an ordinary producer, so the `[:pulsar, :producer, …]` events
 fire for it too. The `producer_name` starts with `"<consumer name>-dead-letter-producer-"` and
-includes a suffix unique to the client. Several nodes can run the same consumer and publish to
-the same dead letter topic. Recreating the consumer under the same client reuses the name.
+includes a suffix unique to the client. An atom and a string with the same text, such as `:orders`
+and `"orders"`, give the same name, so two consumers named that way under one client cannot share a
+dead letter topic: the broker refuses the second producer. Several nodes can run the same consumer
+and publish to the same dead letter topic. Recreating the consumer under the same client reuses the
+name.

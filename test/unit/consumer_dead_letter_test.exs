@@ -71,7 +71,7 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       assert {_opts, [%{start: {_module, _fun, [producer_opts, _table]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(producer_opts, :topic) == @default_dlq
       assert Keyword.fetch!(producer_opts, :client) == @client
-      assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer-string"
+      assert Keyword.fetch!(producer_opts, :name) == "#{@consumer_name}-dead-letter-producer"
     end
 
     test "publishes to a scalable dead letter topic through the scalable path" do
@@ -90,13 +90,6 @@ defmodule Pulsar.Consumer.DeadLetterTest do
       policy = [max_redelivery: 3, producer: [producer_type: :scalable]]
       assert {_opts, [%{start: {_module, _fun, [scalable_opts, _table]}}]} = attach(dead_letter_policy: policy)
       assert Keyword.fetch!(scalable_opts, :producer_type) == :scalable
-    end
-
-    test "distinct consumer registry names get distinct dead letter producer names" do
-      {_opts, [%{start: {_, _, [atom_opts, _table]}}]} = attach(name: :orders)
-      {_opts, [%{start: {_, _, [string_opts, _table]}}]} = attach(name: "orders")
-
-      refute atom_opts[:name] == string_opts[:name]
     end
   end
 

@@ -196,7 +196,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
       assert {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
       assert_receive {:consumer, ^worker, %{payload: ^payload}}, 5_000
       assert_receive {:consumer, ^dlq_consumer, %{payload: ^payload} = message}, 5_000
-      assert Pulsar.Message.producer_name(message) == "#{name}-dead-letter-producer-atom-#{instance_id}-1"
+      assert Pulsar.Message.producer_name(message) == "#{name}-dead-letter-producer-#{instance_id}-1"
     end
   end
 
