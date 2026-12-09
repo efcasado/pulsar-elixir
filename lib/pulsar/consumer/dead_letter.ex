@@ -45,10 +45,7 @@ defmodule Pulsar.Consumer.DeadLetter do
   end
 
   defp child_spec(opts, dead_letter) do
-    consumer_name = Keyword.fetch!(opts, :name)
-    # The registry treats an atom and a string with the same text as separate consumer names.
-    name_type = if is_atom(consumer_name), do: "atom", else: "string"
-    name = "#{consumer_name}-dead-letter-producer-#{name_type}"
+    name = "#{Keyword.fetch!(opts, :name)}-dead-letter-producer"
 
     producer_opts = Keyword.merge(producer_options(opts), client: Keyword.fetch!(opts, :client), name: name)
 

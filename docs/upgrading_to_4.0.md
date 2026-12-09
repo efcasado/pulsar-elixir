@@ -81,13 +81,16 @@ standby worker for an affected partition. Give the replacements separate clients
 independent connections.
 
 Each named consumer with a `:dead_letter_policy` starts its own dead letter producer, named after
-it. The consumers above use broker producer names `orders-dead-letter-producer-atom-<id>-1` and
-`orders_2-dead-letter-producer-atom-<id>-1` for a non-partitioned dead letter topic, where `<id>`
-is chosen at random each time the client starts. In 3.x only the first producer existed. The
-default `:shared` access mode lets both producers publish to the same dead letter topic. With
+it. The consumers above use broker producer names `orders-dead-letter-producer-<id>-1` and
+`orders_2-dead-letter-producer-<id>-1` for a non-partitioned dead letter topic, where `<id>` is
+chosen at random each time the client starts. In 3.x only the first producer existed, as
+`orders-dead-letter-producer-atom-<id>-1`, with `-string` in place of `-atom` for a consumer named
+by a string. As with consumer names, `:orders` and `"orders"` now give the same name, so two
+consumers named that way under one client cannot share a dead letter topic. The default `:shared`
+access mode lets both producers publish to the same dead letter topic. With
 `dead_letter_policy: [producer: [access_mode: :exclusive]]`, the broker refuses the second
-producer, which keeps asking for the topic. A message its consumer diverts
-meanwhile fails, and that failure climbs through the consumer.
+producer, which keeps asking for the topic. A message its consumer diverts meanwhile fails, and
+that failure climbs through the consumer.
 
 Each replacement also counts separately against the consumer branch's restart budget,
 `:resource_restart_intensity` on `Pulsar.Client`. A failure they all hit, such as a dead letter
@@ -183,7 +186,8 @@ instead.
 
 - Remove every `consumer_count` option, even when its value is `1`.
 - Replace higher counts with uniquely named consumers on the same subscription.
-- Update broker-side tooling that keys on the replacements' consumer names.
+- Update broker-side tooling that keys on the replacements' consumer names or on dead letter
+  producer names.
 - Leave dead letter producers of those consumers on the default `:shared` access mode.
 - Decide whether replacements that can fail together need a client of their own.
 - Update lifecycle and manual-flow operations to address the replacement resources.
