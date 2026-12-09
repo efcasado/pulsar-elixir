@@ -111,7 +111,7 @@ defmodule Pulsar.MixProject do
       {:nimble_lz4, "~> 1.1"},
       {:nimble_options, "~> 1.1"},
       {:oauth2, "~> 2.1"},
-      {:protobuf, "~> 0.17.0"},
+      {:protobuf, "~> 0.17.1"},
       {:snappyer, "~> 1.2"},
       {:telemetry, "~> 1.0"},
       {:uniq, "~> 0.6.2"},
