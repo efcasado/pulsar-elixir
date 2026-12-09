@@ -714,11 +714,20 @@ defmodule Pulsar.BrokerTest do
       assert_receive {:telemetry, [:pulsar, :connection, :connected], _measurements, %{broker: ^name}}, 1_000
 
       lookup = %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"}
+
+      subscribe = %Proto.CommandScalableTopicSubscribe{
+        topic: "topic://public/default/t",
+        subscription: "sub",
+        consumer_name: "stream",
+        consumer_type: :STREAM
+      }
+
       :ok = :sys.suspend(broker)
       assert {:error, :timeout} = Broker.open_scalable_session(broker, self(), lookup, 50)
+      assert {:error, :timeout} = Broker.open_scalable_session(broker, self(), subscribe, 50)
       :ok = :sys.resume(broker)
 
-      # TCP preserves order, so a lookup sent for the abandoned open would arrive first.
+      # TCP preserves order, so a command sent for either abandoned open would arrive first.
       assert {:ok, id} = Broker.open_scalable_session(broker, self(), lookup)
       assert {:ok, %Proto.CommandScalableTopicLookup{session_id: ^id}} = read_command(server)
     end
