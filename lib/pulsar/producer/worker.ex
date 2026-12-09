@@ -219,7 +219,7 @@ defmodule Pulsar.Producer.Worker do
 
   def handle_continue(:monitor_broker, state) do
     broker_monitor = Process.monitor(state.broker_pid)
-    state = %{state | broker_monitor: broker_monitor} |> resume() |> release_waiting()
+    state = %{state | broker_monitor: broker_monitor} |> leave_previous_connection() |> resume() |> release_waiting()
     {:noreply, state, {:continue, :start_batch_timer}}
   end
 
@@ -271,8 +271,8 @@ defmodule Pulsar.Producer.Worker do
   # The broker fences off a producer whose epoch is older than the topic's, as a newer producer
   # has had the topic since. It would never let this one back, and a fencing one would evict the
   # newer one each time it asked, so it stops asking, as the Java client's does, and answers every
-  # send with the fence. A worker restarted in its place stays fenced off; a producer started
-  # again asks as a new one. Any other fence is a held topic.
+  # send no broker stored with the fence. A worker restarted in its place stays fenced off; a
+  # producer started again asks as a new one. Any other fence is a held topic.
   defp register_failed(state, reason, backoff) do
     cond do
       superseded?(reason) ->
@@ -282,6 +282,7 @@ defmodule Pulsar.Producer.Worker do
           "Producer #{state.producer_name} for #{state.topic} was fenced off by a newer one; it stops asking"
         )
 
+        state = state |> leave_previous_connection() |> collect_receipts()
         {:noreply, %{fail_pending(state, reason) | topic_epoch: nil, reconnecting: false, fenced: reason}}
 
       Backoff.retryable?(reason) ->
@@ -754,6 +755,17 @@ defmodule Pulsar.Producer.Worker do
         if state.broker_monitor, do: Process.demonitor(state.broker_monitor, [:flush])
         {:ok, collect_answers(%{state | broker_pid: nil, broker_monitor: nil, registered_on: nil})}
     end
+  end
+
+  # The connection it left forwards the receipts still on their way ahead of the answer to its
+  # close, so what that broker stored is answered as stored, not sent again or failed.
+  defp leave_previous_connection(%__MODULE__{registered_on: previous, broker_pid: current} = state)
+       when previous in [nil, current], do: %{state | registered_on: nil}
+
+  defp leave_previous_connection(state) do
+    close_producer(state.registered_on, state.producer_id)
+    Pulsar.Broker.forget_producer(state.registered_on, state.producer_id)
+    %{state | registered_on: nil}
   end
 
   defp close_producer(broker_pid, producer_id) do
@@ -1347,12 +1359,15 @@ defmodule Pulsar.Producer.Worker do
                  ready: response.producer_ready,
                  # A producer the broker still had is answered without its epoch.
                  topic_epoch: response.topic_epoch || state.topic_epoch,
-                 registered_on: nil,
                  schema_version: response.schema_version,
                  broker_max_message_size: broker_max_message_size(broker_pid),
                  sequence_id: max(state.sequence_id, response.last_sequence_id),
                  persisted_sequence_id: response.last_sequence_id
              }}
+          else
+            {:error, _reason} = failed ->
+              leave_refusing_connection(state, broker_pid)
+              failed
           end
 
         stop_metadata_extra =
@@ -1375,6 +1390,11 @@ defmodule Pulsar.Producer.Worker do
       end
     )
   end
+
+  # The next attempt may register on another connection. One the producer still waits on for the
+  # receipts of a send error it leaves once it has registered or been fenced off.
+  defp leave_refusing_connection(%__MODULE__{registered_on: broker_pid}, broker_pid), do: :ok
+  defp leave_refusing_connection(state, broker_pid), do: Pulsar.Broker.forget_producer(broker_pid, state.producer_id)
 
   defp producer_metadata(state) do
     %{
