@@ -119,7 +119,7 @@ defmodule Pulsar.Topology.Resolver do
 
   @doc """
   Opens a session following the segment layout of the scalable topic `topic`, on the broker that
-  owns it, and returns that broker with the session id. See `Pulsar.Broker.open_scalable_session/3`
+  owns it, and returns that broker with the session id. See `Pulsar.Broker.open_scalable_session/4`
   for what `watcher` then receives.
 
   ## Options

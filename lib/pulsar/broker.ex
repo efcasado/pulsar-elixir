@@ -149,8 +149,7 @@ defmodule Pulsar.Broker do
 
   @doc """
   Opens a scalable topic session for `owner` and returns its id. `command` is a
-  `CommandScalableTopicLookup` or a `CommandScalableTopicSubscribe`, whose ids this connection
-  fills in.
+  `CommandScalableTopicLookup` or a `CommandScalableTopicSubscribe`, whose ids are filled in here.
 
   A lookup watches the topic's segment layout. The broker pushes the layout to `owner` once the
   session opens and again whenever it changes, as `{:scalable_topic_update, broker, update}`, where
@@ -167,11 +166,22 @@ defmodule Pulsar.Broker do
 
   Answers `{:error, :disconnected}` until the handshake has completed or when the request cannot be
   sent, and `{:error, :scalable_topics_not_supported}` from a broker that does not serve scalable
-  topics.
+  topics. Answers `{:error, :timeout}` when the connection does not answer within `timeout`: the
+  session is then never opened, or closed once it is.
   """
-  @spec open_scalable_session(GenServer.server(), pid(), struct()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def open_scalable_session(broker, owner, command) do
-    :gen_statem.call(broker, {:open_scalable_session, owner, command}, 5_000)
+  @spec open_scalable_session(pid(), pid(), struct(), non_neg_integer()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def open_scalable_session(broker, owner, command, timeout \\ 5_000) do
+    id = System.unique_integer([:positive, :monotonic])
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    try do
+      :gen_statem.call(broker, {:open_scalable_session, owner, id, command, deadline}, timeout)
+    catch
+      :exit, {:timeout, {:gen_statem, :call, _args}} ->
+        unwatch_scalable_topic(broker, id)
+        {:error, :timeout}
+    end
   end
 
   @spec send_ack_with_receipt(GenServer.server(), Binary.CommandAck.t()) :: reference()
@@ -553,32 +563,24 @@ defmodule Pulsar.Broker do
     :keep_state_and_data
   end
 
-  def connected({:call, from}, {:open_scalable_session, _owner, _command}, %__MODULE__{supports_scalable_topics: nil}) do
+  def connected({:call, from}, {:open_scalable_session, _owner, _id, _command, _deadline}, %__MODULE__{
+        supports_scalable_topics: nil
+      }) do
     {:keep_state_and_data, [{:reply, from, {:error, :disconnected}}]}
   end
 
-  def connected({:call, from}, {:open_scalable_session, _owner, _command}, %__MODULE__{supports_scalable_topics: false}) do
+  def connected({:call, from}, {:open_scalable_session, _owner, _id, _command, _deadline}, %__MODULE__{
+        supports_scalable_topics: false
+      }) do
     {:keep_state_and_data, [{:reply, from, {:error, :scalable_topics_not_supported}}]}
   end
 
-  def connected({:call, from}, {:open_scalable_session, owner, command}, broker) do
-    id = System.unique_integer([:positive, :monotonic])
-    {command, kind} = scalable_session_command(command, id)
-
-    case send_command_internal(command, broker) do
-      {:ok, broker} ->
-        broker = register(broker, kind, id, owner)
-
-        broker =
-          if kind == :scalable_consumer,
-            do: update_in(broker.unanswered_subscribes, &MapSet.put(&1, id)),
-            else: broker
-
-        {:keep_state, broker, [{:reply, from, {:ok, id}}]}
-
-      {{:error, _reason}, broker} ->
-        {:keep_state, broker, [{:reply, from, {:error, :disconnected}}]}
-    end
+  def connected({:call, from}, {:open_scalable_session, owner, id, command, deadline}, broker) do
+    # Past its deadline the caller has stopped waiting and closes the id itself, so the session is
+    # not opened at all.
+    if System.monotonic_time(:millisecond) < deadline,
+      do: open_session(broker, from, owner, id, command),
+      else: :keep_state_and_data
   end
 
   def connected(:cast, {:unwatch_scalable_topic, session_id}, broker) do
@@ -906,12 +908,16 @@ defmodule Pulsar.Broker do
     case Map.get(broker.registrations, session_id) do
       {:layout_watch, watcher, _monitor} ->
         send(watcher, {:scalable_topic_update, self(), update})
+        :keep_state_and_data
 
+      # Pulsar 5.0.1 installs a watch only once it has authorized the lookup, and ignores a close
+      # that arrives sooner (handleCommandScalableTopicLookup and handleCommandScalableTopicClose in
+      # https://github.com/apache/pulsar/blob/v5.0.1/pulsar-broker/src/main/java/org/apache/pulsar/broker/service/ServerCnx.java).
+      # A watch that sends an update is installed, so this close takes.
       _session ->
-        Logger.debug("Received scalable topic update for unknown session #{session_id}")
+        Logger.debug("Closing scalable topic session #{session_id}, which has no watcher")
+        {:keep_state, send_scalable_close(broker, %Binary.CommandScalableTopicClose{session_id: session_id})}
     end
-
-    :keep_state_and_data
   end
 
   defp handle_command(%Binary.CommandScalableTopicSubscribeResponse{request_id: id} = response, broker) do
@@ -1129,6 +1135,25 @@ defmodule Pulsar.Broker do
 
   defp close_command(:producer, producer_id, request_id) do
     %Binary.CommandCloseProducer{producer_id: producer_id, request_id: request_id}
+  end
+
+  defp open_session(broker, from, owner, id, command) do
+    {command, kind} = scalable_session_command(command, id)
+
+    case send_command_internal(command, broker) do
+      {:ok, broker} ->
+        broker = register(broker, kind, id, owner)
+
+        broker =
+          if kind == :scalable_consumer,
+            do: update_in(broker.unanswered_subscribes, &MapSet.put(&1, id)),
+            else: broker
+
+        {:keep_state, broker, [{:reply, from, {:ok, id}}]}
+
+      {{:error, _reason}, broker} ->
+        {:keep_state, broker, [{:reply, from, {:error, :disconnected}}]}
+    end
   end
 
   defp scalable_session_command(%Binary.CommandScalableTopicLookup{} = command, id) do
