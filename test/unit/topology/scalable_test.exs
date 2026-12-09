@@ -975,6 +975,7 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp start_consumer(watch_answers, opts \\ [], controller_opts \\ []) do
+    opts = Keyword.merge([consumer_type: :queue], opts)
     start_root(FakeConsumerWorker, :consumers, watch_answers, opts, controller_opts)
   end
 
@@ -1013,7 +1014,12 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   defp start_unsupervised_controller(watch_answers, opts \\ []) do
-    opts = Keyword.merge([topic: @topic, name: @name, client: :test, partition_discovery_interval_ms: false], opts)
+    opts =
+      Keyword.merge(
+        [topic: @topic, name: @name, client: :test, consumer_type: :queue, partition_discovery_interval_ms: false],
+        opts
+      )
+
     config = %{worker: FakeConsumerWorker, kind: :consumers, opts: opts}
 
     {:ok, controller} =

@@ -40,7 +40,7 @@ defmodule Pulsar.Topology.Root do
   @impl true
   def init({config, controller_opts}) do
     :proc_lib.set_label({__MODULE__, config.kind})
-    {config, companions} = attach_companions(config, self())
+    {config, companions} = attach_companions(config)
     %{worker: worker, opts: opts} = config
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
@@ -59,13 +59,13 @@ defmodule Pulsar.Topology.Root do
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
 
-  defp attach_companions(config, root) do
+  defp attach_companions(config) do
     case Keyword.pop(config.opts, :companions) do
       {nil, opts} ->
         {%{config | opts: opts}, []}
 
       {attach, opts} ->
-        {opts, specs} = attach.(opts, root)
+        {opts, specs} = attach.(opts)
         {%{config | opts: opts}, specs}
     end
   end

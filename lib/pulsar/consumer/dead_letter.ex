@@ -25,8 +25,8 @@ defmodule Pulsar.Consumer.DeadLetter do
   `Pulsar.Topology`'s `:companions` for a consumer: adds `:dead_letter` to its options and its
   producer to its root.
   """
-  @spec attach(keyword(), pid()) :: {keyword(), [Supervisor.child_spec()]}
-  def attach(opts, _root) do
+  @spec attach(keyword()) :: {keyword(), [Supervisor.child_spec()]}
+  def attach(opts) do
     case topic(opts) do
       nil ->
         {opts, []}
