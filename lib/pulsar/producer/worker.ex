@@ -219,7 +219,7 @@ defmodule Pulsar.Producer.Worker do
 
   def handle_continue(:monitor_broker, state) do
     broker_monitor = Process.monitor(state.broker_pid)
-    state = %{state | broker_monitor: broker_monitor} |> resume() |> release_waiting()
+    state = %{state | broker_monitor: broker_monitor} |> leave_previous_connection() |> resume() |> release_waiting()
     {:noreply, state, {:continue, :start_batch_timer}}
   end
 
@@ -754,6 +754,18 @@ defmodule Pulsar.Producer.Worker do
         if state.broker_monitor, do: Process.demonitor(state.broker_monitor, [:flush])
         {:ok, collect_answers(%{state | broker_pid: nil, broker_monitor: nil, registered_on: nil})}
     end
+  end
+
+  # Registered on another connection after a send error, it closes its producer on the one it
+  # left. That connection forwards the receipts still on their way ahead of the close's answer, so
+  # resuming answers what that broker stored rather than sending it again.
+  defp leave_previous_connection(%__MODULE__{registered_on: previous, broker_pid: current} = state)
+       when previous in [nil, current], do: %{state | registered_on: nil}
+
+  defp leave_previous_connection(state) do
+    close_producer(state.registered_on, state.producer_id)
+    Pulsar.Broker.forget_producer(state.registered_on, state.producer_id)
+    %{state | registered_on: nil}
   end
 
   defp close_producer(broker_pid, producer_id) do
@@ -1347,7 +1359,6 @@ defmodule Pulsar.Producer.Worker do
                  ready: response.producer_ready,
                  # A producer the broker still had is answered without its epoch.
                  topic_epoch: response.topic_epoch || state.topic_epoch,
-                 registered_on: nil,
                  schema_version: response.schema_version,
                  broker_max_message_size: broker_max_message_size(broker_pid),
                  sequence_id: max(state.sequence_id, response.last_sequence_id),

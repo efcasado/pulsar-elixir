@@ -106,7 +106,6 @@ defmodule Pulsar.Producer.ReconnectTest do
       {:noreply, state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
 
       assert_received {:disconnected, {:send_error, :PersistenceError}}
-      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
       refute_received {:broker_cast, {:forget_producer, _producer_id}}
       assert %{broker_pid: nil, reconnecting: true} = state
 
@@ -116,9 +115,26 @@ defmodule Pulsar.Producer.ReconnectTest do
       # did store, which it answers rather than send again.
       send(self(), {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
       _state = registered(state, ctx.broker)
+      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
       assert_replied(stored, {:ok, message_id()})
       assert [%{command: command, metadata: %{sequence_id: ^failed_id}}] = published()
       assert command.producer_id == ctx.state.producer_id
+    end
+
+    test "from such a broker closes its producer on that connection once it has registered on another", ctx do
+      left = start_supervised!({BrokerStub, tagging(:left)}, id: :left)
+      {_from, state} = send_message(ProducerState.new(left, client: :no_such_client), "failed")
+      [failed_id] = Map.keys(state.pending_frames)
+
+      error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
+      {:noreply, state} = Worker.handle_info({:send_error, error, left}, state)
+      _state = registered(state, ctx.broker)
+
+      producer_id = state.producer_id
+      assert_receive {:left, {:broker_request, %Binary.CommandCloseProducer{producer_id: ^producer_id}}}
+      assert_receive {:left, {:broker_cast, {:forget_producer, ^producer_id}}}
+      refute_received {:broker_request, %Binary.CommandCloseProducer{}}
+      assert [%{metadata: %{sequence_id: ^failed_id}}] = published()
     end
 
     test "a chunk the broker stores starts the wait over", ctx do
@@ -337,6 +353,20 @@ defmodule Pulsar.Producer.ReconnectTest do
   end
 
   ## Helpers
+
+  # Hands the test what a connection stub hears, tagged with which connection heard it.
+  defp tagging(tag) do
+    test = self()
+    spawn_link(fn -> relay(test, tag) end)
+  end
+
+  defp relay(test, tag) do
+    receive do
+      message -> send(test, {tag, message})
+    end
+
+    relay(test, tag)
+  end
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
