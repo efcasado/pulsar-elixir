@@ -1,7 +1,8 @@
 defmodule Pulsar.Test.Support.BrokerStub do
   @moduledoc """
   Answers the `:gen_statem.call` `Pulsar.Broker.publish_message/2` makes, and hands the frame to
-  the test process so it can be decoded.
+  the test process so it can be decoded. Never answers a scalable session open, as a connection busy
+  past the caller's timeout.
   """
 
   use GenServer
@@ -43,6 +44,11 @@ defmodule Pulsar.Test.Support.BrokerStub do
   def handle_call({:send_request, command}, _from, state) do
     send(state.notify_pid, {:broker_request, command})
     {:reply, {:ok, :sent}, state}
+  end
+
+  def handle_call({:open_scalable_session, _owner, _id, _command, _deadline} = request, _from, state) do
+    send(state.notify_pid, {:broker_call, request})
+    {:noreply, state}
   end
 
   def handle_call({:publish_message, frame}, _from, %{attempts: attempt} = state) do

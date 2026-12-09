@@ -6,6 +6,7 @@ defmodule Pulsar.BrokerTest do
   alias Pulsar.Broker
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto
+  alias Pulsar.Test.Support.BrokerStub
 
   test "reports the completed handshake with its connection identity and advertised limit" do
     event = [:pulsar, :connection, :connected]
@@ -161,6 +162,11 @@ defmodule Pulsar.BrokerTest do
     Broker.connected(:info, {:DOWN, monitor_ref, :process, pid, :shutdown}, broker)
   end
 
+  defp open_session(command) do
+    {:open_scalable_session, self(), System.unique_integer([:positive]), command,
+     System.monotonic_time(:millisecond) + 60_000}
+  end
+
   defp subscribe(broker, server) do
     command = %Proto.CommandScalableTopicSubscribe{
       topic: "topic://public/default/t",
@@ -172,7 +178,7 @@ defmodule Pulsar.BrokerTest do
     broker = %{broker | request_timeout: 100}
 
     assert {:keep_state, broker, [{:reply, :from, {:ok, id}}]} =
-             Broker.connected({:call, :from}, {:open_scalable_session, self(), command}, broker)
+             Broker.connected({:call, :from}, open_session(command), broker)
 
     assert {:ok, %Proto.CommandScalableTopicSubscribe{consumer_id: ^id}} = read_command(server)
 
@@ -427,9 +433,7 @@ defmodule Pulsar.BrokerTest do
     end
 
     test "opens a session with a lookup and routes the broker's updates to its watcher", %{broker: broker, server: server} do
-      call =
-        {:open_scalable_session, self(),
-         %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t", create_if_missing: false}}
+      call = open_session(%Proto.CommandScalableTopicLookup{topic: "topic://public/default/t", create_if_missing: false})
 
       assert {:keep_state, broker, [{:reply, :from, {:ok, session_id}}]} =
                Broker.connected({:call, :from}, call, broker)
@@ -448,7 +452,7 @@ defmodule Pulsar.BrokerTest do
 
     test "answers a watch it cannot send as disconnected, which is retried", %{broker: broker} do
       :ok = :gen_tcp.close(broker.socket)
-      call = {:open_scalable_session, self(), %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"}}
+      call = open_session(%Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"})
 
       assert {:keep_state, broker, [{:reply, :from, {:error, :disconnected}}]} =
                Broker.connected({:call, :from}, call, broker)
@@ -458,7 +462,7 @@ defmodule Pulsar.BrokerTest do
     end
 
     test "turns a watch away until the handshake says scalable topics are served", %{broker: broker} do
-      call = {:open_scalable_session, self(), %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"}}
+      call = open_session(%Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"})
 
       answers = [{nil, {:error, :disconnected}}, {false, {:error, :scalable_topics_not_supported}}]
 
@@ -479,7 +483,7 @@ defmodule Pulsar.BrokerTest do
       }
 
       assert {:keep_state, broker, [{:reply, :from, {:ok, id}}]} =
-               Broker.connected({:call, :from}, {:open_scalable_session, self(), command}, broker)
+               Broker.connected({:call, :from}, open_session(command), broker)
 
       assert {:ok, %Proto.CommandScalableTopicSubscribe{consumer_id: ^id, request_id: ^id, consumer_type: :STREAM}} =
                read_command(server)
@@ -648,11 +652,12 @@ defmodule Pulsar.BrokerTest do
       assert {:ok, %Proto.CommandScalableTopicUnsubscribe{consumer_id: ^id}} = read_command(server)
     end
 
-    test "drops an update for a session it does not know" do
+    test "closes a session it holds no watcher for once the broker sends it an update", %{broker: broker, server: server} do
       update = %Proto.CommandScalableTopicUpdate{session_id: 7}
 
-      assert :keep_state_and_data = Broker.connected(:internal, {:command, update}, %Broker{})
-      refute_receive {:scalable_topic_update, _broker, _update}, 100
+      assert {:keep_state, _broker} = Broker.connected(:internal, {:command, update}, broker)
+      assert {:ok, %Proto.CommandScalableTopicClose{session_id: 7}} = read_command(server)
+      refute_received {:scalable_topic_update, _broker, _update}
     end
 
     test "closes a session on request", %{broker: broker, server: server} do
@@ -681,6 +686,50 @@ defmodule Pulsar.BrokerTest do
       assert cleared.registrations == %{}
       assert cleared.supports_scalable_topics == nil
       assert_receive {:scalable_topic_session_lost, _broker, 7}
+    end
+  end
+
+  describe "opening a scalable session" do
+    test "sends nothing for an open its caller stopped waiting for" do
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false])
+      {:ok, port} = :inet.port(listen)
+      handler = make_ref()
+      :ok = :telemetry.attach(handler, [:pulsar, :connection, :connected], &__MODULE__.forward_telemetry/4, self())
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      broker =
+        start_supervised!(%{
+          id: :broker,
+          start: {Broker, :start_link, ["pulsar://127.0.0.1:#{port}", [connection_slot: 0]]}
+        })
+
+      {:ok, server} = :gen_tcp.accept(listen, 1_000)
+      :ok = :gen_tcp.close(listen)
+      assert {:ok, %Proto.CommandConnect{}} = read_command(server)
+
+      flags = %Proto.FeatureFlags{supports_scalable_topics: true}
+      handshake = %Proto.CommandConnected{server_version: "test", protocol_version: 21, feature_flags: flags}
+      :ok = :gen_tcp.send(server, Protocol.encode(handshake))
+      name = "127.0.0.1:#{port}#0"
+      assert_receive {:telemetry, [:pulsar, :connection, :connected], _measurements, %{broker: ^name}}, 1_000
+
+      lookup = %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"}
+      :ok = :sys.suspend(broker)
+      assert {:error, :timeout} = Broker.open_scalable_session(broker, self(), lookup, 50)
+      :ok = :sys.resume(broker)
+
+      # TCP preserves order, so a lookup sent for the abandoned open would arrive first.
+      assert {:ok, id} = Broker.open_scalable_session(broker, self(), lookup)
+      assert {:ok, %Proto.CommandScalableTopicLookup{session_id: ^id}} = read_command(server)
+    end
+
+    test "cancels the id of an open its caller stopped waiting for" do
+      connection = start_supervised!({BrokerStub, self()})
+      lookup = %Proto.CommandScalableTopicLookup{topic: "topic://public/default/t"}
+
+      assert {:error, :timeout} = Broker.open_scalable_session(connection, self(), lookup, 50)
+      assert_receive {:broker_call, {:open_scalable_session, _owner, id, ^lookup, _deadline}}
+      assert_receive {:broker_cast, {:unwatch_scalable_topic, ^id}}
     end
   end
 
