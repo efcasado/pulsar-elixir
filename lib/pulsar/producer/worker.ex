@@ -329,33 +329,47 @@ defmodule Pulsar.Producer.Worker do
 
   @impl true
   def handle_cast({:send_message, payload, opts, from}, state) do
-    {:noreply, do_send(payload, opts, from, now(), state)}
+    {:noreply, do_send(payload, opts, from, now(), :new, state)}
   end
 
   # From a scalable topic's router, with when the router first took it: a send's `:send_timeout`
-  # runs from then, however it moved between segments.
+  # runs from then, however it moved between segments. One the router had accepted already, as
+  # it held it or another segment handed it back, is taken even over `:max_pending_messages`.
   # One the router has already answered for running out of time is not sent: its caller may
   # have sent it again.
-  def handle_cast({:send_message, payload, opts, from, taken_at}, state) do
+  def handle_cast({:send_message, payload, opts, from, taken_at, admission}, state) do
     if overdue?(state, taken_at) do
       {:noreply, refuse(state, from, :send_timeout)}
     else
-      {:noreply, payload |> do_send(opts, from, taken_at, state) |> rearm_send_timeout(taken_at)}
+      {:noreply, payload |> do_send(opts, from, taken_at, admission, state) |> rearm_send_timeout(taken_at)}
     end
   end
 
   defp overdue?(%__MODULE__{send_timeout: timeout}, _taken_at) when timeout in [false, nil], do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
 
-  defp do_send(_payload, _opts, from, _taken_at, %__MODULE__{fenced: {:ProducerFenced, _message} = fenced} = state),
-    do: refuse(state, from, fenced)
+  defp do_send(
+         _payload,
+         _opts,
+         from,
+         _taken_at,
+         _admission,
+         %__MODULE__{fenced: {:ProducerFenced, _message} = fenced} = state
+       ), do: refuse(state, from, fenced)
 
   # A segment's router sends to it as soon as it starts. It waits to encode those sends until it
   # has registered: the broker's answer says which sequence id comes next, which a worker that
   # restarted under the same producer name cannot know before.
-  defp do_send(payload, opts, from, taken_at, %__MODULE__{ready: false, reconnecting: false, segment: segment} = state)
+  defp do_send(
+         payload,
+         opts,
+         from,
+         taken_at,
+         admission,
+         %__MODULE__{ready: false, reconnecting: false, segment: segment} = state
+       )
        when is_integer(segment) do
-    if queue_full?(state) do
+    if queue_full?(state, admission) do
       refuse(state, from, :producer_queue_full)
     else
       waiting = [{payload, opts, from, taken_at} | state.waiting]
@@ -363,14 +377,14 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp do_send(_payload, _opts, from, _taken_at, %__MODULE__{ready: false, reconnecting: false} = state) do
+  defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{ready: false, reconnecting: false} = state) do
     Logger.warning("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end
 
-  defp do_send(payload, opts, from, taken_at, state) do
-    if queue_full?(state) do
+  defp do_send(payload, opts, from, taken_at, admission, state) do
+    if queue_full?(state, admission) do
       refuse(state, from, :producer_queue_full)
     else
       publish_or_batch(payload, opts, from, taken_at, state)
@@ -383,11 +397,12 @@ defmodule Pulsar.Producer.Worker do
     state
   end
 
-  defp queue_full?(%__MODULE__{max_pending_messages: limit}) when limit in [false, nil], do: false
+  defp queue_full?(_state, :accepted), do: false
+  defp queue_full?(%__MODULE__{max_pending_messages: limit}, :new) when limit in [false, nil], do: false
+  defp queue_full?(%__MODULE__{} = state, :new), do: state.pending_messages >= state.max_pending_messages
 
-  defp queue_full?(%__MODULE__{} = state), do: state.pending_messages >= state.max_pending_messages
-
-  # Parked, not accepted: a send answered synchronously never waits. A chunked message parks once.
+  # Counted once it waits for its answer, which a send answered synchronously never does. A chunked
+  # message counts once.
   defp park_send(%__MODULE__{} = state), do: %{state | pending_messages: state.pending_messages + 1}
 
   defp answer(%__MODULE__{} = state, callers, reply) do
@@ -1176,7 +1191,8 @@ defmodule Pulsar.Producer.Worker do
   end
 
   # Registered for the first time: what its router gave it meanwhile goes out, in order, except
-  # what has run out of time by its turn, which is answered instead of sent.
+  # what has run out of time by its turn, which is answered instead of sent. It took all of it
+  # already, so none of it is refused for want of room.
   defp release_waiting(%__MODULE__{ready: true, waiting: [_ | _] = waiting} = state) do
     waiting
     |> Enum.reverse()
@@ -1185,7 +1201,7 @@ defmodule Pulsar.Producer.Worker do
 
       if overdue?(state, taken_at),
         do: refuse(state, from, :send_timeout),
-        else: do_send(payload, opts, from, taken_at, state)
+        else: do_send(payload, opts, from, taken_at, :accepted, state)
     end)
   end
 

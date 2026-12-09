@@ -20,7 +20,7 @@ defmodule Pulsar.Producer.SegmentTest do
     test "counts a send's timeout from when its router first took it", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
 
-      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at}, state)
+      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
 
       assert [{_sequence_id, {_callers, _metadata, ^taken_at, _frame}}] = Map.to_list(state.pending_frames)
     end
@@ -30,7 +30,7 @@ defmodule Pulsar.Producer.SegmentTest do
       taken_at = System.monotonic_time(:millisecond) - 2_000
 
       {:noreply, _state} =
-        Worker.handle_cast({:send_message, "overdue", [], from, taken_at}, %{state | send_timeout: 1_000})
+        Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
 
       assert published() == []
       assert_replied(from, {:error, :send_timeout})
@@ -41,9 +41,23 @@ defmodule Pulsar.Producer.SegmentTest do
       assert Process.read_timer(state.send_timeout_timer) > 29_000
 
       taken_at = System.monotonic_time(:millisecond) - 29_950
-      {:noreply, state} = Worker.handle_cast({:send_message, "older", [], {self(), make_ref()}, taken_at}, state)
+
+      {:noreply, state} =
+        Worker.handle_cast({:send_message, "older", [], {self(), make_ref()}, taken_at, :accepted}, state)
 
       assert Process.read_timer(state.send_timeout_timer) <= 50
+    end
+
+    test "takes a send its router had accepted even at its pending limit, but refuses a new one", %{state: state} do
+      {_pending, state} = send_message(%{state | max_pending_messages: 1}, "pending")
+
+      {accepted, state} = route(state, "accepted", :accepted)
+      {refused, state} = route(state, "refused", :new)
+
+      assert [%{payload: "pending"}, %{payload: "accepted"}] = published()
+      assert state.pending_messages == 2
+      refute_replied(accepted)
+      assert_replied(refused, {:error, :producer_queue_full})
     end
 
     test "keeps a send its segment refused for being sealed, to hand it back", %{state: state} do
@@ -174,6 +188,20 @@ defmodule Pulsar.Producer.SegmentTest do
       refute_replied(from)
     end
 
+    test "keeps what its router had accepted over its pending limit, and publishes all of it once registered",
+         %{state: state, broker: broker} do
+      state = %{state | max_pending_messages: 1}
+      {_first, state} = route(state, "first", :accepted)
+      {_second, state} = route(state, "second", :accepted)
+      {refused, state} = route(state, "refused", :new)
+      assert_replied(refused, {:error, :producer_queue_full})
+
+      state = registered(state, broker)
+
+      assert [%{payload: "first"}, %{payload: "second"}] = published()
+      assert state.pending_messages == 2
+    end
+
     test "answers what it was sent once its send timeout has passed", %{state: state} do
       {from, state} = send_message(%{state | send_timeout: 1_000}, "early")
       aged = for {payload, opts, from, taken_at} <- state.waiting, do: {payload, opts, from, taken_at - 1_000}
@@ -190,7 +218,7 @@ defmodule Pulsar.Producer.SegmentTest do
       taken_at = System.monotonic_time(:millisecond) - 2_000
 
       {:noreply, state} =
-        Worker.handle_cast({:send_message, "overdue", [], from, taken_at}, %{state | send_timeout: 1_000})
+        Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
 
       registered(state, broker)
 
@@ -224,6 +252,15 @@ defmodule Pulsar.Producer.SegmentTest do
   defp send_message(state, payload) do
     from = {self(), make_ref()}
     {:noreply, state} = Worker.handle_cast({:send_message, payload, [], from}, state)
+    {from, state}
+  end
+
+  defp route(state, payload, admission) do
+    from = {self(), make_ref()}
+
+    {:noreply, state} =
+      Worker.handle_cast({:send_message, payload, [], from, System.monotonic_time(:millisecond), admission}, state)
+
     {from, state}
   end
 

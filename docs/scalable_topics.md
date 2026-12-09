@@ -42,7 +42,9 @@ for any other send, once a segment has stored the message, or `{:error, :send_ti
 `:send_timeout` has passed since the producer took it, however it moved between segments. Each
 segment's producer counts its own sends against `:max_pending_messages`, as a partition's does.
 So do the sends waiting for a segment, and a new one that would wait over the limit is refused
-with `:producer_queue_full`.
+with `:producer_queue_full`. A send already taken is never refused for want of room: a segment
+takes the sends moved to it, from the segments it replaced and those held for its range, even
+over its limit, and refuses new sends until it is back under it.
 
 A send whose receipt is lost with its connection, just as its segment is sealed, is sent again to
 the segment that replaces it. It may then be stored twice, as a send sent again after any

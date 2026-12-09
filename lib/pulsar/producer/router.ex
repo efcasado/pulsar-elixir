@@ -21,7 +21,9 @@ defmodule Pulsar.Producer.Router do
   #
   # A segment's worker owns a send's deadline and its pending limit, as a partition's does. The
   # router hands it the time it first took the send, so a send that moves between segments keeps
-  # one deadline. The router itself only answers, and only bounds, the sends it holds.
+  # one deadline, and tells it whether the send is new: one the router held, or a worker handed
+  # back, was accepted already, and is never refused for want of room. The router itself only
+  # answers, and only bounds, the sends it holds.
 
   use GenServer
 
@@ -45,8 +47,9 @@ defmodule Pulsar.Producer.Router do
     {:draining, %{}},
     # The sends a worker has not answered yet, by the order in which they were first taken.
     {:relays, %{}},
-    # The sends waiting for a segment, newest first.
+    # The sends waiting for a segment, newest first, and how many.
     {:held, []},
+    {:held_count, 0},
     {:next, 0}
   ]
 
@@ -80,7 +83,7 @@ defmodule Pulsar.Producer.Router do
 
   def handle_cast({:route, payload, opts, from, caller}, state) do
     send = %{from: from, caller: caller, payload: payload, opts: opts, key: opts[:partition_key], taken_at: now()}
-    {:noreply, state |> dispatch(send) |> schedule_expiry()}
+    {:noreply, state |> dispatch(send, :new) |> arm_expiry()}
   end
 
   @impl true
@@ -108,7 +111,9 @@ defmodule Pulsar.Producer.Router do
     Process.demonitor(monitor, [:flush])
     {handed_back, relays} = take_relays(state.relays, worker)
 
-    state = %{state | draining: draining, relays: relays, held: state.held ++ Enum.reverse(handed_back)}
+    held = state.held ++ Enum.reverse(handed_back)
+    held_count = state.held_count + length(handed_back)
+    state = %{state | draining: draining, relays: relays, held: held, held_count: held_count}
     {:noreply, state |> retired(key) |> release()}
   end
 
@@ -146,10 +151,10 @@ defmodule Pulsar.Producer.Router do
 
   ## Routing
 
-  defp dispatch(state, send) do
+  defp dispatch(state, send, admission) do
     case route(state, send.key) do
-      {:ok, worker} -> forward(state, worker, send)
-      :wait -> hold(state, send)
+      {:ok, worker} -> forward(state, worker, send, admission)
+      :wait -> hold(state, send, admission)
     end
   end
 
@@ -185,32 +190,32 @@ defmodule Pulsar.Producer.Router do
     end
   end
 
-  defp forward(state, worker, %{caller: worker} = send) do
+  defp forward(state, worker, %{caller: worker} = send, _admission) do
     GenServer.reply(send.from, {:error, :calling_self})
     state
   end
 
-  defp forward(state, worker, send) do
+  defp forward(state, worker, send, admission) do
     n = Map.get(send, :n, state.next)
-    GenServer.cast(worker, {:send_message, send.payload, send.opts, {self(), {:relay, n}}, send.taken_at})
+    GenServer.cast(worker, {:send_message, send.payload, send.opts, {self(), {:relay, n}}, send.taken_at, admission})
 
     relay = send |> Map.put(:n, n) |> Map.put(:worker, worker)
     %{state | relays: Map.put(state.relays, n, relay), next: max(state.next, n + 1)}
   end
 
-  # Only a new send is refused for want of room: one handed back, or one held before and waiting
-  # again, was accepted already.
-  defp hold(state, send) do
-    if Map.has_key?(send, :n) or Map.get(send, :held?, false) or not queue_full?(state) do
-      %{state | held: [Map.put(send, :held?, true) | state.held]}
-    else
+  defp hold(state, send, :new) do
+    if queue_full?(state) do
       GenServer.reply(send.from, {:error, :producer_queue_full})
       state
+    else
+      hold(state, send, :accepted)
     end
   end
 
+  defp hold(state, send, :accepted), do: %{state | held: [send | state.held], held_count: state.held_count + 1}
+
   defp queue_full?(%__MODULE__{max_pending_messages: limit}) when limit in [false, nil], do: false
-  defp queue_full?(state), do: length(state.held) >= state.max_pending_messages
+  defp queue_full?(state), do: state.held_count >= state.max_pending_messages
 
   # What waited goes again, oldest first; a send handed back keeps its place ahead of what was
   # taken after it.
@@ -218,7 +223,7 @@ defmodule Pulsar.Producer.Router do
     state.held
     |> Enum.reverse()
     |> Enum.sort_by(&Map.get(&1, :n, :infinity))
-    |> Enum.reduce(%{state | held: []}, &dispatch(&2, &1))
+    |> Enum.reduce(%{state | held: [], held_count: 0}, &dispatch(&2, &1, :accepted))
     |> schedule_expiry()
   end
 
@@ -324,8 +329,15 @@ defmodule Pulsar.Producer.Router do
     end
 
     Enum.each(expired, &GenServer.reply(&1.from, {:error, :send_timeout}))
-    %{state | held: held}
+    %{state | held: held, held_count: state.held_count - length(expired)}
   end
+
+  # A send just taken is the newest, so a timer already set is aimed at an older one, or fires
+  # early and is set again. Only the first send held needs one.
+  defp arm_expiry(%__MODULE__{timer: nil, held_count: count, send_timeout: timeout} = state)
+       when count > 0 and is_integer(timeout), do: %{state | timer: Process.send_after(self(), :expire, timeout)}
+
+  defp arm_expiry(state), do: state
 
   # One timer, aimed at the oldest send held. A send handed back can be older than those already
   # held, so the timer moves earlier when it is.
