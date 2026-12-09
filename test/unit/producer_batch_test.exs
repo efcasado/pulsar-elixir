@@ -299,7 +299,7 @@ defmodule Pulsar.Producer.BatchTest do
     end
 
     test "an entry the broker refuses fails its own callers and leaves the rest alone", %{state: state} do
-      refuses_second_entry = start_supervised!({BrokerStub, {self(), [1]}}, id: :refuses_second_entry)
+      refuses_second_entry = start_supervised!({BrokerStub, {self(), refuse: [1]}}, id: :refuses_second_entry)
       state = %{key_based(state) | broker_pid: refuses_second_entry, batch_size: 3}
       first_a = {self(), make_ref()}
       b = {self(), make_ref()}
@@ -319,7 +319,7 @@ defmodule Pulsar.Producer.BatchTest do
     end
 
     test "keeps the ids of a refused entry for the next one, having sent nothing", %{state: state} do
-      refuses_first_entry = start_supervised!({BrokerStub, {self(), [0]}}, id: :refuses_first_entry)
+      refuses_first_entry = start_supervised!({BrokerStub, {self(), refuse: [0]}}, id: :refuses_first_entry)
       state = %{key_based(state) | broker_pid: refuses_first_entry}
 
       state = flush(state, [[partition_key: "a"], [partition_key: "b"]])

@@ -1,20 +1,28 @@
 defmodule Pulsar.Test.Support.BrokerStub do
   @moduledoc """
-  Answers the `:gen_statem.call` `Pulsar.Broker.publish_message/2` makes, and hands the frame to
-  the test process so it can be decoded. Never answers a scalable session open, as a connection busy
-  past the caller's timeout.
+  Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish_message/2`
+  makes, and hands the frame to the test process so it can be decoded. Answers a lookup with `url/0`,
+  a producer's registration, and refuses its create. Never answers a scalable session open, as a connection
+  busy past the caller's timeout.
   """
 
   use GenServer
 
   alias Pulsar.Protocol
+  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+
+  @url "pulsar://broker-stub:6650"
 
   @doc """
-  Starts a stub that accepts everything, or one that refuses the publishes whose zero-based
-  position is in `refuse`.
+  Starts a stub that accepts everything. With options:
+
+    * `:refuse` - the zero-based positions of the publishes it refuses
+    * `:create` - the refusal it answers a producer's create with, which a test that registers sets
   """
-  def start_link({notify_pid, refuse}), do: GenServer.start_link(__MODULE__, {notify_pid, refuse})
+  def start_link({notify_pid, opts}), do: GenServer.start_link(__MODULE__, {notify_pid, opts})
   def start_link(notify_pid), do: start_link({notify_pid, []})
+
+  def url, do: @url
 
   @doc """
   Every frame published so far, decoded, oldest first.
@@ -30,19 +38,43 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   @impl true
-  def init({notify_pid, refuse}), do: {:ok, %{notify_pid: notify_pid, refuse: refuse, attempts: 0, receipts: []}}
+  def init({notify_pid, opts}) do
+    {:ok,
+     %{
+       notify_pid: notify_pid,
+       refuse: Keyword.get(opts, :refuse, []),
+       create: Keyword.get(opts, :create),
+       attempts: 0,
+       receipts: []
+     }}
+  end
 
-  # A producer tells its broker to forget it when it leaves; the test hears of it.
+  # A producer tells its broker to forget it when it leaves; the test hears of it. The receipts
+  # still on their way find no producer then, and are dropped.
   @impl true
+  def handle_cast({:forget_producer, _producer_id} = request, state) do
+    send(state.notify_pid, {:broker_cast, request})
+    {:noreply, %{state | receipts: []}}
+  end
+
   def handle_cast(request, state) do
     send(state.notify_pid, {:broker_cast, request})
     {:noreply, state}
   end
 
+  @impl true
+  def handle_call(
+        {:send_request, %Binary.CommandProducer{} = command},
+        _from,
+        %{create: {:error, _reason} = refusal} = state
+      ) do
+    send(state.notify_pid, {:broker_request, command})
+    {:reply, refusal, state}
+  end
+
   # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.
   # The receipts it holds reach the caller ahead of the answer, as a connection forwards those of a
   # producer's pending writes before the broker answers its close.
-  @impl true
   def handle_call({:send_request, command}, {caller, _tag}, state) do
     send(state.notify_pid, {:broker_request, command})
     for receipt <- Enum.reverse(state.receipts), do: send(caller, receipt)
@@ -52,6 +84,14 @@ defmodule Pulsar.Test.Support.BrokerStub do
   def handle_call({:open_scalable_session, _owner, _id, _command, _deadline} = request, _from, state) do
     send(state.notify_pid, {:broker_call, request})
     {:noreply, state}
+  end
+
+  def handle_call({:lookup_topic, _topic, _authoritative}, _from, state),
+    do: {:reply, {:ok, %Binary.CommandLookupTopicResponse{response: :Connect, brokerServiceUrl: @url}}, state}
+
+  def handle_call({:register_producer, producer_id, _pid}, _from, state) do
+    send(state.notify_pid, {:broker_call, {:register_producer, producer_id}})
+    {:reply, :ok, state}
   end
 
   def handle_call({:publish_message, frame}, _from, %{attempts: attempt} = state) do

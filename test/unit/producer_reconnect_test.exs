@@ -6,6 +6,8 @@ defmodule Pulsar.Producer.ReconnectTest do
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
   alias Pulsar.Broker
+  alias Pulsar.Broker.Pool
+  alias Pulsar.Client
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -143,6 +145,43 @@ defmodule Pulsar.Producer.ReconnectTest do
       refute_received {:broker_cast, {:forget_producer, _producer_id}}
     end
 
+    @tag :capture_log
+    test "from such a broker, which then fences it off for good, closes its producer there and answers what it stored",
+         ctx do
+      fence = {:ProducerFenced, "Topic epoch has already moved. Current epoch: 1, Producer epoch: 0"}
+      broker = serving(ctx.test, create: {:error, fence})
+      {stored, state} = send_message(ProducerState.new(broker, client: ctx.test, connection_slot: 0), "stored")
+      {failed, state} = send_message(state, "failed")
+      [stored_id, failed_id] = state.pending_frames |> Map.keys() |> Enum.sort()
+
+      error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
+      {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
+      send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      assert {:noreply, %{fenced: ^fence}} = Worker.handle_info({:retry_register, 0}, state)
+
+      producer_id = state.producer_id
+      assert_receive {:serving, {:broker_request, %Binary.CommandCloseProducer{producer_id: ^producer_id}}}
+      assert_receive {:serving, {:broker_cast, {:forget_producer, ^producer_id}}}
+      assert_replied(stored, {:ok, message_id()})
+      assert_replied(failed, {:error, fence})
+    end
+
+    test "from such a broker, which then refuses to register it, still answers what it stored", ctx do
+      broker = serving(ctx.test, create: {:error, {:ServiceNotReady, "Namespace bundle is being unloaded"}})
+      {stored, state} = send_message(ProducerState.new(broker, client: ctx.test, connection_slot: 0), "stored")
+      {_failed, state} = send_message(state, "failed")
+      [stored_id, failed_id] = state.pending_frames |> Map.keys() |> Enum.sort()
+
+      error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
+      {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
+      send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      {:noreply, state} = Worker.handle_info({:retry_register, 0}, state)
+      _state = registered(state, ctx.broker)
+
+      assert_replied(stored, {:ok, message_id()})
+      assert [%{metadata: %{sequence_id: ^failed_id}}] = published()
+    end
+
     test "a chunk the broker stores starts the wait over", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8, send_error_backoff: 500}
       {_from, state} = send_message(state, String.duplicate("x", 24))
@@ -246,7 +285,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "answers a frame the new broker refuses and sends the rest" do
       # The stub refuses the second publish it sees: the first message, sent again.
-      broker = start_supervised!({BrokerStub, {self(), [1]}}, id: :refusing)
+      broker = start_supervised!({BrokerStub, {self(), refuse: [1]}}, id: :refusing)
       state = ProducerState.new(broker, client: :no_such_client)
 
       {first, state} = send_message(state, "before")
@@ -330,6 +369,17 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:error, fenced})
     end
 
+    test "forgets a connection that refused it", ctx do
+      serving(ctx.test, create: {:error, {:ServiceNotReady, "Namespace bundle is being unloaded"}})
+      state = disconnect(%{ctx.state | client: ctx.test, connection_slot: 0}, ctx.broker)
+
+      {:noreply, _state} = Worker.handle_info({:retry_register, 0}, state)
+
+      producer_id = state.producer_id
+      assert_receive {:serving, {:broker_call, {:register_producer, ^producer_id}}}
+      assert_receive {:serving, {:broker_cast, {:forget_producer, ^producer_id}}}
+    end
+
     test "keeps its sends and asks again while it cannot register", ctx do
       {{_pid, first}, state} = send_message(ctx.state, "before")
       state = disconnect(state, ctx.broker)
@@ -359,6 +409,19 @@ defmodule Pulsar.Producer.ReconnectTest do
   end
 
   ## Helpers
+
+  # A client whose one connection is a stub answering as `opts` says, so that registering again
+  # reaches it.
+  defp serving(client, opts) do
+    registry = Client.broker_registry(client)
+    start_supervised!({Registry, keys: :unique, name: registry})
+    connection = Supervisor.child_spec({BrokerStub, {tagging(:serving), opts}}, id: {:connection, 0})
+    pool_opts = [strategy: :one_for_one, name: {:via, Registry, {registry, BrokerStub.url()}}]
+    pool_spec = %{id: :pool, type: :supervisor, start: {Supervisor, :start_link, [[connection], pool_opts]}}
+    pool = start_supervised!(pool_spec)
+    [broker] = Pool.connections(pool)
+    broker
+  end
 
   defp tagging(tag) do
     test = self()
