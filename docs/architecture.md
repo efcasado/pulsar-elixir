@@ -264,8 +264,9 @@ topic deleted and created again numbers its segments from zero: the same id is t
 segment. `Pulsar.Topology.partitions/1` answers each segment's worker at its id, so
 readiness, listings and stopping need no special case.
 
-What differs is how the controller learns the shape, and that the shape can shrink. Stream
-consumers and scalable producers learn it the same way, and differ in what they build from it.
+What differs is how the controller learns the shape, and that the shape can shrink. A scalable
+producer follows the layout as a queue consumer does. A stream consumer uses the layout watch only
+to find the topic's controller broker, which assigns it segments.
 
 ### The Layout Watch
 
@@ -283,23 +284,23 @@ tell which it is. It watches the topic again instead. The Java client applies ev
 A layout the controller cannot apply stops the controller. A lookup the broker refuses, such as
 for a missing topic that may not be created, is retried with backoff like any refusal. A session
 that sends no layout in time is given up on and opened again, so that a lost lookup does not
-strand the consumer. Every well-formed segment is consumed, whatever its state.
+strand the consumer.
 
-### Removing Segments
+### Queue Consumer Segments
 
-Every segment in the layout is consumed, sealed ones included, since a sealed segment can still
-hold messages the subscription has not read. The broker drops a sealed segment from the layout once
-its retention period has passed, no subscription has anything left in it, and none of its parents
-remain; with no retention configured, sealed segments are kept. The controller then removes the
-segment's supervisor: terminated and its child spec deleted, so that nothing reads it as a stopped
-segment afterwards. A segment added by a split or merge is subscribed at the configured position
-like any other; where that leaves the cursor depends on the broker, as [Initial
-Position](scalable_topics.md#initial-position) explains. Segment workers subscribe without creating
-the topic, since one recreated after the broker deleted it would hide that its messages are gone. A
-worker that finds its segment's topic gone, because the broker deleted it before the layout
-dropping the segment arrived, stops normally rather than failing, and stays stopped until that
-layout removes it. A drained sealed segment is not reported to the callback as the end of a topic;
-the topic continues in the segments that replaced it.
+Every well-formed segment in the layout is consumed, whatever its state, sealed ones included,
+since a sealed segment can still hold messages the subscription has not read. The broker drops a
+sealed segment from the layout once its retention period has passed, no subscription has anything
+left in it, and none of its parents remain; with no retention configured, sealed segments are kept.
+The controller then removes the segment's supervisor: terminated and its child spec deleted, so
+that nothing reads it as a stopped segment afterwards. A segment added by a split or merge is
+subscribed at the configured position like any other; where that leaves the cursor depends on the
+broker, as [Initial Position](scalable_topics.md#initial-position) explains. Segment workers
+subscribe without creating the topic, since one recreated after the broker deleted it would hide
+that its messages are gone. A worker that finds its segment's topic gone, because the broker
+deleted it before the layout dropping the segment arrived, stops normally rather than failing, and
+stays stopped until that layout removes it. A drained sealed segment is not reported to the
+callback as the end of a topic; the topic continues in the segments that replaced it.
 
 ### Stream Consumers
 
@@ -396,35 +397,36 @@ lost with it, and their callers are answered `{:error, {:producer_died, reason}}
 
 ### Regular Topics and Migration
 
-A queue consumer of a regular topic is the same resource. The broker presents the topic as one
-*legacy segment* per partition, or one for a non-partitioned topic, whose worker subscribes to
-the `persistent://` topic it wraps. Until the topic is migrated, these legacy segments are
-active, and the broker makes them up at every lookup, giving them the lookup's time as their
-creation time. Their child id carries a hash of the wrapped topic in its place, so a new session
-keeps their workers, while a topic created again with another shape replaces them. Such a
-worker reads its topic as a classic consumer would: it creates it if `:force_create_topic`
-allows, and waits for it if it is missing. A migration seals the legacy segments, which gives
-them a creation time of their own, and so starts their workers again as those of sealed segments,
-which neither create their topic nor wait for it once it is gone. The migration's reconciliation
-therefore reports the legacy segments as both removed and added. A worker started again this
-way keeps the seek latch of the one it replaces, since it reads the same topic.
+A queue consumer of a regular topic is the same resource as one of a scalable topic. The broker
+presents the topic as one *legacy segment* per partition, or one for a non-partitioned topic, whose
+worker subscribes to the `persistent://` topic it wraps. Until the topic is migrated, these legacy
+segments are active, and the broker makes them up at every lookup, giving them the lookup's time as
+their creation time. Their child id carries a hash of the wrapped topic in its place, so a new
+session keeps their workers, while a topic created again with another shape replaces them. Such a
+worker reads its topic as a classic consumer would: it creates it if `:force_create_topic` allows,
+and waits for it if it is missing. A migration seals the legacy segments, which gives them a
+creation time of their own, and so starts their workers again as those of sealed segments, which
+neither create their topic nor wait for it once it is gone. The migration's reconciliation
+therefore reports the legacy segments as both removed and added. A worker started again this way
+keeps the seek latch of the one it replaces, since it reads the same topic.
 
-The end of an active legacy segment's topic is not reported to the callback either: a migration
-terminates it, and the end can reach its worker before the layout that seals the segment does. Once
-a layout of a regular topic has a segment of its own, the controller watches the topic by its
-scalable name, since the broker deletes the regular topic, and what was granted on it, once it is
-drained.
+The end of an active legacy segment's topic is not reported to the callback: a migration
+terminates it, and the end can reach its worker before the layout that seals the segment does.
 
-A producer of a regular topic given `producer_type: :scalable` is the same resource, with a
-worker on each legacy segment, as a queue consumer of one has. The range the broker gives a
-legacy segment does not say which keys a classic producer sent it, so the controller tells the
-router one as `{:partition, index}` rather than by its range.
-While every active segment is one, the router sends a key to the partition that a classic
-producer's default routing picks: the key's 31-bit Murmur3 hash modulo the partition count. A
-migration seals them all at once, and the router holds every key until each has handed back, as
-below. Their workers mark their producers as managed by the scalable path, as a queue
-consumer's mark their subscriptions, and keep the first message's key on a batch, as a classic
-producer does, where a segment's batch carries none.
+A producer of a regular topic given `producer_type: :scalable` is the same resource as a scalable
+producer, with a worker on each legacy segment, as a queue consumer of one has. The range the
+broker gives a legacy segment does not say which keys a classic producer sent it, so the controller
+tells the router one as `{:partition, index}` rather than by its range. While every active segment
+is one, the router sends a key to the partition that a classic producer's default routing picks:
+the key's 31-bit Murmur3 hash modulo the partition count. A migration seals them all at once, and
+the router holds every key until each has handed back, as at a split. Their workers mark their
+producers as managed by the scalable path, as a queue consumer's workers mark their subscriptions,
+and keep the first message's key on a batch, as a classic producer does, where a segment's batch
+carries none.
+
+Once a layout of a regular topic has a segment of its own, the controller of a queue consumer or
+producer watches the topic by its scalable name, since the broker deletes the regular topic, and
+what was granted on it, once it is drained.
 
 ## Startup Is Asynchronous
 
