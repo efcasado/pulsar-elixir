@@ -2,13 +2,16 @@
 
 ## What is a Scalable Topic?
 
-Pulsar 5 adds scalable topics, named `topic://tenant/namespace/name`. Instead of a fixed set of
-partitions, a scalable topic is divided into **segments**, each owning a range of key hashes. The
-broker can split a busy segment in two or merge quiet neighbours into one while producers and
-consumers keep running. A split or merge **seals** the segments it replaces: they take no new
-messages, but keep the ones already published until every subscription has read them.
+[Scalable topics](https://pulsar.apache.org/docs/next/concepts-scalable-topics/), named
+`topic://tenant/namespace/name`, are the headline feature of
+[Apache Pulsar 5.0](https://pulsar.apache.org/blog/2026/10/05/announcing-apache-pulsar-5-0/).
+Instead of a fixed set of partitions, a scalable topic is divided into **segments**, each owning a
+range of key hashes. The broker can split a busy segment in two or merge quiet neighbours into one
+while producers and consumers keep running. A split or merge **seals** the segments it replaces:
+they take no new messages, but keep the ones already published until every subscription has read
+them.
 
-Pulsar 5 reads them through three kinds of consumer, described in its
+Pulsar reads them through three kinds of consumer, described in its
 [consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model).
 This client provides two of them, and a producer:
 
@@ -21,22 +24,6 @@ This client provides two of them, and a producer:
 Each is an ordinary `Pulsar.Consumer` or `Pulsar.Producer`: started, named, declared and stopped
 like any other. This client has no checkpoint consumer yet, and `Pulsar.Reader` does not support
 scalable topics yet.
-
-Scalable topics need a Pulsar 5 broker with scalable topics enabled (`scalableTopicsEnabled`, on
-by default). On an older broker, or one with them turned off, a queue or stream consumer or a
-scalable producer cannot run.
-
-> #### Pulsar 5.0.1 {: .warning}
->
-> Pulsar 5.0.1 does not create a subscription on new segments before they take messages. With
-> `initial_position: :latest`, the default, a subscription can skip what is published to:
->
-> - the segments a split or merge creates, until a consumer subscribes to them: see
->   [Initial Position](#initial-position)
-> - the segments a migration adds: see [Migrating Regular Topics](#migrating-regular-topics)
->
-> The fix for the first, [apache/pulsar#27688](https://github.com/apache/pulsar/pull/27688), is
-> due in Pulsar 5.0.2. Use `initial_position: :earliest` to avoid both.
 
 ## How Scalable Topics Work
 
@@ -140,6 +127,11 @@ Closing a stream consumer leaves what it did not acknowledge for redelivery.
 
 ## Splits, Merges and Rebalances
 
+The broker splits and merges segments by itself as load changes, and an administrator can [split or
+merge
+them](https://pulsar.apache.org/docs/next/admin-api-scalable-topics/#split-and-merge-segments) by
+hand. Neither needs anything from the application.
+
 ### Producers
 
 A split or merge needs nothing from the caller, and a key's messages keep their order across it.
@@ -166,7 +158,8 @@ A queue consumer follows the layout as it changes:
 - A split or merge starts processes for the segments it creates
 - A sealed segment keeps its process until the broker removes the segment from the layout, once
   the topic's retention period has passed and no subscription has anything left to read from
-  it. With no retention configured, sealed segments are kept
+  it. With no retention configured, sealed segments are kept: see
+  [Retention across layout changes](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#retention-across-layout-changes)
 - A drained sealed segment is not reported through
   `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`: the topic continues in the segments that
   replaced it
@@ -207,8 +200,10 @@ missing topic waits for it, asking again with backoff as for any refusal: see
 
 ## Migrating Regular Topics
 
-Pulsar 5 can turn a regular topic, partitioned or not, into a scalable one in place, keeping its
-messages and its subscriptions' cursors:
+Pulsar can [migrate a regular
+topic](https://pulsar.apache.org/docs/next/admin-api-scalable-topics/#migrate-a-regular-topic),
+partitioned or not, into a scalable one in place, keeping its messages and its subscriptions'
+cursors:
 
 ```bash
 pulsar-admin scalable-topics migrate tenant/namespace/orders
@@ -315,14 +310,16 @@ the new segments, nothing holds their messages for it.
 - **`producer_type`**: `:scalable` for a `topic://` topic, or to move a regular topic's producer
   to the scalable path before a migration. The default, `:classic`, refuses a `topic://` topic.
 
-- **`batch_enabled`**: Batches each segment's messages by **entry bucket**, as PIP-486 has
-  producers do. A segment is divided into entry buckets, ranges of the low 16 bits of a key's
-  Murmur3 hash, and a stream consumer sharing a segment is assigned buckets rather than keys. Each
-  batch holds messages of one bucket, so the broker can dispatch it whole to the consumer that owns
-  that bucket. A message without a key is in the first bucket. A key's messages stay in order
-  within a batch, but a flushed batch is published one bucket at a time, so messages with keys in
-  different buckets can be published in another order than they were sent. A delayed message is
-  never batched, and the broker places one without a key by its producer and sequence id.
+- **`batch_enabled`**: Batches each segment's messages by
+  [**entry bucket**](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#entry-buckets-and-consumer-parallelism),
+  as PIP-486 has producers do. A segment is divided into entry buckets, ranges of the low 16 bits
+  of a key's Murmur3 hash, and a stream consumer sharing a segment is assigned buckets rather than
+  keys. Each batch holds messages of one bucket, so the broker can dispatch it whole to the
+  consumer that owns that bucket. A message without a key is in the first bucket. A key's messages
+  stay in order within a batch, but a flushed batch is published one bucket at a time, so messages
+  with keys in different buckets can be published in another order than they were sent. A delayed
+  message is never batched, and the broker places one without a key by its producer and sequence
+  id.
 
 - **Refused**: a `:batch_builder` other than `:default` with batching on, since a scalable
   producer always batches by bucket; `:chunking_enabled`, since the chunks of a message without a
@@ -365,7 +362,8 @@ Consumers of every type share one registry on their client, so names are unique 
 
 ## Example: Keyed Orders on a Scalable Topic
 
-A stream consumer receives each customer's orders in the order they were sent. Create the topic
+A stream consumer receives each customer's orders in the order they were sent. [Create the
+topic](https://pulsar.apache.org/docs/next/admin-api-scalable-topics/#create-a-scalable-topic)
 first, with two segments:
 
 ```bash
