@@ -1,4 +1,4 @@
-defmodule Pulsar.Topology.Controller.StreamAssignment do
+defmodule Pulsar.Topology.Controller.StreamConsumer do
   @moduledoc false
 
   # A stream consumer of a scalable topic follows the assignments of the topic's controller

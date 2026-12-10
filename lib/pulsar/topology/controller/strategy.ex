@@ -2,9 +2,9 @@ defmodule Pulsar.Topology.Controller.Strategy do
   @moduledoc false
 
   # How a topology controller follows its topic: by polling partition metadata, or by following
-  # a scalable topic's pushed segment layout as a queue consumer, a stream consumer or a producer.
-  # Pulsar.Topology.Controller keeps what they share, the discovery loop and the layout watch's
-  # session, and hands the rest to the strategy it chose when it started.
+  # a scalable topic's pushed segment layout as a queue consumer, a stream consumer or a scalable
+  # producer. Pulsar.Topology.Controller keeps what they share, the discovery loop and the layout
+  # watch's session, and hands the rest to the strategy it chose when it started.
   #
   # A strategy keeps its own state in a field of its own in the controller's state, and changes
   # the tree only from these callbacks, so the controller stays the one process that changes it.

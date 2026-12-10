@@ -1,4 +1,4 @@
-defmodule Pulsar.Topology.Controller.ProducerLayout do
+defmodule Pulsar.Topology.Controller.ScalableProducer do
   @moduledoc false
 
   # A scalable producer keeps a worker on each active segment, and tells its router the layout:

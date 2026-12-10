@@ -573,10 +573,11 @@ supervisor for each partition's worker. The stateful `Pulsar.Topology.Controller
 owns discovery status, retry backoff, and polling, and builds the tree from what it
 discovers; `Pulsar.Topology.Root` supplies the operations it performs. How the tree
 follows the topic is a strategy the controller chooses when it starts, one module each,
-behind `Pulsar.Topology.Controller.Strategy`: `Partitions` polls partition
-metadata, while `QueueLayout`, `StreamAssignment`
-and `ProducerLayout` follow a scalable topic's layout for a queue consumer, a stream
-consumer and a producer. The controller keeps what they share: the discovery loop, its backoff, and
+behind `Pulsar.Topology.Controller.Strategy` and named after the resources that use
+it: `Classic` polls partition metadata for classic consumers and producers,
+`QueueConsumer` and `ScalableProducer` follow the segment layout of a scalable or
+regular topic, and `StreamConsumer` follows the assignments of the topic's
+controller broker. The controller keeps what they share: the discovery loop, its backoff, and
 the layout watch's session. A strategy keeps its own state in a field of its own, and changes the
 tree only from its callbacks, so the controller stays the one process that changes
 it. `Pulsar.Topology` is everything asked of a resource from outside it: which level a
