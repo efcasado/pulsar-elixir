@@ -448,11 +448,10 @@ The controller reports how it follows the topic as topology spans. Their stop ev
 | `[:pulsar, :topology, :reconciliation, :stop]` | `epoch`, `desired_segment_count`, `added_segments`, `removed_segments` | A layout or assignment was applied |
 | `[:pulsar, :topology, :reconciliation, :stop]` | `added_segments`, `removed_segments` | A segment's process finished with a segment that left the layout or assignment |
 
-A successful reconciliation carries the segments it changed; a failed one carries `:error` instead. A
-queue consumer's reconciliation also carries `segment_count`. A stream consumer also reconciles
-each time one of its processes stops or releases its segment, with the epoch of the assignment it
-holds. A producer and a stream consumer
-keep a segment that leaves their layout or assignment until its process is done with it, and
-report its removal then, as a span of its own. A reconciliation that changes the processes is
-logged at `:info`, and one that changes nothing at `:debug`. See
-[the architecture guide](architecture.md) for the rest of the topology's events.
+A successful reconciliation carries the segments it changed; a failed one carries `:error`
+instead. A queue consumer's reconciliation also carries `segment_count`. A stream consumer also
+reconciles each time one of its processes stops or releases its segment, with the epoch of the
+assignment it holds. A producer and a stream consumer keep a segment that leaves their layout or
+assignment until its process is done with it, and report its removal then, as a span of its own.
+A reconciliation that changes the processes is logged at `:info`, and one that changes nothing at
+`:debug`. See [the architecture guide](architecture.md) for the rest of the topology's events.
