@@ -1,4 +1,4 @@
-defmodule Pulsar.Topology.Controller.QueueLayout do
+defmodule Pulsar.Topology.Controller.QueueConsumer do
   @moduledoc false
 
   # A queue consumer of a scalable topic consumes every segment in the layout, whatever its state:

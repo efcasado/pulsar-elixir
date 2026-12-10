@@ -1,4 +1,4 @@
-defmodule Pulsar.Topology.Controller.Partitions do
+defmodule Pulsar.Topology.Controller.Classic do
   @moduledoc false
 
   # A partitioned or non-partitioned topic, discovered by polling its partition metadata. The

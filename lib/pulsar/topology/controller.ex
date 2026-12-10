@@ -18,10 +18,10 @@ defmodule Pulsar.Topology.Controller do
   alias Pulsar.Backoff
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Topic
-  alias Pulsar.Topology.Controller.Partitions
-  alias Pulsar.Topology.Controller.ProducerLayout
-  alias Pulsar.Topology.Controller.QueueLayout
-  alias Pulsar.Topology.Controller.StreamAssignment
+  alias Pulsar.Topology.Controller.Classic
+  alias Pulsar.Topology.Controller.QueueConsumer
+  alias Pulsar.Topology.Controller.ScalableProducer
+  alias Pulsar.Topology.Controller.StreamConsumer
   alias Pulsar.Topology.Resolver
   alias Pulsar.Topology.Root
 
@@ -91,14 +91,14 @@ defmodule Pulsar.Topology.Controller do
 
   defp strategy(%{kind: :consumers, opts: opts}) do
     case opts[:consumer_type] do
-      :queue -> QueueLayout
-      :stream -> StreamAssignment
-      _classic -> Partitions
+      :queue -> QueueConsumer
+      :stream -> StreamConsumer
+      _classic -> Classic
     end
   end
 
   defp strategy(%{kind: :producers, opts: opts}) do
-    if opts[:producer_type] == :scalable, do: ProducerLayout, else: Partitions
+    if opts[:producer_type] == :scalable, do: ScalableProducer, else: Classic
   end
 
   @impl true
