@@ -1,81 +1,74 @@
 # Scalable Topics
 
+## What is a Scalable Topic?
+
 Pulsar 5 adds scalable topics, named `topic://tenant/namespace/name`. Instead of a fixed set of
-partitions, a scalable topic is divided into segments, each owning a range of key hashes. The
+partitions, a scalable topic is divided into **segments**, each owning a range of key hashes. The
 broker can split a busy segment in two or merge quiet neighbours into one while producers and
-consumers keep running. A split or merge seals the segments it replaces: they take no new
+consumers keep running. A split or merge **seals** the segments it replaces: they take no new
 messages, but keep the ones already published until every subscription has read them.
 
-Pulsar 5 consumes them through three kinds of consumer, described in its
-[consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model): queue,
-stream and checkpoint consumers. This client provides queue and stream consumers, as a
-`Pulsar.Consumer` with `consumer_type: :queue` or `consumer_type: :stream`. `Pulsar.Producer`
-publishes to them: see [Producing](#producing).
+Pulsar 5 reads them through three kinds of consumer, described in its
+[consumer model](https://pulsar.apache.org/docs/next/concepts-scalable-topics/#consumer-model).
+This client provides two of them, and a producer:
 
-## Requirements
+- A **queue consumer**, `consumer_type: :queue`, spreads messages across its consumers with no
+  ordering, and acknowledges each one
+- A **stream consumer**, `consumer_type: :stream`, delivers each key's messages in order, and
+  acknowledges cumulatively
+- A **scalable producer**, `producer_type: :scalable`, publishes to them
 
-A Pulsar 5 broker with scalable topics enabled (`scalableTopicsEnabled`, on by default). On an
-older broker, or one with scalable topics turned off, a scalable consumer or producer cannot
-run.
+Each is an ordinary `Pulsar.Consumer` or `Pulsar.Producer`: started, named, declared and stopped
+like any other. This client has no checkpoint consumer yet, and `Pulsar.Reader` does not support
+scalable topics yet.
 
-## Producing
+Scalable topics need a Pulsar 5 broker with scalable topics enabled (`scalableTopicsEnabled`, on
+by default). On an older broker, or one with them turned off, a queue or stream consumer or a
+scalable producer cannot run.
 
-A scalable topic is published to by a scalable producer, which is chosen with
-`producer_type: :scalable`, as a consumer's type is. A producer is classic unless told, and a
-classic one refuses a scalable topic:
+> #### Pulsar 5.0.1 {: .warning}
+>
+> Pulsar 5.0.1 does not create a subscription on new segments before they take messages. With
+> `initial_position: :latest`, the default, a subscription can skip what is published to:
+>
+> - the segments a split or merge creates, until a consumer subscribes to them: see
+>   [Initial Position](#initial-position)
+> - the segments a migration adds: see [Migrating Regular Topics](#migrating-regular-topics)
+>
+> The fix for the first, [apache/pulsar#27688](https://github.com/apache/pulsar/pull/27688), is
+> due in Pulsar 5.0.2. Use `initial_position: :earliest` to avoid both.
 
-    {:ok, producer} =
-      Pulsar.Producer.start("topic://public/default/orders", name: :orders, producer_type: :scalable)
-    {:ok, message_id} = Pulsar.Producer.send(:orders, "payload", partition_key: "customer-42")
+## How Scalable Topics Work
+
+### Producing
+
+A producer is classic unless told, and a classic one refuses a scalable topic:
+
+```elixir
+{:ok, _producer} =
+  Pulsar.Producer.start("topic://public/default/orders", name: :orders, producer_type: :scalable)
+
+:ok = Pulsar.Producer.await_ready(:orders)
+{:ok, _message_id} = Pulsar.Producer.send(:orders, "payload", partition_key: "customer-42")
+```
 
 It keeps a producer on each active segment, named after its own, as in `orders-segment-3`. A
-message with a `:partition_key` goes to the segment whose range holds the key's hash, the high 16
+message with a `:partition_key` goes to the segment whose range holds the key's hash: the high 16
 bits of its 32-bit Murmur3 hash, as the Java client computes it, so producers of either client
 send a key to the same segment. A message without a key goes to any active segment.
 
-A split or merge needs nothing from the caller. Every send goes through one process, which routes
-it by the layout in force when it takes it. When a segment is sealed, that process holds the
-sends for the segment's hash range. The segment's producer hands back what the broker had not
-stored, and those sends go to the segments that replaced it, in the order they were first taken,
-followed by what was held. A key's messages therefore keep their order. A caller is answered as
-for any other send, once a segment has stored the message, or `{:error, :send_timeout}` once its
-`:send_timeout` has passed since the producer took it, however it moved between segments. Each
-segment's producer counts its own sends against `:max_pending_messages`, as a partition's does.
-So do the sends waiting for a segment, and a new one that would wait over the limit is refused
-with `:producer_queue_full`. A send already taken is never refused for want of room: a segment
-takes the sends moved to it, from the segments it replaced and those held for its range, even
-over its limit, and refuses new sends until it is back under it.
+Until the producer has the topic's first layout, `Pulsar.Producer.await/2` answers its sends
+`{:error, :not_ready}`, rather than `send_async/3` itself. `Pulsar.Producer.await_ready/2` waits
+for the layout, and for a producer registered on every active segment.
 
-A send whose receipt is lost with its connection, just as its segment is sealed, is sent again to
-the segment that replaces it. It may then be stored twice, as a send sent again after any
-reconnect can be without deduplication: a segment's deduplication does not reach the segments
-that replace it.
+### Consuming as a Queue
 
-Every send to a scalable topic goes through that one process, so a producer that has not yet
-been sent its first layout answers `{:error, :not_ready}` through `Pulsar.Producer.await/2`
-rather than from `send_async/3` itself. `Pulsar.Producer.await_ready/2` waits for it.
-
-With `:batch_enabled`, each segment's producer batches by entry bucket, as PIP-486 has producers
-do. A segment is divided into entry buckets, ranges of the low 16 bits of a key's Murmur3 hash,
-and a stream consumer sharing a segment is assigned buckets rather than keys. Each batch holds
-messages of one bucket only, and is stamped with the range of hashes its messages span, so the
-broker can dispatch the whole batch to the consumer that owns that bucket. A batched message
-without a key is in the first bucket. A delayed message is never batched: it is published on its
-own, and the broker places one without a key by its producer and sequence id. A key's messages are in one bucket, so they stay in order within a
-batch, but a flushed batch is published one bucket at a time, so messages with keys in different
-buckets can be published in another order than they were sent. With batching on,
-`:batch_builder` is therefore refused: a scalable producer always batches by bucket.
-
-A scalable producer does not chunk messages yet, and refuses `:chunking_enabled`: the
-chunks of a message without a key would fall in different buckets. It routes keys by the segment
-hash, so it refuses a `:hashing_scheme`, and it publishes with `:shared` access only. A
-`segment://` topic is refused: publish to the scalable topic it belongs to.
-
-## Consuming as a Queue
-
-A queue consumer is a `Pulsar.Consumer` with `consumer_type: :queue`. It is started, named,
-stopped and declared like any other, and its callback is an ordinary `Pulsar.Consumer.Callback`.
-On a client, declare it among the `:consumers`:
+Each message is delivered to one consumer on the subscription and acknowledged individually.
+Messages are not delivered in order, not even for one key: use a queue consumer where each
+message can be handled on its own. A negatively acknowledged message is redelivered after
+`:redelivery_interval`, when it is set, and a queue consumer takes a dead letter policy: see the
+[acknowledgement and redelivery guide](acknowledgements.md) and
+[Dead Letter Policies](dead_letter_policies.md#scalable-topics).
 
 ```elixir
 {Pulsar.Client,
@@ -90,28 +83,24 @@ On a client, declare it among the `:consumers`:
  ]}
 ```
 
-At runtime, `Pulsar.Consumer.start/1` adds one to a running client.
+At runtime, `Pulsar.Consumer.start/1` adds one to a running client. Start several separately
+named queue consumers with the same subscription to spread the load across them.
 
-Each message is delivered to one consumer on the subscription and is acknowledged individually.
-A negatively acknowledged message is redelivered after `:redelivery_interval`, when it is set; see
-the [acknowledgement and redelivery guide](acknowledgements.md). Messages are not delivered in
-order, not even for one key: use a queue consumer where each message can be handled on its own.
+A queue consumer runs one process per segment in the topic's layout, sealed ones included, since
+a sealed segment can still hold messages the subscription has not read. A callback sees which
+segment its process consumes in the context `init/2` receives:
 
-Start several separately named queue consumers with the same subscription to spread the load
-across them.
+- `:topic` is the `segment://` topic backing it, or the `persistent://` topic a legacy segment
+  wraps
+- `:segment` is its id
+- `:base_topic` is the name the consumer was configured with
 
-A scalable topic needs a `:consumer_type`: the default `:classic` refuses it, naming the two
-types that consume one. Every type refuses the `segment://` topics behind a scalable topic. A
-queue consumer also takes a regular `persistent://` topic: see
-[Migrating Regular Topics](#migrating-regular-topics).
-Consumers of every type share one registry on their client, so names are unique across them and
-`Pulsar.Client.consumers/1` lists them all.
+Segment ids are not stable the way partition indexes are, since every split and merge creates new
+ones.
 
-## Consuming as a Stream
+### Consuming as a Stream
 
-Use a stream consumer, `consumer_type: :stream`, when messages for a key must reach the
-callback in order. Declare it on a client or start it at runtime with the same callback API as a
-queue consumer.
+Use a stream consumer when messages for a key must reach the callback in order:
 
 ```elixir
 {:ok, consumer} =
@@ -124,147 +113,74 @@ queue consumer.
 :ok = Pulsar.Consumer.await_ready(consumer)
 ```
 
-Start separately named stream consumers on the same subscription to distribute work. The broker
-gives each stream consumer an assignment. Clients must be able to reach the controller broker's
-advertised address. The controller can assign an entire segment to one consumer or
-share a segment by key buckets. Several workers can run at once, so callbacks on separate
-segments can be interleaved. `await_ready/2` waits for the current assignment, including the
-drain of any revoked workers. Once those drains finish, an assignment with zero segments is ready.
+Start separately named stream consumers on the same subscription to distribute work. The topic's
+controller broker gives each one an **assignment**: whole segments, or a share of a segment by
+key bucket. Clients must be able to reach the controller broker's advertised address. A consumer
+runs one process per assigned segment, so callbacks on separate segments can be interleaved.
+`Pulsar.Consumer.await_ready/2` waits for the current assignment, including the drain of any
+segment taken away. Once those drains finish, an assignment with no segments is ready too.
 
-Acknowledgements are cumulative **within the worker that delivered the message**. A callback's
-`{:ok, state}` acknowledges all preceding deliveries on that worker. To defer acknowledgement,
-return `{:noreply, state}` and call `Pulsar.Consumer.ack/2` with the delivering worker's PID
-and the message ID when processing is complete. Work finished on one callback worker leaves the
-other workers' cursors alone. When a worker shares a segment by key bucket, it sends individual
-acknowledgements for the messages it received, in callback delivery order.
+Acknowledgements are cumulative **within the process that delivered the message**:
 
-A callback that returns `{:error, reason, state}` stops its worker before another message can
-reach that callback. `Pulsar.Consumer.nack/2` does the same for a deferred delivery that is still
-pending. When the segment reattaches, the broker can replay outstanding messages, including an
-earlier part of the failed message's batch if batch-index acknowledgements are disabled.
-A delivery that fails on every replay can exhaust the segment's restart budget and eventually
-restart the client's consumer branch.
+- A callback's `{:ok, state}` acknowledges every earlier delivery of that process, and leaves the
+  other processes' cursors alone
+- To defer it, return `{:noreply, state}` and call `Pulsar.Consumer.ack/2` with the delivering
+  process's pid and the message id once processing is complete
+- A process that shares a segment by key bucket acknowledges each message it received
+  individually, in delivery order
 
-When a rebalance takes a segment away or changes how it is shared, the worker stops dispatching
-new callbacks and waits for already delivered messages to be acknowledged before releasing its
-subscription. An application that holds an acknowledgement also holds that handoff. An incoming
-worker retries a possible handoff conflict with backoff and logs the broker's reason if it persists.
-`await_ready/2` returns `{:error, :timeout}` when the caller's wait expires.
-Closing the stream leaves unacknowledged messages available for redelivery. Stream consumers use
-durable subscriptions and reject seeks and negative-acknowledgement redelivery options.
+A callback that returns `{:error, reason, state}` stops its process before another message can
+reach that callback, and `Pulsar.Consumer.nack/2` does the same for a deferred delivery that is
+still pending. When the segment is attached again, the broker can replay what was not acknowledged,
+including an earlier part of the failed message's batch if batch-index acknowledgements are
+disabled. A delivery that fails on every replay can exhaust the segment's restart budget, and
+eventually restart the client's consumer branch.
 
-## Queue Segments
+Closing a stream consumer leaves what it did not acknowledge for redelivery.
 
-A queue consumer runs one process per segment in the topic's layout, sealed ones included, and
-follows the layout as it changes:
+## Splits, Merges and Rebalances
 
-- A split or merge starts processes for the segments it creates.
-- A sealed segment keeps its process until the broker removes the segment from the layout,
-  which it does once the topic's retention period has passed and no subscription has anything
-  left to read from it. With no retention configured, sealed segments are kept. Messages
-  published before the split or merge are delivered from there.
-- A drained sealed segment is not reported through `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`.
-  The topic continues in the segments that replaced it.
+### Producers
 
-A callback can see which segment its process consumes in the context `init/2` receives:
-`:topic` is the `segment://` topic backing it, or the `persistent://` topic a legacy segment
-wraps, `:segment` its id, and `:base_topic` the name the consumer was configured with. Segment
-ids are not stable the way partition indexes are, since every split and merge creates new ones.
+A split or merge needs nothing from the caller, and a key's messages keep their order across it.
+The producer holds the sends for a sealed segment's range, and sends what the broker had not
+stored to the segments that replaced it, in the order it took them. A caller is answered as for
+any other send: once a segment stores the message, or with `{:error, :send_timeout}` once
+`:send_timeout` has passed since the producer took it, however it moved between segments.
 
-`Pulsar.Consumer.await_ready/2` waits for a queue consumer's processes of every segment in the
-current layout.
+Each segment's producer counts its own sends against `:max_pending_messages`, as a partition's
+does, and so do the sends waiting for a segment. A new send that would wait over the limit is
+refused with `{:error, :producer_queue_full}`. A send already taken is never refused for want of
+room: a segment takes the sends moved to it even over its limit, and refuses new sends until it
+is back under it.
 
-## Migrating Regular Topics
+A send whose receipt is lost with its connection, just as its segment is sealed, is sent again to
+the segment that replaced it. It can then be stored twice, as a send sent again after any
+reconnect can be without deduplication: a segment's deduplication does not reach the segments
+that replace it.
 
-Pulsar 5 can turn a regular topic, partitioned or not, into a scalable one in place, keeping its
-messages and its subscriptions' cursors:
+### Queue Consumers
 
-```bash
-pulsar-admin scalable-topics migrate tenant/namespace/orders
-```
+A queue consumer follows the layout as it changes:
 
-Clients move to the scalable path first, while the topic is still regular. A queue consumer
-does so when it is given the whole regular topic, `persistent://` or without a scheme, with
-`consumer_type: :queue`, and a producer with `producer_type: :scalable`. A partition's name is
-refused. Leaving out the type keeps a classic consumer or producer, for which nothing changes. A
-stream consumer cannot move first: `consumer_type: :stream` refuses a regular topic, since the
-broker serves stream consumers only on scalable topics. See
-[Stream Consumers of a Migrated Topic](#stream-consumers-of-a-migrated-topic).
-`non-persistent://` topics cannot be migrated.
+- A split or merge starts processes for the segments it creates
+- A sealed segment keeps its process until the broker removes the segment from the layout, once
+  the topic's retention period has passed and no subscription has anything left to read from
+  it. With no retention configured, sealed segments are kept
+- A drained sealed segment is not reported through
+  `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`: the topic continues in the segments that
+  replaced it
 
-Until the migration, the broker presents the topic as one *legacy segment* per partition, or
-one for a non-partitioned topic, each wrapping its `persistent://` topic. A queue consumer or
-scalable producer runs one process per legacy segment, which subscribes to or publishes on that
-topic as a classic consumer or producer would:
+`Pulsar.Consumer.await_ready/2` waits for a process on every segment in the current layout.
 
-- The broker refuses the migration while a consumer or producer that is not on the scalable
-  path is attached, as a classic one is. The processes of a queue consumer or scalable producer
-  mark their subscriptions and producers as managed by the scalable path, so they do not hold
-  it up.
-- The migration seals the legacy segments and adds active ones that take what is published
-  from then on. The consumer starts processes for the new segments, and starts the processes of
-  the legacy segments again, as those of sealed segments, to deliver what their topics still
-  hold. A message the legacy processes had delivered but not acknowledged is delivered again.
-  The restarted processes do not seek to `:start_timestamp` again, but one whose callback had
-  stopped it starts again too.
-- `:force_create_topic` creates a missing regular topic, as a non-partitioned one, as it would
-  for a classic consumer. With `force_create_topic: false`, a consumer of a missing regular
-  topic waits for it, as a classic one does. A producer publishes to a missing regular topic,
-  which the broker creates where it allows, as a non-partitioned one, and waits for it where it
-  does not.
-  A classic producer would have the broker create it with the namespace's default topic type,
-  which can be partitioned.
-- The producer sends a key to the partition a classic producer would, by its default
-  `:murmur3_32` hashing scheme, so a key keeps its partition when a producer turns scalable, and
-  a message without a key to any partition. Once the topic is migrated, it sends a key to the
-  new segment whose range holds its hash, as on any scalable topic. At the migration it holds
-  every send with a key until each partition's process has handed back what the broker had not
-  stored, as at a split, so a key's messages keep their order.
-- With `:batch_enabled`, a producer batches as on a scalable topic, each partition being one
-  entry bucket, so `:batch_builder` is refused. A batch keeps its first message's key, as a
-  classic producer's does.
+### Stream Consumers
 
-Things to know:
-
-- Messages are not delivered in order, before or after the migration, as with any queue
-  consumer.
-- On Pulsar 5.0.1, the new segments have no cursor for the subscription until the consumer
-  subscribes to them, so with `initial_position: :latest`, the default, messages published to
-  them in between are skipped: see [Initial Position](#initial-position). Where the broker does
-  not create subscriptions automatically, the consumer cannot subscribe to the new segments
-  until an administrator creates the subscription on the migrated topic.
-- Partitions added to the topic before the migration are not consumed or published to until
-  the consumer or producer opens a new session with the broker, after a reconnect for instance,
-  or the migration wraps them. Until then, a producer sends a key to a partition by the number
-  of partitions it knows of. Once it knows of more, a key can move to another partition, as with
-  a classic producer, and its messages sent around then can be stored out of order.
-- A queue consumer never reports the end of a terminated regular topic to
-  `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`, whether or not the topic is being
-  migrated, since a migration terminates the topic's partitions too. For the same reason, a
-  scalable producer holds a send that a terminated regular topic refuses, and answers it
-  `{:error, :send_timeout}` once its `:send_timeout` has passed, where a classic producer fails
-  it at once.
-- A classic and a queue consumer of the same topic and subscription would both default to the
-  name `"<topic>-<subscription_name>"`: give one of them a `:name`.
-
-Once the topic is migrated, configure the consumer and producer with its `topic://` name. A
-running one follows the topic to its scalable name by itself, but one started again, after a
-deploy for instance, looks it up by the name it is given, and the broker deletes the regular
-topic, with what was granted on it, once it is drained.
-
-### Stream Consumers of a Migrated Topic
-
-Start a stream consumer on the migrated topic's `topic://` name. It delivers what the legacy
-segments hold first, and nothing from the new segments until every message delivered from every
-legacy segment is acknowledged. Each new segment takes keys from every partition, so a key's
-messages keep their order across the migration.
-
-As of Pulsar 5.0.1, the migration does not create the subscription on the new segments, even
-when it exists on the regular topic, and the consumer creates it only when it starts on them.
-With `initial_position: :latest`, the default, the subscription starts at their tail and skips
-what was published to them before then. Start the consumer with `initial_position: :earliest`,
-and keep a retention period that covers the drain of the legacy segments: until the subscription
-exists on the new segments, nothing holds their messages for it.
+When a rebalance takes a segment from a stream consumer, or changes how it is shared, the
+consumer's process stops dispatching new messages and waits for what it delivered to be
+acknowledged before it lets the segment go. An application that holds an acknowledgement also holds
+that handoff. The consumer taking the segment over retries with backoff while the broker reports it
+still held, and logs the broker's reason if that lasts. `Pulsar.Consumer.await_ready/2` waits for
+every handoff to finish, and returns `{:error, :timeout}` when the caller's wait expires.
 
 ## Initial Position
 
@@ -272,9 +188,9 @@ exists on the new segments, nothing holds their messages for it.
 yet. A subscription resumes from its cursor on every segment that has one, including the segments
 a split or merge creates: the broker creates the subscription on them, at their start, before they
 take any message, whether or not a consumer of it is running. This requires the
-[broker fix for successor cursors](https://github.com/apache/pulsar/pull/27688). On Pulsar 5.0.1,
-a successor without a cursor starts at the tail with `:latest` and at the beginning with
-`:earliest`.
+[broker fix for successor cursors](https://github.com/apache/pulsar/pull/27688), which Pulsar 5.0.1
+lacks. There, a successor without a cursor starts at the tail with `:latest` and at the beginning
+with `:earliest`.
 
 `:start_timestamp` is a seek, as on any other topic: each segment's consumer moves the
 subscription's cursor on that segment to the given publish time the first time it subscribes. A
@@ -289,15 +205,254 @@ topic deleted while one runs is created again. With `force_create_topic: false`,
 missing topic waits for it, asking again with backoff as for any refusal: see
 [Error Propagation](architecture.md#error-propagation).
 
-## Options
+## Migrating Regular Topics
 
-Queue and stream consumers take the `Pulsar.Consumer` options that mean the same for them, and
-decide the others themselves: see [Consumer types](Pulsar.Consumer.html#module-consumer-types). A
-queue consumer always reads on a shared, durable subscription and acknowledges each message
-individually, and takes a dead letter policy: see
-[Dead Letter Policies](dead_letter_policies.md#scalable-topics). It has no `:start_message_id`,
-since a message id names a position in one segment only. A stream consumer reads its assignment
-and acknowledges cumulatively, and also refuses `:start_timestamp`, `:redelivery_interval` and
-`:dead_letter_policy`, which could rewind, reorder or skip messages of an ordered stream.
+Pulsar 5 can turn a regular topic, partitioned or not, into a scalable one in place, keeping its
+messages and its subscriptions' cursors:
 
-`Pulsar.Reader` does not support scalable topics yet.
+```bash
+pulsar-admin scalable-topics migrate tenant/namespace/orders
+```
+
+`non-persistent://` topics cannot be migrated.
+
+### Before the Migration
+
+Clients move to the scalable path first, while the topic is still regular. Give the whole regular
+topic, `persistent://` or without a scheme, to a queue consumer with `consumer_type: :queue`, and
+to a producer with `producer_type: :scalable`. A partition's name is refused. A consumer or
+producer without a type stays classic, and nothing changes for it. A stream consumer cannot move
+first: the broker serves stream consumers only on scalable topics, so `consumer_type: :stream`
+refuses a regular topic.
+
+Until the migration, the broker presents the topic as one **legacy segment** per partition, or one
+for a non-partitioned topic, each wrapping its `persistent://` topic. A queue consumer or scalable
+producer runs one process per legacy segment, which subscribes to or publishes on that topic as a
+classic consumer or producer would:
+
+- The broker refuses the migration while a classic consumer or producer is attached. Queue
+  consumers and scalable producers mark their subscriptions and producers as managed by the
+  scalable path, so they do not hold it up
+- `:force_create_topic` creates a missing regular topic as a non-partitioned one, as for a classic
+  consumer. With `force_create_topic: false`, a consumer of a missing topic waits for it. A
+  producer publishes to a missing topic, which the broker creates as a non-partitioned one where
+  it allows, and waits for it where it does not. A classic producer would have the broker create
+  it with the namespace's default topic type, which can be partitioned
+- The producer sends a key to the partition a classic producer would, by its default
+  `:murmur3_32` hashing scheme, so a key keeps its partition when a producer turns scalable. A
+  message without a key goes to any partition
+- With `:batch_enabled`, a producer batches as on a scalable topic, each partition being one
+  entry bucket, and a batch keeps its first message's key, as a classic producer's does
+- A classic and a queue consumer of the same topic and subscription would both default to the
+  name `"<topic>-<subscription_name>"`: give one of them a `:name`
+
+### During the Migration
+
+The migration seals the legacy segments and adds active segments that take what is published from
+then on:
+
+- A queue consumer starts processes for the new segments, and starts the legacy segments'
+  processes again, as those of sealed segments, to deliver what their topics still hold. A
+  message delivered but not acknowledged before the migration is delivered again. The restarted
+  processes do not seek to `:start_timestamp` again, and one whose callback had stopped it starts
+  again too. Messages are not delivered in order, before or after the migration, as with any
+  queue consumer
+- The producer holds every send with a key until each partition's process has handed back what
+  the broker had not stored, as at a split, so a key's messages keep their order. From then on it
+  sends a key to the new segment whose range holds its hash
+
+### After the Migration
+
+Configure consumers and producers with the topic's `topic://` name. A running one follows the
+topic to its scalable name by itself, but one started again, after a deploy for instance, looks it
+up by the name it is given, and the broker deletes the regular topic, with what was granted on
+it, once it is drained.
+
+A stream consumer started on the `topic://` name delivers what the legacy segments hold first, and
+nothing from the new segments until every message delivered from every legacy segment is
+acknowledged. Each new segment takes keys from every partition, so a key's messages keep their
+order across the migration.
+
+As of Pulsar 5.0.1, the migration does not create the subscription on the new segments, even when
+it exists on the regular topic, and a consumer creates it only when it starts on them. With
+`initial_position: :latest`, the subscription then starts at their tail and skips what was
+published to them before. Where the broker does not create subscriptions automatically, a queue
+consumer cannot subscribe to the new segments until an administrator creates the subscription on
+the migrated topic. Start stream consumers with `initial_position: :earliest`, and keep a
+retention period that covers the drain of the legacy segments: until the subscription exists on
+the new segments, nothing holds their messages for it.
+
+### Limitations
+
+- Partitions added to the topic before the migration are not consumed or published to until the
+  consumer or producer opens a new session with the broker, after a reconnect for instance, or the
+  migration wraps them. Until then, a producer sends a key to a partition by the number of
+  partitions it knows of. Once it knows of more, a key can move to another partition, as with a
+  classic producer, and its messages sent around then can be stored out of order
+- A queue consumer never reports the end of a terminated regular topic to
+  `c:Pulsar.Consumer.Callback.reached_end_of_topic/1`, since a migration terminates the topic's
+  partitions too. For the same reason, a scalable producer holds a send that a terminated regular
+  topic refuses, and answers it `{:error, :send_timeout}` once `:send_timeout` has passed, where a
+  classic producer fails it at once
+
+## Configuration Options
+
+### Producer Configuration
+
+```elixir
+{Pulsar.Client,
+ host: "pulsar://localhost:6650",
+ producers: [
+   [topic: "topic://public/default/orders",
+    name: :orders,
+    producer_type: :scalable,          # Required for a topic:// topic
+    batch_enabled: true]               # Batches by entry bucket
+ ]}
+```
+
+#### Configuration Details
+
+- **`producer_type`**: `:scalable` for a `topic://` topic, or to move a regular topic's producer
+  to the scalable path before a migration. The default, `:classic`, refuses a `topic://` topic.
+
+- **`batch_enabled`**: Batches each segment's messages by **entry bucket**, as PIP-486 has
+  producers do. A segment is divided into entry buckets, ranges of the low 16 bits of a key's
+  Murmur3 hash, and a stream consumer sharing a segment is assigned buckets rather than keys. Each
+  batch holds messages of one bucket, so the broker can dispatch it whole to the consumer that owns
+  that bucket. A message without a key is in the first bucket. A key's messages stay in order
+  within a batch, but a flushed batch is published one bucket at a time, so messages with keys in
+  different buckets can be published in another order than they were sent. A delayed message is
+  never batched, and the broker places one without a key by its producer and sequence id.
+
+- **Refused**: a `:batch_builder` other than `:default` with batching on, since a scalable
+  producer always batches by bucket; `:chunking_enabled`, since the chunks of a message without a
+  key would fall in different buckets; a `:hashing_scheme` other than the default, since keys are
+  routed by the segment hash; and every `:access_mode` but `:shared`. A `segment://` topic is
+  refused: publish to the scalable topic it belongs to.
+
+### Consumer Configuration
+
+```elixir
+{Pulsar.Client,
+ host: "pulsar://localhost:6650",
+ consumers: [
+   [topic: "topic://public/default/orders",
+    consumer_type: :stream,            # Required for a topic:// topic: :queue or :stream
+    subscription_name: "billing",
+    callback_module: MyApp.OrderHandler,
+    initial_position: :earliest]       # Where to start on segments with no cursor yet
+ ]}
+```
+
+#### Configuration Details
+
+- **`consumer_type`**: `:queue` or `:stream` for a `topic://` topic; the default, `:classic`,
+  refuses one. A queue consumer also takes a regular topic, to move it to the scalable path before
+  a migration. Every type refuses the `segment://` topics behind a scalable topic.
+
+- **Decided by the type**: queue and stream consumers take the `Pulsar.Consumer` options that mean
+  the same for them, and decide the others themselves: see
+  [Consumer types](Pulsar.Consumer.html#module-consumer-types). A queue consumer always reads on a
+  shared, durable subscription and acknowledges each message individually. A stream consumer
+  reads its assignment on a durable subscription and acknowledges cumulatively.
+
+- **Refused**: `:start_message_id` by both, since a message id names a position in one segment
+  only. A stream consumer also refuses `:start_timestamp`, `:redelivery_interval` and
+  `:dead_letter_policy`, which could rewind, reorder or skip messages of an ordered stream.
+
+Consumers of every type share one registry on their client, so names are unique across them, and
+`Pulsar.Client.consumers/1` lists them all.
+
+## Example: Keyed Orders on a Scalable Topic
+
+A stream consumer receives each customer's orders in the order they were sent. Create the topic
+first, with two segments:
+
+```bash
+pulsar-admin scalable-topics create --segments 2 topic://public/default/orders
+```
+
+Then run against a broker on `localhost:6650`:
+
+```elixir
+Mix.install([:pulsar_elixir])
+
+defmodule Billing do
+  use Pulsar.Consumer.Callback
+
+  def handle_message(%Pulsar.Message{payload: payload} = message, state) do
+    IO.puts("#{Pulsar.Message.key(message)}: #{payload}")
+    {:ok, state}
+  end
+end
+
+{:ok, _client} = Pulsar.Client.start_link(host: "pulsar://localhost:6650")
+
+topic = "topic://public/default/orders"
+
+{:ok, billing} =
+  Pulsar.Consumer.start(topic, "billing", Billing,
+    consumer_type: :stream,
+    initial_position: :earliest
+  )
+
+{:ok, orders} = Pulsar.Producer.start(topic, producer_type: :scalable)
+
+:ok = Pulsar.Consumer.await_ready(billing)
+:ok = Pulsar.Producer.await_ready(orders)
+
+for n <- 1..3, customer <- ["alice", "bob", "carol"] do
+  {:ok, _id} = Pulsar.Producer.send(orders, "order #{n}", partition_key: customer)
+end
+
+Process.sleep(2_000)
+```
+
+Customers can interleave, since their keys may fall in different segments, but each one's orders
+arrive in order:
+
+```
+bob: order 1
+alice: order 1
+carol: order 1
+bob: order 2
+alice: order 2
+bob: order 3
+carol: order 2
+alice: order 3
+carol: order 3
+```
+
+Split a segment while it runs, and each key's order still holds:
+
+```bash
+pulsar-admin scalable-topics split-segment --segment-id 0 topic://public/default/orders
+```
+
+## Telemetry Events
+
+Each segment's process emits the events a partition's does. `:topic` is the segment's topic, and
+`:base_topic`, where an event carries it, the name the consumer or producer was configured with,
+so one set of events both aggregates over the topic and breaks down by segment. `:partition` is
+`nil`, and a consumer's events that carry `:topic` also carry `:segment`, the segment's id.
+
+A stream consumer's process also emits `[:pulsar, :consumer, :segment, :draining]` when its
+segment is taken away, with `pending`, the deliveries it waits on, as a measurement.
+
+The controller reports how it follows the topic as topology spans. Their stop events carry
+`:topic`, `:client` and `:success`, and `:error` when the attempt failed:
+
+| Event | Metadata | When |
+| --- | --- | --- |
+| `[:pulsar, :topology, :discovery, :stop]` | | An attempt to open the session that pushes the layout ended. It succeeds once the session is open, before its first layout arrives |
+| `[:pulsar, :topology, :reconciliation, :stop]` | `epoch`, `desired_segment_count`, `added_segments`, `removed_segments` | A layout or assignment was applied |
+| `[:pulsar, :topology, :reconciliation, :stop]` | `added_segments`, `removed_segments` | A segment's process finished with a segment that left the layout or assignment |
+
+A successful reconciliation carries the segments it changed; a failed one carries `:error` instead. A
+queue consumer's reconciliation also carries `segment_count`. A stream consumer also reconciles
+each time one of its processes stops or releases its segment, with the epoch of the assignment it
+holds. A producer and a stream consumer
+keep a segment that leaves their layout or assignment until its process is done with it, and
+report its removal then, as a span of its own. A reconciliation that changes the processes is
+logged at `:info`, and one that changes nothing at `:debug`. See
+[the architecture guide](architecture.md) for the rest of the topology's events.

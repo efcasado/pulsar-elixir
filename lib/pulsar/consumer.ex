@@ -38,7 +38,7 @@ defmodule Pulsar.Consumer do
     that delivered the message, except on a segment shared by key buckets, where the worker
     acknowledges each message it received. Once a regular topic is migrated, a stream consumer
     consumes it by its `topic://` name: see
-    [Stream Consumers of a Migrated Topic](scalable_topics.md#stream-consumers-of-a-migrated-topic).
+    [After the Migration](scalable_topics.md#after-the-migration).
 
   A queue or stream consumer runs one worker per segment, and its callback is an ordinary
   `Pulsar.Consumer.Callback`. It decides some options for itself and does not offer others.

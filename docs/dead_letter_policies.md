@@ -209,7 +209,7 @@ Odd numbers are rejected and end up on the dead letter topic; even numbers are p
 Runs as-is against a broker on `localhost:6650`:
 
 ```elixir
-Mix.install([:pulsar])
+Mix.install([:pulsar_elixir])
 
 defmodule Orders do
   use Pulsar.Consumer.Callback
