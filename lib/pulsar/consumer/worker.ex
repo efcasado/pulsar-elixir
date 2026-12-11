@@ -517,8 +517,18 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  # Encoded here so the connection, shared by every consumer and producer on it, only writes it.
   defp send_ack(state, message_ids, validation_error) do
-    :ok = Pulsar.Broker.send_command(state.broker_pid, Subscription.ack_command(state, message_ids, validation_error))
+    command = Subscription.ack_command(state, message_ids, validation_error)
+
+    try do
+      Pulsar.Protocol.encode(command)
+    rescue
+      error -> Logger.error("Failed to send command #{inspect(command)}: #{inspect(error)}")
+    else
+      frame -> :ok = Pulsar.Broker.send_frame(state.broker_pid, frame)
+    end
+
     state
   end
 

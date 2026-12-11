@@ -200,6 +200,14 @@ defmodule Pulsar.Broker do
   end
 
   @doc """
+  Sends a command already encoded with `Pulsar.Protocol.encode/1`, without expecting a response.
+  """
+  @spec send_frame(GenServer.server(), binary()) :: :ok
+  def send_frame(broker, frame) do
+    :gen_statem.cast(broker, {:send_frame, frame})
+  end
+
+  @doc """
   Sends a command to the broker and expects a response.
   """
   @spec send_request(GenServer.server(), struct(), timeout()) :: {:ok, term()} | {:error, term()}
@@ -598,6 +606,15 @@ defmodule Pulsar.Broker do
     end
   end
 
+  def connected(:cast, {:send_frame, frame}, broker) do
+    case write(broker, frame) do
+      :ok -> :ok
+      {:error, reason} -> Logger.error("Failed to send frame: #{inspect(reason)}")
+    end
+
+    :keep_state_and_data
+  end
+
   # An oversized frame is answered by closing the connection, which would take down every
   # consumer and producer registered here.
   def connected({:call, from}, {:publish_message, encoded_message}, %__MODULE__{max_message_size: limit} = broker)
@@ -606,15 +623,7 @@ defmodule Pulsar.Broker do
   end
 
   def connected({:call, from}, {:publish_message, encoded_message}, broker) do
-    %__MODULE__{socket_module: mod, socket: socket} = broker
-
-    result =
-      case mod do
-        :gen_tcp -> :gen_tcp.send(socket, encoded_message)
-        :ssl -> :ssl.send(socket, encoded_message)
-      end
-
-    case result do
+    case write(broker, encoded_message) do
       :ok ->
         {:keep_state, broker, [{:reply, from, :ok}]}
 
@@ -1013,25 +1022,16 @@ defmodule Pulsar.Broker do
   end
 
   defp send_command_internal(command, broker) do
-    %__MODULE__{socket_module: mod, socket: socket} = broker
-
-    try do
-      encoded_command = Pulsar.Protocol.encode(command)
-
-      result =
-        case mod do
-          :gen_tcp -> :gen_tcp.send(socket, encoded_command)
-          :ssl -> :ssl.send(socket, encoded_command)
-        end
-
-      case result do
-        :ok -> {:ok, broker}
-        {:error, reason} -> {{:error, reason}, broker}
-      end
-    rescue
-      error -> {{:error, error}, broker}
+    case write(broker, Pulsar.Protocol.encode(command)) do
+      :ok -> {:ok, broker}
+      {:error, reason} -> {{:error, reason}, broker}
     end
+  rescue
+    error -> {{:error, error}, broker}
   end
+
+  defp write(%__MODULE__{socket_module: :gen_tcp, socket: socket}, data), do: :gen_tcp.send(socket, data)
+  defp write(%__MODULE__{socket_module: :ssl, socket: socket}, data), do: :ssl.send(socket, data)
 
   defp reply_to_request(broker, request_id, reply) do
     case Map.get(broker.requests, request_id) do

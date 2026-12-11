@@ -2,6 +2,8 @@ defmodule Pulsar.Consumer.WorkerTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -108,6 +110,13 @@ defmodule Pulsar.Consumer.WorkerTest do
       flow_threshold: 0,
       flow_refill: 50
     )
+  end
+
+  defp sent_ack do
+    assert_received {:"$gen_cast", {:send_frame, frame}}
+    assert {:ok, %Binary.CommandAck{} = ack} = Pulsar.Protocol.decode(frame)
+    assert Pulsar.Protocol.encode(ack) == frame
+    ack
   end
 
   defp compress(:ZLIB, payload), do: :zlib.compress(payload)
@@ -337,7 +346,7 @@ defmodule Pulsar.Consumer.WorkerTest do
     test "acknowledges it with the protocol's batch deserialization error", ctx do
       Worker.handle_info(ctx.delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :BatchDeSerializeError
     end
 
@@ -488,7 +497,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert_received {:invalid, invalid}
       assert invalid.validation_error == :uncompressed_size_corruption
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{validation_error: :UncompressedSizeCorruption}}}
+      assert sent_ack().validation_error == :UncompressedSizeCorruption
     end
 
     test "holds a message that declared no size to an empty payload" do
@@ -539,7 +548,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       Worker.handle_info(delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :DecompressionError
     end
 
@@ -548,7 +557,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       Worker.handle_info(delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :UncompressedSizeCorruption
     end
 
@@ -739,7 +748,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:noreply, _state} = deliver_chunks([{first, opts}, {second, opts}], state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{ack_type: :Cumulative}}}
+      assert sent_ack().ack_type == :Cumulative
     end
 
     test "rejects independently compressed chunks even when their sizes collide" do
@@ -886,7 +895,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert invalid.validation_error == :incomplete_chunked_message
       assert invalid.chunk_metadata.error == :expired
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == nil
       assert length(ack.message_id) == 2
     end
@@ -910,6 +919,23 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert map_size(state.chunked_message_contexts) == 1
       refute_received {:telemetry, _measurements, _metadata}
     end
+  end
+
+  test "logs an acknowledgement it cannot encode and keeps running" do
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+
+    log =
+      capture_log(fn ->
+        assert {:reply, :ok, _state} = Worker.handle_call({:ack, [unencodable]}, :from, reporting_state())
+      end)
+
+    assert log =~ "Failed to send command"
+    refute_received {:"$gen_cast", {:send_frame, _frame}}
+  end
+
+  test "leaves the connection to refuse flow permits that cannot be encoded" do
+    assert {:reply, :ok, _state} = Worker.handle_call({:send_flow, 4_294_967_296}, :from, reporting_state())
+    assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 4_294_967_296}}}
   end
 
   describe "reaching the end of a terminated topic" do
