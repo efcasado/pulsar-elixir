@@ -85,6 +85,8 @@ defmodule Pulsar.Broker do
 
   @client_version "Pulsar Elixir Client"
 
+  @max_detached_size 512
+
   @ssl_only_opts [:verify, :cacerts, :cacertfile, :certfile, :keyfile]
 
   ## Public API
@@ -492,6 +494,11 @@ defmodule Pulsar.Broker do
     {:keep_state, cleaned_broker, actions}
   end
 
+  def connected(:internal, {:command, {%Binary.CommandMessage{} = message, _rest} = delivery}, broker) do
+    Logger.debug("Received #{inspect(message)}")
+    handle_command(delivery, broker)
+  end
+
   def connected(:internal, {:command, command}, broker) do
     Logger.debug("Received #{inspect(command)}")
     handle_command(command, broker)
@@ -728,33 +735,13 @@ defmodule Pulsar.Broker do
     {:keep_state, new_broker}
   end
 
-  defp handle_command(
-         {%Binary.CommandMessage{consumer_id: consumer_id} = command, metadata, payload, broker_metadata},
-         broker
-       ) do
+  defp handle_command({%Binary.CommandMessage{consumer_id: consumer_id} = command, rest}, broker) do
     case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} ->
-        send(consumer_pid, {:broker_message, {command, metadata, payload, broker_metadata}})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received message for unknown consumer #{consumer_id}")
-        :keep_state_and_data
+      {:consumer, consumer_pid, _monitor} -> send(consumer_pid, {:broker_message, {command, detach(rest)}})
+      _registration -> Logger.warning("Received message for unknown consumer #{consumer_id}")
     end
-  end
 
-  defp handle_command({:invalid, %Binary.CommandMessage{consumer_id: consumer_id} = command, bytes, reason}, broker) do
-    case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} ->
-        Logger.warning("Message for consumer #{consumer_id} failed validation: #{reason}")
-
-        send(consumer_pid, {:broker_message, {:invalid, command, bytes, reason}})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received #{reason} for unknown consumer #{consumer_id}")
-        :keep_state_and_data
-    end
+    :keep_state_and_data
   end
 
   defp handle_command(%Binary.CommandCloseConsumer{consumer_id: consumer_id} = command, broker) do
@@ -977,6 +964,12 @@ defmodule Pulsar.Broker do
   rescue
     error -> {:error, error}
   end
+
+  # What follows a message's command is a sub-binary of the packet it arrived in, which keeps the
+  # whole packet alive for as long as it waits in the consumer's mailbox. A small one is copied
+  # out of it.
+  defp detach(rest) when byte_size(rest) <= @max_detached_size, do: :binary.copy(rest)
+  defp detach(rest), do: rest
 
   defp write(%__MODULE__{socket_module: :gen_tcp, socket: socket}, data), do: :gen_tcp.send(socket, data)
   defp write(%__MODULE__{socket_module: :ssl, socket: socket}, data), do: :ssl.send(socket, data)

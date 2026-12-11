@@ -1,10 +1,11 @@
 defmodule Pulsar.Consumer.Decoder do
   @moduledoc false
 
-  # Turns what a broker delivers into Pulsar.Message structs: decompression, batch framing and
-  # chunk reassembly. It runs in the consumer worker that received the delivery. A chunked
-  # message evicted or expired before it completes comes back to that process as a
-  # {:broker_message, delivery}, so the worker delivers it like any other.
+  # Turns what a broker delivers into Pulsar.Message structs: decoding what follows a message's
+  # command, decompression, batch framing and chunk reassembly. It runs in the consumer worker
+  # that received the delivery. A chunked message evicted or expired before it completes comes
+  # back to that process as a {:broker_message, delivery}, so the worker delivers it like any
+  # other.
 
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.ChunkedMessageContext
@@ -42,24 +43,8 @@ defmodule Pulsar.Consumer.Decoder do
 
     {messages, skipped_ids, decoder, permits} =
       case delivery do
-        {:invalid, command, bytes, validation_error} ->
-          report_invalid_message(decoder, validation_error)
-          message = build_invalid_message(command, bytes, validation_error)
-          {[message], [], decoder, Pulsar.Message.num_broker_messages(message)}
-
-        {command, metadata, payload, broker_metadata} ->
-          if chunked_message?(metadata) do
-            # A chunk is a slice of the compressed message, so it cannot be decompressed
-            # before the rest of the slices are back around it.
-            {decoder, msgs} = maybe_assemble_chunked_message(decoder, command, metadata, payload, broker_metadata)
-            # Each chunk is one broker delivery, whether or not it completes the message.
-            {msgs, [], decoder, 1}
-          else
-            {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
-            # A skipped message was still sent, and still charged a permit.
-            permits = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
-            {msgs, skipped_ids, decoder, permits}
-          end
+        {%Binary.CommandMessage{} = command, rest} ->
+          decode_entry(decoder, Pulsar.Protocol.decode_message(command, rest))
 
         {commands, metadatas, payload, broker_metadatas, %{error: detail} = chunk_metadata} ->
           report_invalid_message(
@@ -81,6 +66,28 @@ defmodule Pulsar.Consumer.Decoder do
       end
 
     {messages, skipped_ids, permits, decoder.chunks}
+  end
+
+  defp decode_entry(decoder, {:invalid, command, bytes, validation_error}) do
+    Logger.warning("Message for consumer #{command.consumer_id} failed validation: #{validation_error}")
+    report_invalid_message(decoder, validation_error)
+    message = build_invalid_message(command, bytes, validation_error)
+    {[message], [], decoder, Pulsar.Message.num_broker_messages(message)}
+  end
+
+  defp decode_entry(decoder, {:ok, {command, metadata, payload, broker_metadata}}) do
+    if chunked_message?(metadata) do
+      # A chunk is a slice of the compressed message, so it cannot be decompressed
+      # before the rest of the slices are back around it.
+      {decoder, msgs} = maybe_assemble_chunked_message(decoder, command, metadata, payload, broker_metadata)
+      # Each chunk is one broker delivery, whether or not it completes the message.
+      {msgs, [], decoder, 1}
+    else
+      {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
+      # A skipped message was still sent, and still charged a permit.
+      permits = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
+      {msgs, skipped_ids, decoder, permits}
+    end
   end
 
   @doc """

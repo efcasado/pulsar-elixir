@@ -8,6 +8,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   alias Pulsar.Consumer.Flow
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.Delivery
 
   defmodule Callback do
     @moduledoc false
@@ -138,7 +139,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
     command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
 
-    {:broker_message, {command, metadata, IO.iodata_to_binary(payload), nil}}
+    {:broker_message, Delivery.message(command, metadata, IO.iodata_to_binary(payload))}
   end
 
   defp batch_payload(payloads) do
@@ -307,10 +308,11 @@ defmodule Pulsar.Consumer.WorkerTest do
     :ok = :telemetry.attach(handler, event, &__MODULE__.forward/4, self())
     on_exit(fn -> :telemetry.detach(handler) end)
 
-    command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
-    invalid_delivery = {:broker_message, {:invalid, command, <<"invalid">>, :checksum_mismatch}}
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
+    invalid_delivery = {:broker_message, Delivery.corrupt(command, "invalid")}
 
-    assert {:noreply, _state} = Worker.handle_info(invalid_delivery, reporting_state())
+    log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(invalid_delivery, reporting_state()) end)
+    assert log =~ "Message for consumer 1 failed validation: checksum_mismatch"
 
     assert_received {:telemetry, %{count: 1}, %{reason: :checksum_mismatch} = metadata}
     assert metadata.decompression_reason == nil
@@ -324,6 +326,18 @@ defmodule Pulsar.Consumer.WorkerTest do
     assert invalid.payload == <<"invalid">>
     assert invalid.raw.metadata == nil
     assert invalid.message_id == command.message_id
+  end
+
+  test "spends a permit on an invalid delivery, and refills the window it empties" do
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
+    state = %{reporting_state() | flow_outstanding_permits: 1}
+
+    assert {:noreply, %{flow_outstanding_permits: 50}} =
+             Worker.handle_info({:broker_message, Delivery.corrupt(command, "invalid")}, state)
+
+    assert %Binary.CommandAck{validation_error: :ChecksumMismatch} = sent_ack()
+    assert_received {:"$gen_cast", {:send_frame, flow}}
+    assert {:ok, %Binary.CommandFlow{messagePermits: 50}} = Pulsar.Protocol.decode(flow)
   end
 
   describe "a batch whose framing cannot be read" do

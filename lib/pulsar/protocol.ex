@@ -157,10 +157,11 @@ defmodule Pulsar.Protocol do
   Frames are length-prefixed, so reassembling one that spans TCP packets needs
   no state beyond the leftover bytes returned alongside the commands.
 
-  Halts at the first frame it cannot locate the end of, since the position in the
-  stream is then lost and the caller must discard the connection. A frame whose
-  contents are untrustworthy but whose boundaries are known is returned as
-  `{:invalid, command, bytes, validation_error}` and parsing continues.
+  Halts at the first frame it cannot locate the end of, or that does not decode,
+  since the caller must then discard the connection. A `MESSAGE` frame is returned
+  as its command and the bytes that follow it, `{command, rest}`, for the consumer
+  it names to finish with `decode_message/2`, so only its command must decode here.
+  Every other frame is decoded in full.
 
   A frame claiming more than `max_frame_size` bytes is rejected on its length
   prefix alone, before its bytes are waited for, so a desynced or absurd length
@@ -230,13 +231,15 @@ defmodule Pulsar.Protocol do
 
   defp parse(head, commands, _max_frame_size), do: {:ok, Enum.reverse(commands), {head, [], 0}}
 
-  defp decode_frame(frame, commands) do
-    case decode(frame) do
-      {:ok, command} -> {:ok, [command | commands]}
-      {:invalid, _command, _bytes, _reason} = invalid -> {:ok, [invalid | commands]}
-      {:error, reason} -> {:error, reason}
+  defp decode_frame(<<_total_size::32, size::32, command::bytes-size(size), rest::binary>>, commands) do
+    case decode_command(command) do
+      {:ok, %Binary.CommandMessage{} = message} -> {:ok, [{message, rest} | commands]}
+      {:ok, command} -> with {:ok, decoded} <- decode_sections(command, rest), do: {:ok, [decoded | commands]}
+      {:error, _reason} = error -> error
     end
   end
+
+  defp decode_frame(_frame, _commands), do: {:error, :malformed_frame}
 
   @doc """
   Decodes a single complete frame.
@@ -258,35 +261,41 @@ defmodule Pulsar.Protocol do
   def decode(frame)
 
   def decode(<<_total_size::32, size::32, command::bytes-size(size), rest::binary>>) do
-    decode_sections(command, rest)
+    with {:ok, command} <- decode_command(command), do: decode_sections(command, rest)
   end
 
   def decode(_frame), do: {:error, :malformed_frame}
 
-  defp decode_sections(command, <<>>) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      command_only(decoded_command)
-    end
-  end
+  @doc """
+  Decodes what follows the command of a `MESSAGE` frame, as `decode_stream/3` returns it.
+
+  Returns what `decode/1` returns for the whole frame: `{:ok, {command, metadata, payload,
+  broker_metadata}}`, or `{:invalid, command, bytes, validation_error}` for contents that
+  cannot be trusted. Never raises.
+  """
+  @spec decode_message(Binary.CommandMessage.t(), binary()) ::
+          {:ok, {Binary.CommandMessage.t(), Binary.MessageMetadata.t(), binary(), Binary.BrokerEntryMetadata.t() | nil}}
+          | {:invalid, Binary.CommandMessage.t(), binary(), atom()}
+  def decode_message(%Binary.CommandMessage{} = command, rest), do: decode_sections(command, rest)
+
+  # Every other command is complete on its own, but a MESSAGE is an envelope: one
+  # that stops at the command has lost what it was carrying.
+  defp decode_sections(%Binary.CommandMessage{} = command, <<>>), do: {:invalid, command, <<>>, :malformed_frame}
+  defp decode_sections(command, <<>>), do: {:ok, command}
 
   defp decode_sections(
          command,
          <<@magic_broker_entry_metadata::16, size::32, broker_metadata::bytes-size(size), rest::binary>>
        ) do
-    decode_message(command, rest, broker_metadata)
+    decode_checksummed(command, rest, broker_metadata)
   end
 
-  defp decode_sections(command, rest), do: decode_message(command, rest, nil)
-  # Every other command is complete on its own, but a MESSAGE is an envelope: one
-  # that stops at the command has lost what it was carrying.
-  defp command_only(%Binary.CommandMessage{} = command), do: {:invalid, command, <<>>, :malformed_frame}
-  defp command_only(command), do: {:ok, command}
+  defp decode_sections(command, rest), do: decode_checksummed(command, rest, nil)
 
   # The checksummed region is everything following the checksum field, which is
   # also exactly the metadata size, metadata and payload. The broker entry
   # metadata lies outside it, so it is left undecoded until the checksum passes.
-  defp decode_message(command, <<@magic_crc32c::16, checksum::32, checksummed::binary>>, broker_metadata) do
+  defp decode_checksummed(command, <<@magic_crc32c::16, checksum::32, checksummed::binary>>, broker_metadata) do
     if :crc32cer.nif(checksummed) == checksum do
       decode_message_parts(command, checksummed, broker_metadata)
     else
@@ -295,7 +304,7 @@ defmodule Pulsar.Protocol do
   end
 
   # No magic number, so no checksum to verify against.
-  defp decode_message(command, rest, broker_metadata) do
+  defp decode_checksummed(command, rest, broker_metadata) do
     decode_message_parts(command, rest, broker_metadata)
   end
 
@@ -304,18 +313,15 @@ defmodule Pulsar.Protocol do
          <<metadata_size::32, metadata::bytes-size(metadata_size), payload::binary>>,
          broker_metadata
        ) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      case {decode_message_metadata(metadata), decode_broker_entry_metadata(broker_metadata)} do
-        {{:ok, decoded_metadata}, {:ok, broker_entry_metadata}} ->
-          {:ok, {decoded_command, decoded_metadata, payload, broker_entry_metadata}}
+    case {decode_message_metadata(metadata), decode_broker_entry_metadata(broker_metadata)} do
+      {{:ok, decoded_metadata}, {:ok, broker_entry_metadata}} ->
+        {:ok, {command, decoded_metadata, payload, broker_entry_metadata}}
 
-        {{:error, reason}, _} ->
-          flag_invalid(decoded_command, payload, reason)
+      {{:error, reason}, _} ->
+        invalid(command, payload, reason)
 
-        {_, {:error, reason}} ->
-          flag_invalid(decoded_command, payload, reason)
-      end
+      {_, {:error, reason}} ->
+        invalid(command, payload, reason)
     end
   end
 
@@ -327,17 +333,14 @@ defmodule Pulsar.Protocol do
   defp payload_of(<<metadata_size::32, _metadata::bytes-size(metadata_size), payload::binary>>), do: payload
   defp payload_of(bytes), do: bytes
 
-  # The command region is never covered by the checksum, so it still names the
+  # The command region is never covered by the checksum, so a MESSAGE still names the
   # consumer even when nothing after it can be trusted.
-  defp invalid(command, bytes, reason) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      flag_invalid(decoded_command, bytes, reason)
-    end
-  end
+  defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
+  defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  defp flag_invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
-  defp flag_invalid(_command, _bytes, reason), do: {:error, reason}
+  defp decode_command(binary) do
+    with {:ok, base_command} <- decode_base_command(binary), do: command_from_type(base_command)
+  end
 
   defp decode_base_command(binary), do: decode_protobuf(Binary.BaseCommand, binary, :malformed_command)
 

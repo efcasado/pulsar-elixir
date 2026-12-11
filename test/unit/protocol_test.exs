@@ -253,11 +253,11 @@ defmodule Pulsar.ProtocolTest do
 
         assert [
                  %Binary.CommandPing{},
-                 {^command, _metadata, "payload", nil},
+                 {:ok, {^command, _metadata, "payload", nil}},
                  %Binary.CommandPong{},
                  {:invalid, ^command, _bytes, :checksum_mismatch},
-                 {^command, _metadata2, "payload", nil}
-               ] = commands,
+                 {:ok, {^command, _metadata2, "payload", nil}}
+               ] = Enum.map(commands, &finish/1),
                "stream split into #{size}-byte packets did not decode"
 
         assert buffered(buffer) == <<>>
@@ -277,7 +277,37 @@ defmodule Pulsar.ProtocolTest do
                %Binary.CommandPing{},
                {:invalid, ^command, _bytes, :checksum_mismatch},
                %Binary.CommandPong{}
-             ] = commands
+             ] = Enum.map(commands, &finish/1)
+    end
+
+    test "returns a message frame as its command and the bytes after it, unparsed" do
+      command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 5, entryId: 6}}
+      metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
+      frame = message_frame(command, metadata, "payload")
+      <<_total_size::32, size::32, _command::bytes-size(size), rest::binary>> = frame
+      bare = Protocol.encode(command)
+
+      assert {:ok, [{^command, ^rest}, {^command, <<>>}], _empty} = decode_stream(frame <> bare)
+    end
+
+    test "halts at a command that does not decode, whatever follows it", ctx do
+      message = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 5, entryId: 6}}
+      metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
+
+      <<_total_size::32, size::32, _command::bytes-size(size), rest::binary>> =
+        message_frame(message, metadata, "payload")
+
+      garbled = <<0xFF, 0xFF>>
+      frame = <<4 + byte_size(garbled) + byte_size(rest)::32, byte_size(garbled)::32, garbled::binary, rest::binary>>
+
+      assert {:error, _reason} = decode_stream(ctx.ping <> frame)
+    end
+
+    test "halts at a command other than a message trailed by sections that do not decode", ctx do
+      command = BaseCommand.encode(%BaseCommand{type: :SUCCESS, success: %Binary.CommandSuccess{request_id: 1}})
+      frame = raw_message_frame(command, <<255, 255, 255, 255>>, "payload")
+
+      assert decode_stream(ctx.ping <> frame) == {:error, :malformed_message_metadata}
     end
 
     test "halts when a frame does not match the framing at all", ctx do
@@ -339,7 +369,8 @@ defmodule Pulsar.ProtocolTest do
       frame = message_frame(command, metadata, payload)
       chunks = chunk_every(frame, 1_400)
 
-      assert {:ok, [{^command, _metadata, ^payload, nil}], _empty} = feed(chunks)
+      assert {:ok, [{^command, rest}], _empty} = feed(chunks)
+      assert {:ok, {^command, _metadata, ^payload, nil}} = Protocol.decode_message(command, rest)
     end
   end
 
@@ -588,6 +619,71 @@ defmodule Pulsar.ProtocolTest do
     end
   end
 
+  describe "decode_message/2" do
+    setup do
+      command = %Binary.CommandMessage{consumer_id: 3, message_id: %Binary.MessageIdData{ledgerId: 5, entryId: 6}}
+      metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
+      broker_entry = %Binary.BrokerEntryMetadata{broker_timestamp: 1, index: 1}
+
+      frames = [
+        message_frame(command, metadata, "aaaa"),
+        message_frame(command, metadata, "aaaa", checksum: false),
+        message_frame(command, metadata, "aaaa", broker_entry_metadata: broker_entry),
+        message_frame(command, metadata, "aaaa", broker_entry_metadata: broker_entry, checksum: false)
+      ]
+
+      %{command: command, frames: frames}
+    end
+
+    test "decodes what follows a message's command as decode/1 decodes the whole frame", ctx do
+      variants =
+        for frame <- ctx.frames,
+            <<_total_size::32, size::32, command::bytes-size(size), rest::binary>> = frame,
+            rest <- [rest | truncations(rest) ++ bit_flips(rest)] do
+          <<4 + size + byte_size(rest)::32, size::32, command::binary, rest::binary>>
+        end
+
+      for frame <- variants do
+        assert {:ok, [{command, rest}], _empty} = decode_stream(frame)
+        assert Protocol.decode_message(command, rest) == Protocol.decode(frame)
+      end
+    end
+
+    test "reports each reason with the bytes it could recover", ctx do
+      broker_entry = %Binary.BrokerEntryMetadata{broker_timestamp: 1, index: 1}
+      metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
+
+      bad_broker_entry =
+        ctx.command
+        |> message_frame(metadata, "aaaa", broker_entry_metadata: broker_entry)
+        |> corrupt_broker_entry_metadata()
+        |> rest_of()
+
+      assert Protocol.decode_message(ctx.command, bad_broker_entry) ==
+               {:invalid, ctx.command, "aaaa", :malformed_broker_entry_metadata}
+
+      assert Protocol.decode_message(ctx.command, <<4::32, 255, 255, 255, 255, "aaaa">>) ==
+               {:invalid, ctx.command, "aaaa", :malformed_message_metadata}
+
+      assert Protocol.decode_message(ctx.command, <<99::32, "aaaa">>) ==
+               {:invalid, ctx.command, <<99::32, "aaaa">>, :malformed_frame}
+
+      assert Protocol.decode_message(ctx.command, <<>>) == {:invalid, ctx.command, <<>>, :malformed_frame}
+    end
+
+    test "never raises on damaged contents under a checksum that matches them", ctx do
+      <<@magic_message::16, _checksum::32, checksummed::binary>> = ctx.frames |> hd() |> rest_of()
+
+      for damaged <- truncations(checksummed) ++ bit_flips(checksummed) do
+        rest = <<@magic_message::16, :crc32cer.nif(damaged)::32, damaged::binary>>
+        result = Protocol.decode_message(ctx.command, rest)
+
+        assert match?({:ok, {_command, _metadata, _payload, _broker_metadata}}, result) or
+                 match?({:invalid, _command, _bytes, _reason}, result)
+      end
+    end
+  end
+
   describe "to_key_value_list/1" do
     test "returns an empty list for nil" do
       assert Protocol.to_key_value_list(nil) == []
@@ -671,6 +767,8 @@ defmodule Pulsar.ProtocolTest do
       rest::binary>>
   end
 
+  defp rest_of(<<_total_size::32, size::32, _command::bytes-size(size), rest::binary>>), do: rest
+
   defp truncations(frame) do
     for length <- 0..(byte_size(frame) - 1), do: binary_part(frame, 0, length)
   end
@@ -746,4 +844,7 @@ defmodule Pulsar.ProtocolTest do
 
     <<total_size::32, command_size::32, command_binary::binary, message_part::binary>>
   end
+
+  defp finish({%Binary.CommandMessage{} = command, rest}), do: Protocol.decode_message(command, rest)
+  defp finish(command), do: command
 end

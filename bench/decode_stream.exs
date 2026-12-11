@@ -21,7 +21,7 @@ large =
   end
 
 # Small messages arrive many to a delivery, and most deliveries end part-way
-# through one, so these measure decoding as much as reassembly.
+# through one, so these measure reassembly and decoding each message's command.
 small =
   for {kind, metadata} <- [{"unbatched", []}, {"10-message batch", [num_messages_in_batch: 10]}],
       delivery <- [1400, 9216],

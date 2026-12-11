@@ -7,6 +7,7 @@ defmodule Pulsar.BrokerTest do
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto
   alias Pulsar.Test.Support.BrokerStub
+  alias Pulsar.Test.Support.Delivery
 
   test "reports the completed handshake with its connection identity and advertised limit" do
     event = [:pulsar, :connection, :connected]
@@ -63,6 +64,30 @@ defmodule Pulsar.BrokerTest do
 
     assert :keep_state_and_data =
              Broker.connected(:info, {:tcp, :stale_socket, fragment}, broker)
+  end
+
+  test "hands a corrupt message frame to the consumer it names, for the consumer to decode" do
+    command = %Proto.CommandMessage{consumer_id: 1, message_id: %Proto.MessageIdData{ledgerId: 1, entryId: 1}}
+    {^command, rest} = Delivery.corrupt(command, String.duplicate("x", 100))
+    <<_total_size::32, size::32, encoded::bytes-size(size)>> = Protocol.encode(command)
+    frame = <<4 + size + byte_size(rest)::32, size::32, encoded::binary, rest::binary>>
+    # The next frame's length prefix, so the packet holds more than this frame.
+    packet = frame <> <<0, 0, 0, 99>>
+
+    broker = %Broker{
+      socket: :socket,
+      buffer: <<>>,
+      max_frame_size: 1_024,
+      registrations: %{1 => {:consumer, self(), make_ref()}}
+    }
+
+    assert {:keep_state, broker, [{:next_event, :internal, event}]} =
+             Broker.connected(:info, {:tcp, :socket, packet}, broker)
+
+    assert :keep_state_and_data = Broker.connected(:internal, event, broker)
+    assert_received {:broker_message, {^command, ^rest = delivered}}
+    # A small delivery is copied, so a slow consumer's mailbox does not keep the packet alive.
+    assert :binary.referenced_byte_size(delivered) == byte_size(rest)
   end
 
   test "drops a half-read frame when the connection goes" do
