@@ -172,54 +172,71 @@ defmodule Pulsar.Protocol do
           {:ok, [term()], buffer()} | {:error, term()}
   def decode_stream(buffer, data, max_frame_size \\ default_max_frame_size())
 
+  def decode_stream(empty, data, max_frame_size) when empty in [<<>>, {<<>>, [], 0}] do
+    parse(data, [], max_frame_size)
+  end
+
   def decode_stream(head, data, max_frame_size) when is_binary(head) do
-    decode_stream({head, [], 0}, data, max_frame_size)
+    parse(head <> data, [], max_frame_size)
   end
 
   def decode_stream({head, pending, pending_size}, data, max_frame_size) do
-    parse(head, [pending, data], pending_size + byte_size(data), [], max_frame_size)
+    complete(head, pending, pending_size, data, max_frame_size)
   end
 
-  # Too little to read a length prefix. The head is at most three bytes here, so
-  # merging it with what is pending costs nothing.
-  defp parse(head, pending, pending_size, commands, max_frame_size) when byte_size(head) < 4 and pending_size > 0 do
-    parse(merge(head, pending), [], 0, commands, max_frame_size)
+  # Only the leftover frame is copied, to join its pieces. The frames after it in `data` are
+  # sub-binaries of the packet.
+  defp complete(head, _pending, 0, data, max_frame_size) when byte_size(head) < 4 do
+    missing = 4 - byte_size(head)
+
+    case data do
+      <<prefix::bytes-size(^missing), rest::binary>> -> complete(head <> prefix, [], 0, rest, max_frame_size)
+      _short -> {:ok, [], {head <> data, [], 0}}
+    end
   end
 
-  defp parse(<<total_size::32, _rest::binary>>, _pending, _pending_size, _commands, max_frame_size)
+  defp complete(<<total_size::32, _rest::binary>>, _pending, _pending_size, _data, max_frame_size)
        when total_size + 4 > max_frame_size do
     {:error, {:frame_too_large, total_size + 4}}
   end
 
-  defp parse(<<total_size::32, rest::binary>> = head, pending, pending_size, commands, max_frame_size)
-       when byte_size(rest) >= total_size do
-    frame_size = total_size + 4
-    <<frame::bytes-size(^frame_size), tail::binary>> = head
+  defp complete(<<total_size::32, _rest::binary>> = head, pending, pending_size, data, max_frame_size) do
+    missing = total_size + 4 - byte_size(head) - pending_size
 
-    case decode(frame) do
-      {:ok, command} ->
-        parse(tail, pending, pending_size, [command | commands], max_frame_size)
+    if byte_size(data) < missing do
+      {:ok, [], {head, [pending, data], pending_size + byte_size(data)}}
+    else
+      <<needed::bytes-size(^missing), rest::binary>> = data
+      frame = :erlang.iolist_to_binary([head, pending, needed])
 
-      {:invalid, _command, _bytes, _reason} = invalid ->
-        parse(tail, pending, pending_size, [invalid | commands], max_frame_size)
-
-      {:error, reason} ->
-        {:error, reason}
+      with {:ok, commands} <- decode_frame(frame, []) do
+        parse(rest, commands, max_frame_size)
+      end
     end
   end
 
-  # The packets held back add up to a whole frame, so this is the one point at
-  # which flattening them buys something.
-  defp parse(<<total_size::32, _rest::binary>> = head, pending, pending_size, commands, max_frame_size)
-       when byte_size(head) + pending_size >= total_size + 4 do
-    parse(merge(head, pending), [], 0, commands, max_frame_size)
+  defp parse(<<total_size::32, _rest::binary>>, _commands, max_frame_size) when total_size + 4 > max_frame_size do
+    {:error, {:frame_too_large, total_size + 4}}
   end
 
-  defp parse(head, pending, pending_size, commands, _max_frame_size) do
-    {:ok, Enum.reverse(commands), {head, pending, pending_size}}
+  defp parse(<<total_size::32, rest::binary>> = data, commands, max_frame_size) when byte_size(rest) >= total_size do
+    frame_size = total_size + 4
+    <<frame::bytes-size(^frame_size), tail::binary>> = data
+
+    with {:ok, commands} <- decode_frame(frame, commands) do
+      parse(tail, commands, max_frame_size)
+    end
   end
 
-  defp merge(head, pending), do: :erlang.iolist_to_binary([head | pending])
+  defp parse(head, commands, _max_frame_size), do: {:ok, Enum.reverse(commands), {head, [], 0}}
+
+  defp decode_frame(frame, commands) do
+    case decode(frame) do
+      {:ok, command} -> {:ok, [command | commands]}
+      {:invalid, _command, _bytes, _reason} = invalid -> {:ok, [invalid | commands]}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc """
   Decodes a single complete frame.
@@ -331,10 +348,13 @@ defmodule Pulsar.Protocol do
 
   defp decode_message_metadata(binary) do
     with {:ok, metadata} <- decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata) do
-      count = if batch_count_present?(binary), do: metadata.num_messages_in_batch, else: 0
-      {:ok, %{metadata | num_messages_in_batch: count}}
+      {:ok, %{metadata | num_messages_in_batch: batch_count(metadata.num_messages_in_batch, binary)}}
     end
   end
+
+  # An absent count decodes as its declared default of 1, so only a 1 can have been absent.
+  defp batch_count(1, binary), do: if(batch_count_present?(binary), do: 1, else: 0)
+  defp batch_count(count, _binary), do: count
 
   defp batch_count_present?(binary) do
     # Decode against an empty schema so every raw field is retained as unknown. This recovers

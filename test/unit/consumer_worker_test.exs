@@ -369,6 +369,16 @@ defmodule Pulsar.Consumer.WorkerTest do
       refute_received {:handled, _message}
     end
 
+    test "rejects a batched message that does not give its payload size" do
+      # Zero bytes of metadata decode to a SingleMessageMetadata with no payload_size.
+      payload = batch_payload(["first"]) <> <<0::32, "second">>
+      delivery = delivery(:NONE, payload, num_messages_in_batch: 2)
+
+      assert {:noreply, _state} = Worker.handle_info(delivery, reporting_state())
+      assert_received {:invalid, %{validation_error: :batch_deserialization_failed}}
+      refute_received {:handled, _message}
+    end
+
     test "rejects malformed framing in an explicitly marked one-message batch" do
       payload = "malformed batch"
       delivery = delivery(:NONE, payload, num_messages_in_batch: 1)
