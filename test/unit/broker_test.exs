@@ -88,6 +88,34 @@ defmodule Pulsar.BrokerTest do
     assert [{:next_event, :internal, {:command, %Proto.CommandPing{}}}] = actions
   end
 
+  test "writes a frame it is given as it is" do
+    {client, server} = socket_pair()
+    frame = Protocol.encode(%Proto.CommandAck{consumer_id: 1, ack_type: :Individual, message_id: []})
+
+    assert :keep_state_and_data =
+             Broker.connected(:cast, {:send_frame, frame}, %Broker{socket_module: :gen_tcp, socket: client})
+
+    assert {:ok, ^frame} = :gen_tcp.recv(server, byte_size(frame), 1_000)
+  end
+
+  test "logs a frame it cannot write and keeps the connection" do
+    {client, _server} = socket_pair()
+    :ok = :gen_tcp.close(client)
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+
+    log = capture_log(fn -> assert :keep_state_and_data = Broker.connected(:cast, {:send_frame, <<0>>}, broker) end)
+    assert log =~ "Failed to send frame"
+  end
+
+  test "logs a command it cannot encode and keeps the connection" do
+    {client, _server} = socket_pair()
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+    flow = %Proto.CommandFlow{consumer_id: 1, messagePermits: 4_294_967_296}
+
+    log = capture_log(fn -> assert {:keep_state, ^broker} = Broker.connected(:cast, {:send_command, flow}, broker) end)
+    assert log =~ "Failed to send command"
+  end
+
   test "takes a socket it cannot write to as a lost connection" do
     {client, _server} = socket_pair()
     :ok = :gen_tcp.close(client)
