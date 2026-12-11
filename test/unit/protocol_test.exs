@@ -151,6 +151,14 @@ defmodule Pulsar.ProtocolTest do
       assert metadata.num_messages_in_batch == 1
     end
 
+    test "keeps a batch count other than one", ctx do
+      metadata = %{ctx.metadata | num_messages_in_batch: 3}
+      frame = Protocol.encode_batch(ctx.command, metadata, ctx.payload)
+
+      assert {:ok, {_command, decoded_metadata, _payload, nil}} = Protocol.decode(frame)
+      assert decoded_metadata.num_messages_in_batch == 3
+    end
+
     test "handles an empty payload", ctx do
       frame = Protocol.encode(ctx.command, ctx.metadata, "")
 
@@ -233,6 +241,29 @@ defmodule Pulsar.ProtocolTest do
       assert [%Binary.CommandPing{}, %Binary.CommandPong{}] = commands
     end
 
+    test "decodes a stream of frames however its packets split it", ctx do
+      command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 5, entryId: 6}}
+      metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
+      message = message_frame(command, metadata, "payload")
+      corrupted = binary_part(message, 0, byte_size(message) - 7) <> "corrupt"
+      stream = ctx.ping <> message <> ctx.pong <> corrupted <> message
+
+      for size <- 1..byte_size(stream) do
+        assert {:ok, commands, buffer} = feed(chunk_every(stream, size))
+
+        assert [
+                 %Binary.CommandPing{},
+                 {^command, _metadata, "payload", nil},
+                 %Binary.CommandPong{},
+                 {:invalid, ^command, _bytes, :checksum_mismatch},
+                 {^command, _metadata2, "payload", nil}
+               ] = commands,
+               "stream split into #{size}-byte packets did not decode"
+
+        assert buffered(buffer) == <<>>
+      end
+    end
+
     test "carries on past a corrupt frame, keeping the frames around it", ctx do
       command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 5, entryId: 6}}
       metadata = %Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
@@ -255,12 +286,23 @@ defmodule Pulsar.ProtocolTest do
       assert decode_stream(ctx.ping <> garbage) == {:error, :malformed_frame}
     end
 
+    test "halts when a frame split across packets does not match the framing", ctx do
+      assert feed([ctx.ping <> <<0, 0>>, <<0, 0, 0::32>>]) == {:error, :malformed_frame}
+    end
+
     test "rejects an oversized frame on its length prefix alone" do
       max = Protocol.default_max_frame_size()
       oversized = <<max - 3::32>>
 
       assert byte_size(oversized) == 4
       assert decode_stream(oversized) == {:error, {:frame_too_large, max + 1}}
+    end
+
+    test "rejects an oversized frame whose length prefix spans packets" do
+      max = Protocol.default_max_frame_size()
+      <<first::bytes-size(2), second::binary>> = <<max - 3::32>>
+
+      assert feed([first, second]) == {:error, {:frame_too_large, max + 1}}
     end
 
     test "accepts a length prefix at exactly the maximum frame size" do

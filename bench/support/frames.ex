@@ -9,9 +9,11 @@ defmodule Pulsar.Bench.Frames do
 
   @doc """
   A complete MESSAGE frame carrying a payload of `size` bytes.
+
+  `metadata` sets further `MessageMetadata` fields, such as `num_messages_in_batch`.
   """
-  @spec message(non_neg_integer()) :: binary()
-  def message(size) do
+  @spec message(non_neg_integer(), keyword()) :: binary()
+  def message(size, metadata \\ []) do
     command =
       Binary.BaseCommand.encode(%Binary.BaseCommand{
         type: :MESSAGE,
@@ -22,11 +24,9 @@ defmodule Pulsar.Bench.Frames do
       })
 
     metadata =
-      Binary.MessageMetadata.encode(%Binary.MessageMetadata{
-        producer_name: "bench",
-        sequence_id: 1,
-        publish_time: 1
-      })
+      Binary.MessageMetadata
+      |> struct!([producer_name: "bench", sequence_id: 1, publish_time: 1] ++ metadata)
+      |> Binary.MessageMetadata.encode()
 
     checksummed = <<byte_size(metadata)::32, metadata::binary, :binary.copy("x", size)::binary>>
     part = <<@magic_crc32c::16, :crc32cer.nif(checksummed)::32, checksummed::binary>>
@@ -46,7 +46,7 @@ defmodule Pulsar.Bench.Frames do
   def packets(frame, size) when byte_size(frame) <= size, do: [frame]
 
   def packets(frame, size) do
-    <<packet::binary-size(size), rest::binary>> = frame
+    <<packet::binary-size(^size), rest::binary>> = frame
 
     [packet | packets(rest, size)]
   end
