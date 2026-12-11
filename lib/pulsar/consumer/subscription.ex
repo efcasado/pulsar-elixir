@@ -114,7 +114,12 @@ defmodule Pulsar.Consumer.Subscription do
   defp topic_not_found?({:TopicNotFound, _message}), do: true
   defp topic_not_found?(_reason), do: false
 
-  defp retry_or_stop(worker, reason, backoff) do
+  @doc """
+  Whether `worker` should subscribe again after `reason`, and after how long a wait, growing from
+  `backoff`.
+  """
+  @spec retry_or_stop(worker(), term(), non_neg_integer()) :: {:retry, pos_integer()} | {:stop, term()}
+  def retry_or_stop(worker, reason, backoff) do
     if Backoff.retryable?(reason) do
       wait = Backoff.next(backoff)
 

@@ -528,9 +528,9 @@ misconfiguration are treated alike: a missing topic with `:force_create_topic` o
 authorization, an incompatible schema, an `:exclusive` subscription or producer held elsewhere. Retrying is
 all the client can do about either. A misconfiguration is fixed outside the application, and
 restarting into it would only load the broker. Meanwhile a resource that has not started stays
-registered and not ready, so `await_ready/2` times out, and the log says why. A consumer's later
-startup steps, the seek of `:start_message_id` or `:start_timestamp` and its first flow, still
-exit the worker when the broker refuses them.
+registered and not ready, so `await_ready/2` times out, and the log says why. A consumer that
+starts at `:start_message_id` or `:start_timestamp` subscribes again the same way when the broker
+refuses its seek or the subscribe that follows it.
 
 **A crash is a failure, and is allowed to travel.** That is any other abnormal exit: a callback
 that raises, or a fault in this library, including a resolver that fails rather than answering. A
