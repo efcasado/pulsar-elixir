@@ -18,6 +18,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
 
     * `:refuse` - the zero-based positions of the publishes it refuses
     * `:create` - the refusal it answers a producer's create with, which a test that registers sets
+    * `:requests` - the answer to each other kind of request, by its command module
   """
   def start_link({notify_pid, opts}), do: GenServer.start_link(__MODULE__, {notify_pid, opts})
   def start_link(notify_pid), do: start_link({notify_pid, []})
@@ -44,6 +45,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
        notify_pid: notify_pid,
        refuse: Keyword.get(opts, :refuse, []),
        create: Keyword.get(opts, :create),
+       requests: Keyword.get(opts, :requests, %{}),
        attempts: 0,
        receipts: []
      }}
@@ -70,6 +72,11 @@ defmodule Pulsar.Test.Support.BrokerStub do
       ) do
     send(state.notify_pid, {:broker_request, command})
     {:reply, refusal, state}
+  end
+
+  def handle_call({:send_request, %module{} = command}, _from, state) when is_map_key(state.requests, module) do
+    send(state.notify_pid, {:broker_request, command})
+    {:reply, Map.fetch!(state.requests, module), state}
   end
 
   # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.

@@ -206,7 +206,7 @@ defmodule Pulsar.Consumer.Worker do
     attempt_subscribe(state, 0)
   end
 
-  def handle_continue(:seek_subscription, state) do
+  def handle_continue({:seek_subscription, backoff}, state) do
     {message_id, timestamp} =
       if sought?(state), do: {nil, nil}, else: {state.start_message_id, state.start_timestamp}
 
@@ -215,17 +215,18 @@ defmodule Pulsar.Consumer.Worker do
         {:noreply, state, {:continue, :send_initial_flow}}
 
       {:ok, _response} ->
-        {:noreply, state, {:continue, :resubscribe}}
+        {:noreply, state, {:continue, {:resubscribe, backoff}}}
 
       {:error, {:UnknownError, "Reset subscription to publish time error: Failed to fence subscription"}} ->
-        {:noreply, state, {:continue, :resubscribe}}
+        {:noreply, state, {:continue, {:resubscribe, backoff}}}
 
       {:error, reason} ->
-        {:stop, reason, state}
+        retry = Subscription.retry_or_stop(state, reason, backoff)
+        state |> close_consumer() |> subscribe_later(retry)
     end
   end
 
-  def handle_continue(:resubscribe, state) do
+  def handle_continue({:resubscribe, backoff}, state) do
     receive do
       # When sending a Seek, we expect the broker to send a CloseConsumer
       {:broker_message, %Binary.CommandCloseConsumer{}} ->
@@ -237,11 +238,12 @@ defmodule Pulsar.Consumer.Worker do
             {:noreply, state, {:continue, :send_initial_flow}}
 
           {:error, reason} ->
-            {:stop, reason, state}
+            subscribe_later(state, Subscription.retry_or_stop(state, reason, backoff))
         end
     after
       1_000 ->
-        {:stop, :no_close_consumer, state}
+        retry = Subscription.retry_or_stop(state, :no_close_consumer, backoff)
+        state |> close_consumer() |> subscribe_later(retry)
     end
   end
 
@@ -281,7 +283,12 @@ defmodule Pulsar.Consumer.Worker do
 
   def handle_continue({:callback, term}, state), do: Dispatch.continue(term, state)
 
+  # The broker disconnects a consumer before moving its cursor, so a refused seek can leave this
+  # behind once the worker has already let go of its subscription.
   @impl true
+  def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, %__MODULE__{broker_pid: nil} = state),
+    do: {:noreply, state}
+
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
     {:stop, :broker_close_requested, state}
   end
@@ -608,16 +615,30 @@ defmodule Pulsar.Consumer.Worker do
 
   defp attempt_subscribe(state, backoff) do
     case Subscription.attempt(state, [], backoff) do
-      {:ok, broker_pid} ->
-        {:noreply, %{state | broker_pid: broker_pid}, {:continue, :seek_subscription}}
-
-      {:retry, wait} ->
-        timer = :erlang.start_timer(wait, self(), {:subscribe, wait})
-        {:noreply, %{state | subscribe_timer: timer}}
-
-      {:stop, reason} ->
-        {:stop, reason, state}
+      {:ok, broker_pid} -> {:noreply, %{state | broker_pid: broker_pid}, {:continue, {:seek_subscription, backoff}}}
+      retry_or_stop -> subscribe_later(state, retry_or_stop)
     end
+  end
+
+  defp subscribe_later(state, {:retry, wait}) do
+    timer = :erlang.start_timer(wait, self(), {:subscribe, wait})
+    {:noreply, %{state | broker_pid: nil, subscribe_timer: timer}}
+  end
+
+  defp subscribe_later(state, {:stop, reason}), do: {:stop, reason, state}
+
+  # A seek the broker refuses before disconnecting the consumer leaves the consumer holding the
+  # subscription. One it will not close stays registered, so that the connection closes it if the
+  # worker exits.
+  defp close_consumer(%__MODULE__{broker_pid: broker_pid, consumer_id: consumer_id} = state) do
+    case Pulsar.Broker.send_request(broker_pid, %Binary.CommandCloseConsumer{consumer_id: consumer_id}) do
+      {:ok, _response} -> Pulsar.Broker.forget_consumer(broker_pid, consumer_id)
+      {:error, _reason} -> :ok
+    end
+
+    state
+  catch
+    :exit, _reason -> state
   end
 
   defp sought?(%__MODULE__{seek_latch: nil}), do: false

@@ -5,6 +5,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.BrokerStub
 
   defmodule Callback do
     @moduledoc false
@@ -236,6 +237,82 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
 
     assert_receive {:timeout, ^timer, {:subscribe, 0}}, 500
+  end
+
+  describe "a consumer starting at a message id or timestamp" do
+    test "closes its consumer and subscribes again after a wait when the broker refuses its seek" do
+      refusal = {:error, {:UnknownError, "Failed to reset subscription"}}
+      broker = start_supervised!({BrokerStub, {self(), requests: %{Binary.CommandSeek => refusal}}})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker, start_message_id: {3, 4}}
+
+      assert {:noreply, %Worker{broker_pid: nil, subscribe_timer: timer}} =
+               Worker.handle_continue({:seek_subscription, 0}, state)
+
+      assert_receive {:broker_request, %Binary.CommandSeek{consumer_id: 7}}
+      assert_receive {:broker_request, %Binary.CommandCloseConsumer{consumer_id: 7}}
+      assert_receive {:broker_cast, {:forget_consumer, 7}}
+      assert_receive {:timeout, ^timer, {:subscribe, _wait}}, 500
+    end
+
+    test "waits longer each time the broker refuses its seek again" do
+      refusal = {:error, {:UnknownError, "Failed to reset subscription"}}
+      broker = start_supervised!({BrokerStub, {self(), requests: %{Binary.CommandSeek => refusal}}})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker, start_message_id: {3, 4}}
+
+      {:noreply, %Worker{subscribe_timer: timer}} = Worker.handle_continue({:seek_subscription, 1_000}, state)
+
+      assert :erlang.cancel_timer(timer) > 1_000
+    end
+
+    test "does not stop on the close the broker sent before refusing its seek" do
+      refusal = {:error, {:UnknownError, "Failed to reset subscription"}}
+      broker = start_supervised!({BrokerStub, {self(), requests: %{Binary.CommandSeek => refusal}}})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker, start_message_id: {3, 4}}
+
+      {:noreply, retrying} = Worker.handle_continue({:seek_subscription, 0}, state)
+
+      assert {:noreply, ^retrying} =
+               Worker.handle_info({:broker_message, %Binary.CommandCloseConsumer{consumer_id: 7}}, retrying)
+    end
+
+    test "keeps its consumer registered with the connection when the broker refuses to close it" do
+      requests = %{
+        Binary.CommandSeek => {:error, {:UnknownError, "Failed to reset subscription"}},
+        Binary.CommandCloseConsumer => {:error, {:ServiceNotReady, "Consumer is busy"}}
+      }
+
+      broker = start_supervised!({BrokerStub, {self(), requests: requests}})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker, start_message_id: {3, 4}}
+
+      assert {:noreply, %Worker{broker_pid: nil}} = Worker.handle_continue({:seek_subscription, 0}, state)
+      assert_receive {:broker_request, %Binary.CommandCloseConsumer{consumer_id: 7}}
+      refute_received {:broker_cast, {:forget_consumer, 7}}
+    end
+
+    test "closes its consumer and subscribes again after a wait when no close follows its seek" do
+      broker = start_supervised!({BrokerStub, self()})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker}
+
+      assert {:noreply, %Worker{broker_pid: nil, subscribe_timer: timer}} =
+               Worker.handle_continue({:resubscribe, 0}, state)
+
+      assert_receive {:broker_request, %Binary.CommandCloseConsumer{consumer_id: 7}}
+      assert_receive {:timeout, ^timer, {:subscribe, _wait}}, 500
+    end
+
+    test "subscribes again after a wait when the broker refuses the subscribe that follows its seek" do
+      refusal = {:error, {:ServiceNotReady, "Subscription is being fenced"}}
+      broker = start_supervised!({BrokerStub, {self(), requests: %{Binary.CommandSubscribe => refusal}}})
+      state = %{worker_state() | consumer_id: 7, broker_pid: broker, initial_position: :earliest}
+      send(self(), {:broker_message, %Binary.CommandCloseConsumer{consumer_id: 7}})
+
+      assert {:noreply, %Worker{broker_pid: nil, subscribe_timer: timer}} =
+               Worker.handle_continue({:resubscribe, 0}, state)
+
+      assert_receive {:broker_request, %Binary.CommandSubscribe{consumer_id: 7}}
+      assert_receive {:timeout, ^timer, {:subscribe, _wait}}, 500
+      refute_received {:broker_request, %Binary.CommandCloseConsumer{}}
+    end
   end
 
   describe "callback completion" do
