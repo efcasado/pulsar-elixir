@@ -78,7 +78,8 @@ defmodule Pulsar.Consumer do
 
   It is asked after every delivery with `%{consumed: permits, outstanding: permits}`, and
   answers `:ok` or `{:grant, permits}`. `:consumed` is what the delivery cost and
-  `:outstanding` what is left after it, before any grant the policy makes.
+  `:outstanding` what is left after it, before any grant the policy makes. Any other answer,
+  including a grant of more than 2,147,483,647 permits, is logged and grants nothing.
 
   `:consumed` counts every message the broker charged for, not the ones a callback saw. The
   broker also charges for batch members excluded by an `ack_set` on a partially acknowledged
@@ -104,12 +105,15 @@ defmodule Pulsar.Consumer do
 
   alias Pulsar.Client
   alias Pulsar.Consumer.DeadLetter
+  alias Pulsar.Consumer.Flow
   alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
   alias Pulsar.Topology
   alias Pulsar.Topology.Root
+
+  require Flow
 
   @doc false
   def child_spec(opts), do: Root.child_spec(__MODULE__, id(opts), opts)
@@ -316,7 +320,8 @@ defmodule Pulsar.Consumer do
   Grants a consumer more flow permits.
 
   Needed when the consumer's `:flow_policy` leaves refills to you, and to grant the first
-  permits when `:flow_initial` is `0`, which no policy can do itself.
+  permits when `:flow_initial` is `0`, which no policy can do itself. One grant is at most
+  2,147,483,647 permits, the most the broker accepts.
 
   Takes the stable consumer root, one of its worker pids, or its name. Every live worker behind
   a root is granted the permits, and the first refusal is returned — retrying by name is safe,
@@ -336,7 +341,7 @@ defmodule Pulsar.Consumer do
   @spec send_flow(pid() | String.t() | atom(), pos_integer(), keyword()) :: :ok | {:error, term()}
   def send_flow(consumer, permits, opts \\ [])
 
-  def send_flow(consumer, permits, _opts) when is_pid(consumer) and is_integer(permits) and permits > 0 do
+  def send_flow(consumer, permits, _opts) when is_pid(consumer) and Flow.is_grant(permits) do
     case Topology.kind(consumer) do
       :worker ->
         grant(consumer, permits)
@@ -355,7 +360,7 @@ defmodule Pulsar.Consumer do
     :exit, reason -> {:error, reason}
   end
 
-  def send_flow(name, permits, opts) when (is_binary(name) or is_atom(name)) and is_integer(permits) and permits > 0 do
+  def send_flow(name, permits, opts) when (is_binary(name) or is_atom(name)) and Flow.is_grant(permits) do
     case Client.lookup(:consumers, name, Keyword.get(opts, :client, :default)) do
       {:ok, consumer} -> send_flow(consumer, permits, opts)
       {:error, :not_found} = error -> error

@@ -12,6 +12,12 @@ defmodule Pulsar.Consumer.Flow do
   @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
   @doc """
+  Whether `permits` is a grant the broker accepts: it reads a flow command's count as a signed
+  32-bit integer and refuses any that is not positive.
+  """
+  defguard is_grant(permits) when permits in 1..0x7FFFFFFF
+
+  @doc """
   Lets the broker send `permits` more messages.
   """
   @spec grant(worker(), pos_integer()) :: {:ok, worker()} | {:error, term()}
@@ -42,7 +48,7 @@ defmodule Pulsar.Consumer.Flow do
       :ok ->
         worker
 
-      {:grant, permits} when is_integer(permits) and permits > 0 ->
+      {:grant, permits} when is_grant(permits) ->
         case grant(worker, permits) do
           {:ok, worker} -> worker
           {:error, reason} -> exit({:send_flow_failed, reason})

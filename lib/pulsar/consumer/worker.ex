@@ -13,6 +13,7 @@ defmodule Pulsar.Consumer.Worker do
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
 
+  require Flow
   require Logger
 
   defstruct [
@@ -140,7 +141,7 @@ defmodule Pulsar.Consumer.Worker do
   Grants this worker more flow permits. Backs `Pulsar.Consumer.send_flow/3`.
   """
   @spec send_flow(pid(), pos_integer()) :: :ok | {:error, term()}
-  def send_flow(consumer, permits) when is_integer(permits) and permits > 0 do
+  def send_flow(consumer, permits) when Flow.is_grant(permits) do
     GenServer.call(consumer, {:send_flow, permits})
   end
 
@@ -482,14 +483,19 @@ defmodule Pulsar.Consumer.Worker do
       message_ids: entry_ids
     }
 
-    :ok = Pulsar.Broker.send_command(state.broker_pid, redeliver_command)
-    Logger.warning("Requested redelivery of #{length(entry_ids)} NACKed messages")
+    case Pulsar.Broker.send_command(state.broker_pid, redeliver_command) do
+      :ok ->
+        Logger.warning("Requested redelivery of #{length(entry_ids)} NACKed messages")
 
-    :telemetry.execute(
-      [:pulsar, :consumer, :redelivery, :requested],
-      %{count: length(entry_ids)},
-      Subscription.metadata(state)
-    )
+        :telemetry.execute(
+          [:pulsar, :consumer, :redelivery, :requested],
+          %{count: length(entry_ids)},
+          Subscription.metadata(state)
+        )
+
+      {:error, reason} ->
+        Logger.error("Failed to send command #{inspect(redeliver_command)}: #{inspect(reason)}")
+    end
   end
 
   defp track_nacked(state, []), do: state
@@ -517,16 +523,11 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  # Encoded here so the connection, shared by every consumer and producer on it, only writes it.
   defp send_ack(state, message_ids, validation_error) do
     command = Subscription.ack_command(state, message_ids, validation_error)
 
-    try do
-      Pulsar.Protocol.encode(command)
-    rescue
-      error -> Logger.error("Failed to send command #{inspect(command)}: #{inspect(error)}")
-    else
-      frame -> :ok = Pulsar.Broker.send_frame(state.broker_pid, frame)
+    with {:error, reason} <- Pulsar.Broker.send_command(state.broker_pid, command) do
+      Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
     end
 
     state
@@ -638,13 +639,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp maybe_seek_subscription(broker_pid, consumer_id, message_id, timestamp) do
-    request_id = System.unique_integer([:positive, :monotonic])
-
     seek_command =
-      %Binary.CommandSeek{
-        consumer_id: consumer_id,
-        request_id: request_id
-      }
+      %Binary.CommandSeek{consumer_id: consumer_id}
       |> maybe_add_message_id(message_id)
       |> maybe_add_timestamp(timestamp)
 

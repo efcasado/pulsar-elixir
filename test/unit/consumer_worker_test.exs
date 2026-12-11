@@ -5,6 +5,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   import ExUnit.CaptureLog
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.Flow
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
@@ -910,7 +911,8 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:noreply, state} = Worker.handle_info({:broker_message, incomplete_delivery}, state)
       assert state.flow_outstanding_permits == 98
-      refute_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{}}}
+      assert %Binary.CommandAck{} = sent_ack()
+      refute_received {:"$gen_cast", {:send_frame, _flow}}
     end
 
     test "is left alone while it still has time", ctx do
@@ -933,9 +935,24 @@ defmodule Pulsar.Consumer.WorkerTest do
     refute_received {:"$gen_cast", {:send_frame, _frame}}
   end
 
-  test "leaves the connection to refuse flow permits that cannot be encoded" do
-    assert {:reply, :ok, _state} = Worker.handle_call({:send_flow, 4_294_967_296}, :from, reporting_state())
-    assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 4_294_967_296}}}
+  test "logs a redelivery request it cannot encode and keeps running" do
+    state = %{reporting_state() | redelivery_interval: 60_000}
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    assert {:reply, :ok, state} = Worker.handle_call({:nack, [unencodable]}, :from, state)
+
+    log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(:trigger_redelivery, state) end)
+
+    assert log =~ "Failed to send command"
+    refute_received {:"$gen_cast", {:send_frame, _redelivery}}
+  end
+
+  test "grants nothing when its flow policy asks for more permits than the broker accepts in one grant" do
+    state = %{reporting_state() | flow_policy: {Pulsar.Test.Support.Flow, :grant_fixed, [self(), 2_147_483_648]}}
+
+    log = capture_log(fn -> assert Flow.refill(state, 1) == state end)
+
+    assert log =~ "Unexpected flow policy result"
+    refute_received {:"$gen_cast", {:send_frame, _flow}}
   end
 
   describe "reaching the end of a terminated topic" do
