@@ -184,6 +184,40 @@ defmodule Pulsar.Integration.AccessModesTest do
   end
 
   @tag telemetry_listen: [@opened]
+  test ":wait_for_exclusive queues again after a fencing producer clears the queue", %{
+    wait_exclusive_topic: wait_exclusive_topic
+  } do
+    topic = wait_exclusive_topic <> "-fenced-out"
+
+    {:ok, holder} = Pulsar.Producer.start(topic, access_mode: :exclusive, name: "queue-holder", client: @client)
+    :ok = Pulsar.Producer.await_ready(holder)
+
+    {:ok, waiter} =
+      Pulsar.Producer.start(topic, access_mode: :wait_for_exclusive, name: "fenced-out-waiter", client: @client)
+
+    assert_receive {:telemetry_event,
+                    %{event: @opened, metadata: %{success: true, producer_name: "fenced-out-waiter" <> _}}},
+                   10_000
+
+    {:ok, fencing} =
+      Pulsar.Producer.start(topic, access_mode: :exclusive_with_fencing, name: "queue-fencer", client: @client)
+
+    :ok = Pulsar.Producer.await_ready(fencing)
+
+    assert_receive {:telemetry_event,
+                    %{event: @opened, metadata: %{success: true, producer_name: "fenced-out-waiter" <> _}}},
+                   10_000
+
+    Pulsar.Producer.stop(fencing)
+
+    assert :ok = Pulsar.Producer.await_ready(waiter, timeout: 10_000)
+    assert {:ok, _} = Pulsar.Producer.send(waiter, "Message after the queue was cleared", client: @client)
+
+    Pulsar.Producer.stop(holder)
+    Pulsar.Producer.stop(waiter)
+  end
+
+  @tag telemetry_listen: [@opened]
   test ":exclusive_with_fencing takes the topic from the producer holding it", %{
     exclusive_with_fencing_topic: exclusive_with_fencing_topic
   } do

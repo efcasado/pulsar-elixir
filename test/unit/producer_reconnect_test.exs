@@ -270,6 +270,39 @@ defmodule Pulsar.Producer.ReconnectTest do
       refute state.reconnecting
     end
 
+    test "keeps its sends and asks again when the broker drops it from the queue", ctx do
+      {{_pid, ref}, state} = send_message(ctx.state, "before")
+      published()
+
+      state = disconnect(state, ctx.broker)
+      state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
+
+      dropped = %Binary.CommandError{request_id: 9, error: :ProducerFenced, message: "Fenced out"}
+      {:noreply, state} = Worker.handle_info({:broker_message, dropped}, state)
+
+      producer_id = state.producer_id
+      assert_receive {:broker_cast, {:forget_producer, ^producer_id}}
+      assert_receive {:retry_register, _wait}, 1_000
+      refute_received {^ref, _reply}
+      assert state.reconnecting
+      assert state.pending_messages == 1
+    end
+
+    test "ignores a refusal for a queued registration it has since left", ctx do
+      state = registered(%{ctx.state | registration_request_id: 9}, ctx.broker, ready: false)
+      state = disconnect(state, ctx.broker)
+
+      dropped = %Binary.CommandError{request_id: 9, error: :ProducerFenced, message: "Fenced out"}
+      assert {:noreply, ^state} = Worker.handle_info({:broker_message, dropped}, state)
+    end
+
+    test "ignores an error for another producer's request", ctx do
+      state = %{ctx.state | registration_request_id: 9, ready: false}
+      error = %Binary.CommandError{request_id: 10, error: :ProducerFenced, message: "Fenced out"}
+
+      assert {:noreply, ^state} = Worker.handle_info({:broker_message, error}, state)
+    end
+
     test "does not send again a chunk the broker has acknowledged", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
       {_from, state} = send_message(state, String.duplicate("x", 24))
