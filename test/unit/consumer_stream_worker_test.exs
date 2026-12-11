@@ -7,6 +7,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.Delivery
 
   @key_shared_buckets [%Binary.IntRange{start: 0, end: 0xFFFF}]
 
@@ -130,6 +131,19 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
       assert_received {:continued, :release}
     end
+  end
+
+  test "acknowledges a corrupt delivery with a receipt, which a drain waits for" do
+    state = worker_state(acks: Ack.new(ack_type: :individual))
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
+
+    assert {:noreply, state} = StreamWorker.handle_info({:broker_message, Delivery.corrupt(command, "corrupt")}, state)
+    assert_received {:"$gen_cast", {:send_ack_with_receipt, {_pid, ref}, _request_id, frame}}
+    assert {:ok, %Binary.CommandAck{validation_error: :ChecksumMismatch}} = Protocol.decode(frame)
+
+    assert {:noreply, %{phase: :draining} = state, :infinity} = assignment(:revoked, state)
+    receipt = {:ok, %Binary.CommandAckResponse{}}
+    assert {:noreply, _state, {:continue, :release}} = StreamWorker.handle_info({ref, receipt}, state)
   end
 
   test "stops when an acknowledgement cannot be sent" do
@@ -274,7 +288,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       struct(Binary.MessageMetadata, [producer_name: "p", compression: :NONE, num_messages_in_batch: 0] ++ metadata)
 
     command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
-    {:broker_message, {command, metadata, IO.iodata_to_binary(payload), nil}}
+    {:broker_message, Delivery.message(command, metadata, IO.iodata_to_binary(payload))}
   end
 
   defp batch_payload(payloads) do
