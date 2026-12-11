@@ -6,6 +6,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
+  alias Pulsar.Test.Support.Flow
 
   defmodule Callback do
     @moduledoc false
@@ -368,6 +369,50 @@ defmodule Pulsar.Consumer.WorkerTest do
     end
   end
 
+  describe "permits a batch overdrew" do
+    setup do
+      state = struct(reporting_state(), flow_outstanding_permits: 20, flow_threshold: 50, flow_refill: 50)
+      payloads = for n <- 1..100, do: "message #{n}"
+
+      {:ok, state: state, delivery: delivery(:NONE, batch_payload(payloads), num_messages_in_batch: 100)}
+    end
+
+    test "are paid back with the next automatic refill, so the broker holds permits again", ctx do
+      {:noreply, state} = Worker.handle_info(ctx.delivery, ctx.state)
+
+      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 130}}}
+      assert state.flow_outstanding_permits == 50
+    end
+
+    test "are shown to a flow policy, which is granted exactly what it asks for", ctx do
+      state = %{ctx.state | flow_policy: {Flow, :grant_fixed, [self(), 10]}}
+
+      {:noreply, state} = Worker.handle_info(ctx.delivery, state)
+
+      assert_received {:permits, %{consumed: 100, outstanding: -80}}
+      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert state.flow_outstanding_permits == -70
+    end
+
+    test "stay owed after permits granted by hand, which are added as given", ctx do
+      state = %{ctx.state | flow_policy: {Flow, :never, []}}
+      {:noreply, state} = Worker.handle_info(ctx.delivery, state)
+
+      {:reply, :ok, state} = Worker.handle_call({:send_flow, 10}, {self(), make_ref()}, state)
+
+      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert state.flow_outstanding_permits == -70
+    end
+
+    test "do not take an automatic refill past what the broker accepts", ctx do
+      state = %{ctx.state | flow_refill: 2_147_483_647}
+
+      {:noreply, _state} = Worker.handle_info(ctx.delivery, state)
+
+      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 2_147_483_647}}}
+    end
+  end
+
   test "reports protocol-invalid messages from the worker" do
     handler = {__MODULE__, :protocol_invalid, self()}
     event = [:pulsar, :consumer, :message, :invalid]
@@ -391,6 +436,15 @@ defmodule Pulsar.Consumer.WorkerTest do
     assert invalid.payload == <<"invalid">>
     assert invalid.raw.metadata == nil
     assert invalid.message_id == command.message_id
+  end
+
+  test "charges an unreadable entry that came back partly acknowledged for what it still owes" do
+    command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}, ack_set: [0b1110]}
+    invalid_delivery = {:broker_message, {:invalid, command, <<"invalid">>, :checksum_mismatch}}
+
+    assert {:noreply, state} = Worker.handle_info(invalid_delivery, reporting_state())
+
+    assert state.flow_outstanding_permits == 97
   end
 
   describe "a batch whose framing cannot be read" do

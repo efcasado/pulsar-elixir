@@ -189,7 +189,8 @@ Flow control tracks chunks as the broker delivers them, before a complete applic
 - **Chunked message expired/evicted**: Adds no further cost; every received chunk was already counted
 - **Non-chunked message**: Decrements 1 permit
 
-The `Pulsar.Message.num_broker_messages/1` helper returns the correct permit count:
+The `Pulsar.Message.num_broker_messages/1` helper returns how many broker messages a message
+spans:
 
 ```elixir
 # Non-chunked message (a batch that failed validation reports the batch count instead)

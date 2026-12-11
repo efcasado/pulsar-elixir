@@ -45,7 +45,7 @@ defmodule Pulsar.Consumer.Decoder do
         {:invalid, command, bytes, validation_error} ->
           report_invalid_message(decoder, validation_error)
           message = build_invalid_message(command, bytes, validation_error)
-          {[message], [], decoder, Pulsar.Message.num_broker_messages(message)}
+          {[message], [], decoder, entry_permits(command, Pulsar.Message.num_broker_messages(message))}
 
         {command, metadata, payload, broker_metadata} ->
           if chunked_message?(metadata) do
@@ -56,9 +56,8 @@ defmodule Pulsar.Consumer.Decoder do
             {msgs, [], decoder, 1}
           else
             {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
-            # A skipped message was still sent, and still charged a permit.
-            permits = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
-            {msgs, skipped_ids, decoder, permits}
+            count = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
+            {msgs, skipped_ids, decoder, entry_permits(command, count)}
           end
 
         {commands, metadatas, payload, broker_metadatas, %{error: detail} = chunk_metadata} ->
@@ -89,6 +88,16 @@ defmodule Pulsar.Consumer.Decoder do
   @spec expire(chunks(), non_neg_integer(), (-> map())) :: chunks()
   def expire(chunks, expire_after, telemetry_metadata) do
     cleanup_expired_chunked_messages(%{chunks: chunks, metadata: telemetry_metadata}, expire_after).chunks
+  end
+
+  # The broker charges a partly acknowledged entry only for the messages its ack_set still marks
+  # outstanding.
+  defp entry_permits(%{ack_set: ack_set}, count) when ack_set in [nil, []], do: count
+
+  defp entry_permits(%{ack_set: ack_set}, _count) do
+    for word <- ack_set, <<(bit::1 <- <<word::64>>)>>, reduce: 0 do
+      owed -> owed + bit
+    end
   end
 
   defp maybe_uncompress(%Binary.MessageMetadata{compression: :NONE}, payload), do: {:ok, payload}

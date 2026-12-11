@@ -99,10 +99,10 @@ defmodule Pulsar.Consumer.Options do
       type: {:custom, __MODULE__, :validate_flow_policy, []},
       default: :auto,
       doc: """
-      What refills permits once the consumer is running. `:auto` grants `:flow_refill` whenever
-      outstanding permits reach `:flow_threshold`. A `{module, function, args}` decides for
-      itself; see `Pulsar.Consumer` for what it is passed, what it may answer, and what it
-      cannot do.
+      What refills permits once the consumer is running. `:auto` grants `:flow_refill`, plus any
+      permits a batch overdrew, whenever outstanding permits reach `:flow_threshold`. A
+      `{module, function, args}` decides for itself; see `Pulsar.Consumer` for what it is
+      passed, what it may answer, and what it cannot do.
       """
     ],
     flow_initial: [
@@ -122,7 +122,10 @@ defmodule Pulsar.Consumer.Options do
     flow_refill: [
       type: :non_neg_integer,
       default: 50,
-      doc: "Permits requested by each refill the default `:auto` policy makes."
+      doc: """
+      Permits requested by each refill the default `:auto` policy makes, on top of any a batch
+      overdrew.
+      """
     ],
     initial_position: [
       type: {:in, [:earliest, :latest]},

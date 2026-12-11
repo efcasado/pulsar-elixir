@@ -62,6 +62,25 @@ defmodule Pulsar.Integration.Reader.FlowControlTest do
     refute_granted(consumer_id)
   end
 
+  @tag telemetry_listen: [@flow_control]
+  test "pays back what a batch overdrew, without growing its window", %{topic: base_topic} do
+    topic = base_topic <> "-batches"
+    payloads = Utils.seed_batches(topic, 3, 100, client: @client)
+
+    messages =
+      topic
+      |> Pulsar.Reader.stream(client: @client, flow_permits: 50, timeout: 2_000)
+      |> Enum.to_list()
+
+    assert Enum.map(messages, & &1.payload) == payloads
+
+    consumer_id = hd(messages).raw.command.consumer_id
+
+    # Fifty up front, then two grants of fifty per batch: one pays back the fifty it overdrew.
+    for _grant <- 1..7, do: assert_granted(consumer_id, 50)
+    refute_granted(consumer_id)
+  end
+
   test "refills while assembling a chunked message wider than its window", %{topic: base_topic} do
     topic = base_topic <> "-chunked"
     payload = String.duplicate("chunked-reader-", 10)

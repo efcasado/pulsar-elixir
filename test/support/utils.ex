@@ -130,6 +130,23 @@ defmodule Pulsar.Test.Support.Utils do
     end
   end
 
+  @doc """
+  Seeds `topic` with `count` entries of `size` batched messages each, and returns their payloads.
+
+  Takes the options of `seed_topic/3`, other than `:producer_opts`.
+  """
+  def seed_batches(topic, count, size, opts) do
+    payloads = for n <- 1..(count * size), do: "Message #{n}"
+    # Sent faster than they are flushed, so that every entry carries a full batch.
+    producer_opts = [batch_enabled: true, batch_size: size, flush_interval: 30_000]
+    message_ids = seed_topic(topic, payloads, Keyword.put(opts, :producer_opts, producer_opts))
+
+    entries = message_ids |> Enum.frequencies_by(&{&1.ledgerId, &1.entryId}) |> Map.values()
+    if entries != List.duplicate(size, count), do: flunk("expected #{count} entries of #{size}, got #{inspect(entries)}")
+
+    payloads
+  end
+
   defp publish({key, payload}), do: {payload, [partition_key: key]}
   defp publish(payload), do: {payload, []}
 

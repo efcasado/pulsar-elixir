@@ -9,7 +9,7 @@ First, update the dependency:
 {:pulsar, "~> 4.0", hex: :pulsar_elixir}
 ```
 
-Leaving `:consumer_count` in configuration raises a startup error. Five changes need an explicit
+Leaving `:consumer_count` in configuration raises a startup error. Six changes need an explicit
 review even after the application starts:
 
 - Replacing a consumer with several named resources changes how you stop, wait for, and grant
@@ -22,6 +22,8 @@ review even after the application starts:
   hears about it.
 - A producer that loses its broker registers again in place, so its sends wait instead of
   failing, and one fenced off no longer takes its topic back.
+- A custom `:flow_policy` is passed a negative `:outstanding` when a batch overdraws the window,
+  so a policy that grants a fixed refill can still stall.
 
 ## 1. Remove `:consumer_count`
 
@@ -182,6 +184,28 @@ producer that had fenced it. In 4.0 it stays not ready and answers every send wi
 new producer. A dead letter producer belongs to its consumer, so stop and start the consumer
 instead.
 
+## 6. Check custom flow policies
+
+The broker sends whole entries while a consumer holds any permits and charges every message in
+them, so a batch larger than what was left overdraws the window. In 3.x the consumer counted its
+outstanding permits down to zero and no further, so it lost track of the deficit. A refill smaller
+than the deficit left the broker with no permits, and the consumer stalled. With default settings
+on both sides, a batching producer's consumer stopped after 200 messages.
+
+In 4.0 the count goes below zero. `:auto` grants `:flow_refill` plus the deficit. A custom
+`:flow_policy` is passed the negative `:outstanding`. A policy that waits for it to reach exactly
+`0` can now miss it, and one that grants a fixed refill can still stall the consumer behind a
+batching producer. Compare with `<=` and add the deficit to what it grants:
+
+```elixir
+def decide(%{outstanding: outstanding}, refill) when outstanding <= 20,
+  do: {:grant, refill - min(outstanding, 0)}
+```
+
+A caller that grants permits with `Pulsar.Consumer.send_flow/3` and counts what its consumer is
+charged, for example from the `:consumed` its policy reports, has to count below zero the same
+way.
+
 ## Final checklist
 
 - Remove every `consumer_count` option, even when its value is `1`.
@@ -197,6 +221,8 @@ instead.
 - Enable deduplication on topics where a message stored twice after a reconnection matters.
 - Stop and start a fenced-off producer, or the consumer of a fenced-off dead letter producer,
   that should ask for its topic again.
+- Make custom flow policies, and callers that count permits for `send_flow/3`, cover a negative
+  `:outstanding`.
 
 ## Where to look next
 
