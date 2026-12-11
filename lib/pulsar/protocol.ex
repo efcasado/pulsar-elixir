@@ -157,10 +157,11 @@ defmodule Pulsar.Protocol do
   Frames are length-prefixed, so reassembling one that spans TCP packets needs
   no state beyond the leftover bytes returned alongside the commands.
 
-  Halts at the first frame it cannot locate the end of, since the position in the
-  stream is then lost and the caller must discard the connection. A frame whose
-  contents are untrustworthy but whose boundaries are known is returned as
-  `{:invalid, command, bytes, validation_error}` and parsing continues.
+  Halts at the first frame it cannot locate the end of, or that does not decode,
+  since the caller must then discard the connection. A `MESSAGE` frame is returned
+  as its command and the bytes that follow it, `{command, rest}`, for the consumer
+  it names to finish with `decode_message/2`, so only its command must decode here.
+  Every other frame is decoded in full.
 
   A frame claiming more than `max_frame_size` bytes is rejected on its length
   prefix alone, before its bytes are waited for, so a desynced or absurd length
@@ -172,54 +173,73 @@ defmodule Pulsar.Protocol do
           {:ok, [term()], buffer()} | {:error, term()}
   def decode_stream(buffer, data, max_frame_size \\ default_max_frame_size())
 
+  def decode_stream(empty, data, max_frame_size) when empty in [<<>>, {<<>>, [], 0}] do
+    parse(data, [], max_frame_size)
+  end
+
   def decode_stream(head, data, max_frame_size) when is_binary(head) do
-    decode_stream({head, [], 0}, data, max_frame_size)
+    parse(head <> data, [], max_frame_size)
   end
 
   def decode_stream({head, pending, pending_size}, data, max_frame_size) do
-    parse(head, [pending, data], pending_size + byte_size(data), [], max_frame_size)
+    complete(head, pending, pending_size, data, max_frame_size)
   end
 
-  # Too little to read a length prefix. The head is at most three bytes here, so
-  # merging it with what is pending costs nothing.
-  defp parse(head, pending, pending_size, commands, max_frame_size) when byte_size(head) < 4 and pending_size > 0 do
-    parse(merge(head, pending), [], 0, commands, max_frame_size)
+  # Only the leftover frame is copied, to join its pieces. The frames after it in `data` are
+  # sub-binaries of the packet.
+  defp complete(head, _pending, 0, data, max_frame_size) when byte_size(head) < 4 do
+    missing = 4 - byte_size(head)
+
+    case data do
+      <<prefix::bytes-size(^missing), rest::binary>> -> complete(head <> prefix, [], 0, rest, max_frame_size)
+      _short -> {:ok, [], {head <> data, [], 0}}
+    end
   end
 
-  defp parse(<<total_size::32, _rest::binary>>, _pending, _pending_size, _commands, max_frame_size)
+  defp complete(<<total_size::32, _rest::binary>>, _pending, _pending_size, _data, max_frame_size)
        when total_size + 4 > max_frame_size do
     {:error, {:frame_too_large, total_size + 4}}
   end
 
-  defp parse(<<total_size::32, rest::binary>> = head, pending, pending_size, commands, max_frame_size)
-       when byte_size(rest) >= total_size do
-    frame_size = total_size + 4
-    <<frame::bytes-size(^frame_size), tail::binary>> = head
+  defp complete(<<total_size::32, _rest::binary>> = head, pending, pending_size, data, max_frame_size) do
+    missing = total_size + 4 - byte_size(head) - pending_size
 
-    case decode(frame) do
-      {:ok, command} ->
-        parse(tail, pending, pending_size, [command | commands], max_frame_size)
+    if byte_size(data) < missing do
+      {:ok, [], {head, [pending, data], pending_size + byte_size(data)}}
+    else
+      <<needed::bytes-size(^missing), rest::binary>> = data
+      frame = :erlang.iolist_to_binary([head, pending, needed])
 
-      {:invalid, _command, _bytes, _reason} = invalid ->
-        parse(tail, pending, pending_size, [invalid | commands], max_frame_size)
-
-      {:error, reason} ->
-        {:error, reason}
+      with {:ok, commands} <- decode_frame(frame, []) do
+        parse(rest, commands, max_frame_size)
+      end
     end
   end
 
-  # The packets held back add up to a whole frame, so this is the one point at
-  # which flattening them buys something.
-  defp parse(<<total_size::32, _rest::binary>> = head, pending, pending_size, commands, max_frame_size)
-       when byte_size(head) + pending_size >= total_size + 4 do
-    parse(merge(head, pending), [], 0, commands, max_frame_size)
+  defp parse(<<total_size::32, _rest::binary>>, _commands, max_frame_size) when total_size + 4 > max_frame_size do
+    {:error, {:frame_too_large, total_size + 4}}
   end
 
-  defp parse(head, pending, pending_size, commands, _max_frame_size) do
-    {:ok, Enum.reverse(commands), {head, pending, pending_size}}
+  defp parse(<<total_size::32, rest::binary>> = data, commands, max_frame_size) when byte_size(rest) >= total_size do
+    frame_size = total_size + 4
+    <<frame::bytes-size(^frame_size), tail::binary>> = data
+
+    with {:ok, commands} <- decode_frame(frame, commands) do
+      parse(tail, commands, max_frame_size)
+    end
   end
 
-  defp merge(head, pending), do: :erlang.iolist_to_binary([head | pending])
+  defp parse(head, commands, _max_frame_size), do: {:ok, Enum.reverse(commands), {head, [], 0}}
+
+  defp decode_frame(<<_total_size::32, size::32, command::bytes-size(size), rest::binary>>, commands) do
+    case decode_command(command) do
+      {:ok, %Binary.CommandMessage{} = message} -> {:ok, [{message, rest} | commands]}
+      {:ok, command} -> with {:ok, decoded} <- decode_sections(command, rest), do: {:ok, [decoded | commands]}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp decode_frame(_frame, _commands), do: {:error, :malformed_frame}
 
   @doc """
   Decodes a single complete frame.
@@ -241,35 +261,41 @@ defmodule Pulsar.Protocol do
   def decode(frame)
 
   def decode(<<_total_size::32, size::32, command::bytes-size(size), rest::binary>>) do
-    decode_sections(command, rest)
+    with {:ok, command} <- decode_command(command), do: decode_sections(command, rest)
   end
 
   def decode(_frame), do: {:error, :malformed_frame}
 
-  defp decode_sections(command, <<>>) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      command_only(decoded_command)
-    end
-  end
+  @doc """
+  Decodes what follows the command of a `MESSAGE` frame, as `decode_stream/3` returns it.
+
+  Returns what `decode/1` returns for the whole frame: `{:ok, {command, metadata, payload,
+  broker_metadata}}`, or `{:invalid, command, bytes, validation_error}` for contents that
+  cannot be trusted. Never raises.
+  """
+  @spec decode_message(Binary.CommandMessage.t(), binary()) ::
+          {:ok, {Binary.CommandMessage.t(), Binary.MessageMetadata.t(), binary(), Binary.BrokerEntryMetadata.t() | nil}}
+          | {:invalid, Binary.CommandMessage.t(), binary(), atom()}
+  def decode_message(%Binary.CommandMessage{} = command, rest), do: decode_sections(command, rest)
+
+  # Every other command is complete on its own, but a MESSAGE is an envelope: one
+  # that stops at the command has lost what it was carrying.
+  defp decode_sections(%Binary.CommandMessage{} = command, <<>>), do: {:invalid, command, <<>>, :malformed_frame}
+  defp decode_sections(command, <<>>), do: {:ok, command}
 
   defp decode_sections(
          command,
          <<@magic_broker_entry_metadata::16, size::32, broker_metadata::bytes-size(size), rest::binary>>
        ) do
-    decode_message(command, rest, broker_metadata)
+    decode_checksummed(command, rest, broker_metadata)
   end
 
-  defp decode_sections(command, rest), do: decode_message(command, rest, nil)
-  # Every other command is complete on its own, but a MESSAGE is an envelope: one
-  # that stops at the command has lost what it was carrying.
-  defp command_only(%Binary.CommandMessage{} = command), do: {:invalid, command, <<>>, :malformed_frame}
-  defp command_only(command), do: {:ok, command}
+  defp decode_sections(command, rest), do: decode_checksummed(command, rest, nil)
 
   # The checksummed region is everything following the checksum field, which is
   # also exactly the metadata size, metadata and payload. The broker entry
   # metadata lies outside it, so it is left undecoded until the checksum passes.
-  defp decode_message(command, <<@magic_crc32c::16, checksum::32, checksummed::binary>>, broker_metadata) do
+  defp decode_checksummed(command, <<@magic_crc32c::16, checksum::32, checksummed::binary>>, broker_metadata) do
     if :crc32cer.nif(checksummed) == checksum do
       decode_message_parts(command, checksummed, broker_metadata)
     else
@@ -278,7 +304,7 @@ defmodule Pulsar.Protocol do
   end
 
   # No magic number, so no checksum to verify against.
-  defp decode_message(command, rest, broker_metadata) do
+  defp decode_checksummed(command, rest, broker_metadata) do
     decode_message_parts(command, rest, broker_metadata)
   end
 
@@ -287,18 +313,15 @@ defmodule Pulsar.Protocol do
          <<metadata_size::32, metadata::bytes-size(metadata_size), payload::binary>>,
          broker_metadata
        ) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      case {decode_message_metadata(metadata), decode_broker_entry_metadata(broker_metadata)} do
-        {{:ok, decoded_metadata}, {:ok, broker_entry_metadata}} ->
-          {:ok, {decoded_command, decoded_metadata, payload, broker_entry_metadata}}
+    case {decode_message_metadata(metadata), decode_broker_entry_metadata(broker_metadata)} do
+      {{:ok, decoded_metadata}, {:ok, broker_entry_metadata}} ->
+        {:ok, {command, decoded_metadata, payload, broker_entry_metadata}}
 
-        {{:error, reason}, _} ->
-          flag_invalid(decoded_command, payload, reason)
+      {{:error, reason}, _} ->
+        invalid(command, payload, reason)
 
-        {_, {:error, reason}} ->
-          flag_invalid(decoded_command, payload, reason)
-      end
+      {_, {:error, reason}} ->
+        invalid(command, payload, reason)
     end
   end
 
@@ -310,17 +333,14 @@ defmodule Pulsar.Protocol do
   defp payload_of(<<metadata_size::32, _metadata::bytes-size(metadata_size), payload::binary>>), do: payload
   defp payload_of(bytes), do: bytes
 
-  # The command region is never covered by the checksum, so it still names the
+  # The command region is never covered by the checksum, so a MESSAGE still names the
   # consumer even when nothing after it can be trusted.
-  defp invalid(command, bytes, reason) do
-    with {:ok, base_command} <- decode_base_command(command),
-         {:ok, decoded_command} <- command_from_type(base_command) do
-      flag_invalid(decoded_command, bytes, reason)
-    end
-  end
+  defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
+  defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  defp flag_invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
-  defp flag_invalid(_command, _bytes, reason), do: {:error, reason}
+  defp decode_command(binary) do
+    with {:ok, base_command} <- decode_base_command(binary), do: command_from_type(base_command)
+  end
 
   defp decode_base_command(binary), do: decode_protobuf(Binary.BaseCommand, binary, :malformed_command)
 
@@ -331,10 +351,13 @@ defmodule Pulsar.Protocol do
 
   defp decode_message_metadata(binary) do
     with {:ok, metadata} <- decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata) do
-      count = if batch_count_present?(binary), do: metadata.num_messages_in_batch, else: 0
-      {:ok, %{metadata | num_messages_in_batch: count}}
+      {:ok, %{metadata | num_messages_in_batch: batch_count(metadata.num_messages_in_batch, binary)}}
     end
   end
+
+  # An absent count decodes as its declared default of 1, so only a 1 can have been absent.
+  defp batch_count(1, binary), do: if(batch_count_present?(binary), do: 1, else: 0)
+  defp batch_count(count, _binary), do: count
 
   defp batch_count_present?(binary) do
     # Decode against an empty schema so every raw field is retained as unknown. This recovers

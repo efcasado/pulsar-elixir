@@ -4,8 +4,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.DeadLetter
+  alias Pulsar.Consumer.Decoder
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.Flow
 
   defmodule Callback do
@@ -90,7 +92,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     test "an invalid-message callback can acknowledge and stop" do
       state = worker_state(%{"invalid" => {:stop, :normal}})
       command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id()}
-      delivery = {:broker_message, {:invalid, command, "invalid", :checksum_mismatch}}
+      delivery = {:broker_message, Delivery.corrupt(command, "invalid")}
 
       assert {:stop, :normal, _state} = Worker.handle_info(delivery, state)
       assert_received {:delivered, "invalid"}
@@ -101,7 +103,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     test "an invalid-message callback can opt into redelivery" do
       state = worker_state(%{"invalid" => :nack}, redelivery_interval: 100)
       command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id()}
-      delivery = {:broker_message, {:invalid, command, "invalid", :checksum_mismatch}}
+      delivery = {:broker_message, Delivery.corrupt(command, "invalid")}
 
       assert {:noreply, state} = Worker.handle_info(delivery, state)
       assert_received {:delivered, "invalid"}
@@ -111,14 +113,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "does not invent a wire validation error for an unknown high-level reason" do
-      state = worker_state(%{})
-      command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id()}
-      delivery = {:broker_message, {:invalid, command, "invalid", :future_validation_error}}
-
-      assert {:noreply, _state} = Worker.handle_info(delivery, state)
-      assert_received {:delivered, "invalid"}
-      assert [ack] = acks()
-      assert ack.validation_error == nil
+      assert Decoder.wire_validation_error(%Pulsar.Message{validation_error: :future_validation_error}) == nil
     end
 
     test "acknowledges the entry once, after the last message in it is acked" do
@@ -691,7 +686,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       |> Enum.map(fn {payload, index} -> encode_single_message(payload, index in compacted_out) end)
       |> :erlang.iolist_to_binary()
 
-    Worker.handle_info({:broker_message, {command, metadata, payload, nil}}, state)
+    Worker.handle_info({:broker_message, Delivery.message(command, metadata, payload)}, state)
   end
 
   defp deliver_unbatched(state, payload, opts \\ []) do
@@ -707,7 +702,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       num_messages_in_batch: 0
     }
 
-    {:noreply, new_state} = Worker.handle_info({:broker_message, {command, metadata, payload, nil}}, state)
+    {:noreply, new_state} = Worker.handle_info({:broker_message, Delivery.message(command, metadata, payload)}, state)
     new_state
   end
 
@@ -755,7 +750,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
   defp receive_commands(acc \\ []) do
     receive do
-      {:"$gen_cast", {:send_command, command}} -> receive_commands([command | acc])
+      {:"$gen_cast", {:send_frame, frame}} ->
+        {:ok, command} = Pulsar.Protocol.decode(frame)
+        receive_commands([command | acc])
     after
       0 -> Enum.reverse(acc)
     end

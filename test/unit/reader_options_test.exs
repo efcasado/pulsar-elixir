@@ -14,6 +14,7 @@ defmodule Pulsar.ReaderOptionsTest do
     assert_raise NimbleOptions.ValidationError, ~r/:timeout/, fn -> start(timeout: :soon) end
     assert_raise NimbleOptions.ValidationError, ~r/:startup_timeout/, fn -> start(startup_timeout: :soon) end
     assert_raise NimbleOptions.ValidationError, ~r/:flow_permits/, fn -> start(flow_permits: 0) end
+    assert_raise NimbleOptions.ValidationError, ~r/:flow_permits/, fn -> start(flow_permits: 2_147_483_648) end
     assert_raise NimbleOptions.ValidationError, ~r/:start_message_id/, fn -> start(start_message_id: 1) end
   end
 

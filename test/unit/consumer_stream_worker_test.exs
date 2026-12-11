@@ -5,7 +5,9 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Callback
   alias Pulsar.Consumer.StreamWorker
+  alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.Delivery
 
   @key_shared_buckets [%Binary.IntRange{start: 0, end: 0xFFFF}]
 
@@ -92,8 +94,10 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       assert {:noreply, %{flow_outstanding_permits: 50}} = StreamWorker.handle_info(delivery, state)
       assert_received {:handled, "one"}
       assert_received {:handled, "two"}
-      assert_received {:"$gen_cast", {:send_ack_with_receipt, _from, %{ack_type: :Cumulative}}}
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 50}}}
+      assert_received {:"$gen_cast", {:send_ack_with_receipt, _from, _request_id, ack}}
+      assert {:ok, %Binary.CommandAck{ack_type: :Cumulative}} = Protocol.decode(ack)
+      assert_received {:"$gen_cast", {:send_frame, flow}}
+      assert {:ok, %Binary.CommandFlow{messagePermits: 50}} = Protocol.decode(flow)
     end
 
     test "stops at a callback failure before acknowledging a later message of the batch, acknowledging cumulatively" do
@@ -102,7 +106,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
       assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} = StreamWorker.handle_info(delivery, state)
       refute_received {:handled, _payload}
-      refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _command}}
+      refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _request_id, _frame}}
     end
 
     test "stops at a callback failure before acknowledging a later message of the batch, acknowledging individually" do
@@ -111,7 +115,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
       assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} = StreamWorker.handle_info(delivery, state)
       refute_received {:handled, _payload}
-      refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _command}}
+      refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _request_id, _frame}}
     end
   end
 
@@ -127,6 +131,29 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
       assert_received {:continued, :release}
     end
+  end
+
+  test "acknowledges a corrupt delivery with a receipt, which a drain waits for" do
+    state = worker_state(acks: Ack.new(ack_type: :individual))
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
+
+    assert {:noreply, state} = StreamWorker.handle_info({:broker_message, Delivery.corrupt(command, "corrupt")}, state)
+    assert_received {:"$gen_cast", {:send_ack_with_receipt, {_pid, ref}, _request_id, frame}}
+    assert {:ok, %Binary.CommandAck{validation_error: :ChecksumMismatch}} = Protocol.decode(frame)
+
+    assert {:noreply, %{phase: :draining} = state, :infinity} = assignment(:revoked, state)
+    receipt = {:ok, %Binary.CommandAckResponse{}}
+    assert {:noreply, _state, {:continue, :release}} = StreamWorker.handle_info({ref, receipt}, state)
+  end
+
+  test "stops when an acknowledgement cannot be sent" do
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    state = worker_state(acks: Ack.new(ack_type: :individual), pending: pending_deliveries([unencodable]))
+
+    assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [unencodable]}, self(), state)
+    assert_received {ref, {:error, %Protobuf.EncodeError{}} = refusal}
+
+    assert {:stop, {:stream_ack_failed, ^refusal}, _state} = StreamWorker.handle_info({ref, refusal}, state)
   end
 
   describe "a draining worker" do
@@ -147,12 +174,14 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       refute_received {:handled, _payload}
 
       assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [first]}, self(), state)
-      assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, first_ref}, command}}
+      assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, first_ref}, request_id, frame}}
+      assert {:ok, %Binary.CommandAck{request_id: ^request_id} = command} = Protocol.decode(frame)
       assert command.ack_type == :Individual
       assert Enum.sort(command.message_id) == [first, second]
 
       assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [third]}, self(), state)
-      assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, second_ref}, %{message_id: [^third]}}}
+      assert_receive {:"$gen_cast", {:send_ack_with_receipt, {_pid, second_ref}, _request_id, frame}}
+      assert {:ok, %Binary.CommandAck{message_id: [^third]}} = Protocol.decode(frame)
 
       receipt = {:ok, %Binary.CommandAckResponse{}}
       assert {:noreply, state, :infinity} = StreamWorker.handle_info({first_ref, receipt}, state)
@@ -259,7 +288,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       struct(Binary.MessageMetadata, [producer_name: "p", compression: :NONE, num_messages_in_batch: 0] ++ metadata)
 
     command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
-    {:broker_message, {command, metadata, IO.iodata_to_binary(payload), nil}}
+    {:broker_message, Delivery.message(command, metadata, IO.iodata_to_binary(payload))}
   end
 
   defp batch_payload(payloads) do

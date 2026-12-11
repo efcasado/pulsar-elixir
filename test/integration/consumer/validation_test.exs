@@ -2,6 +2,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
   use Pulsar.Test.Case, async: true
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.Delivery
 
   @consumer_callback Pulsar.Test.Support.DummyConsumer
 
@@ -53,7 +54,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
     on_exit(fn -> Pulsar.Consumer.stop(group_pid) end)
 
     command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 9, entryId: 9}}
-    send(consumer, {:broker_message, {:invalid, command, <<255>>, :checksum_mismatch}})
+    send(consumer, {:broker_message, Delivery.corrupt(command, <<255>>)})
 
     # handle_message/2 can trust what it is given, so it is never called for this.
     refute_receive {:handled, _message}, 500
@@ -67,7 +68,7 @@ defmodule Pulsar.Integration.Consumer.ValidationTest do
       message_id: %Binary.MessageIdData{ledgerId: 2, entryId: 2}
     }
 
-    send(ctx.consumer, {:broker_message, {:invalid, command, <<0>>, :malformed_message_metadata}})
+    send(ctx.consumer, {:broker_message, Delivery.malformed_metadata(command, <<0>>)})
 
     # Reaching the callback means the ack went out. Had the broker rejected the
     # validation error on it, it would have closed the connection.
