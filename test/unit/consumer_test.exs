@@ -103,9 +103,11 @@ defmodule Pulsar.ConsumerTest do
       assert Consumer.stop(:missing, opts) == {:error, :not_found}
     end
 
-    test "requires a positive permit count for pids and names" do
-      assert_raise FunctionClauseError, fn -> Consumer.send_flow(self(), 0) end
-      assert_raise FunctionClauseError, fn -> Consumer.send_flow(:consumer, 0) end
+    test "requires a permit count the broker accepts for pids and names" do
+      for permits <- [0, 2_147_483_648] do
+        assert_raise FunctionClauseError, fn -> Consumer.send_flow(self(), permits) end
+        assert_raise FunctionClauseError, fn -> Consumer.send_flow(:consumer, permits) end
+      end
     end
 
     test "returns an error for a stale worker pid" do

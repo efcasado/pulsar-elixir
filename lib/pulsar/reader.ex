@@ -104,9 +104,9 @@ defmodule Pulsar.Reader do
       doc: "Read only the latest value per key from a compacted topic."
     ],
     flow_permits: [
-      type: :pos_integer,
+      type: {:in, 1..0x7FFFFFFF},
       default: 100,
-      doc: "Messages to request from the broker at a time."
+      doc: "Messages to request from the broker at a time, at most 2,147,483,647."
     ],
     timeout: [
       type: :timeout,

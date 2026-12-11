@@ -754,9 +754,6 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
   defp receive_commands(acc \\ []) do
     receive do
-      {:"$gen_cast", {:send_command, command}} ->
-        receive_commands([command | acc])
-
       {:"$gen_cast", {:send_frame, frame}} ->
         {:ok, command} = Pulsar.Protocol.decode(frame)
         receive_commands([command | acc])

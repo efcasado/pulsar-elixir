@@ -65,36 +65,15 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   @impl true
-  def handle_call(
-        {:send_request, %Binary.CommandProducer{} = command},
-        _from,
-        %{create: {:error, _reason} = refusal} = state
-      ) do
-    send(state.notify_pid, {:broker_request, command})
-    {:reply, refusal, state}
-  end
-
-  def handle_call({:send_request, %module{} = command}, _from, state) when is_map_key(state.requests, module) do
-    send(state.notify_pid, {:broker_request, command})
-    {:reply, Map.fetch!(state.requests, module), state}
-  end
-
-  # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.
-  # The receipts it holds reach the caller ahead of the answer, as a connection forwards those of a
-  # producer's pending writes before the broker answers its close.
-  def handle_call({:send_request, command}, {caller, _tag}, state) do
-    send(state.notify_pid, {:broker_request, command})
-    for receipt <- Enum.reverse(state.receipts), do: send(caller, receipt)
-    {:reply, {:ok, :sent}, %{state | receipts: []}}
+  def handle_call({:send_request, _request_id, frame}, from, state) do
+    {:ok, command} = Protocol.decode(frame)
+    answer(command, from, state)
   end
 
   def handle_call({:open_scalable_session, _owner, _id, _command, _deadline} = request, _from, state) do
     send(state.notify_pid, {:broker_call, request})
     {:noreply, state}
   end
-
-  def handle_call({:lookup_topic, _topic, _authoritative}, _from, state),
-    do: {:reply, {:ok, %Binary.CommandLookupTopicResponse{response: :Connect, brokerServiceUrl: @url}}, state}
 
   def handle_call({:register_producer, producer_id, _pid}, _from, state) do
     send(state.notify_pid, {:broker_call, {:register_producer, producer_id}})
@@ -110,6 +89,28 @@ defmodule Pulsar.Test.Support.BrokerStub do
       send(state.notify_pid, {:published, frame})
       {:reply, :ok, state}
     end
+  end
+
+  defp answer(%Binary.CommandLookupTopic{}, _from, state),
+    do: {:reply, {:ok, %Binary.CommandLookupTopicResponse{response: :Connect, brokerServiceUrl: @url}}, state}
+
+  defp answer(%Binary.CommandProducer{} = command, _from, %{create: {:error, _reason} = refusal} = state) do
+    send(state.notify_pid, {:broker_request, command})
+    {:reply, refusal, state}
+  end
+
+  defp answer(%module{} = command, _from, state) when is_map_key(state.requests, module) do
+    send(state.notify_pid, {:broker_request, command})
+    {:reply, Map.fetch!(state.requests, module), state}
+  end
+
+  # A request, such as the CloseProducer a sealed segment's producer sends; the test hears of it.
+  # The receipts it holds reach the caller ahead of the answer, as a connection forwards those of a
+  # producer's pending writes before the broker answers its close.
+  defp answer(command, {caller, _tag}, state) do
+    send(state.notify_pid, {:broker_request, command})
+    for receipt <- Enum.reverse(state.receipts), do: send(caller, receipt)
+    {:reply, {:ok, :sent}, %{state | receipts: []}}
   end
 
   # A receipt sent to it is one still on its way, held until the next request.

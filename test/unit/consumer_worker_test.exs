@@ -121,6 +121,19 @@ defmodule Pulsar.Consumer.WorkerTest do
     ack
   end
 
+  defp sent_flow do
+    assert_received {:"$gen_cast", {:send_frame, frame}}
+
+    case Pulsar.Protocol.decode(frame) do
+      {:ok, %Binary.CommandAck{}} ->
+        sent_flow()
+
+      {:ok, %Binary.CommandFlow{} = flow} ->
+        assert Pulsar.Protocol.encode(flow) == frame
+        flow
+    end
+  end
+
   defp compress(:ZLIB, payload), do: :zlib.compress(payload)
   defp compress(:LZ4, payload), do: NimbleLZ4.compress(payload)
   defp compress(:ZSTD, payload), do: IO.iodata_to_binary(:zstd.compress(payload))
@@ -389,7 +402,7 @@ defmodule Pulsar.Consumer.WorkerTest do
     test "are paid back with the next automatic refill, so the broker holds permits again", ctx do
       {:noreply, state} = Worker.handle_info(ctx.delivery, ctx.state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 130}}}
+      assert %Binary.CommandFlow{messagePermits: 130} = sent_flow()
       assert state.flow_outstanding_permits == 50
     end
 
@@ -399,7 +412,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       {:noreply, state} = Worker.handle_info(ctx.delivery, state)
 
       assert_received {:permits, %{consumed: 100, outstanding: -80}}
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert %Binary.CommandFlow{messagePermits: 10} = sent_flow()
       assert state.flow_outstanding_permits == -70
     end
 
@@ -409,7 +422,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:reply, :ok, state} = Worker.handle_call({:send_flow, 10}, {self(), make_ref()}, state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert %Binary.CommandFlow{messagePermits: 10} = sent_flow()
       assert state.flow_outstanding_permits == -70
     end
 
@@ -418,7 +431,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:noreply, _state} = Worker.handle_info(ctx.delivery, state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 2_147_483_647}}}
+      assert %Binary.CommandFlow{messagePermits: 2_147_483_647} = sent_flow()
     end
   end
 
@@ -1041,7 +1054,8 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:noreply, state} = Worker.handle_info({:broker_message, incomplete_delivery}, state)
       assert state.flow_outstanding_permits == 98
-      refute_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{}}}
+      assert %Binary.CommandAck{} = sent_ack()
+      refute_received {:"$gen_cast", {:send_frame, _flow}}
     end
 
     test "is left alone while it still has time", ctx do
@@ -1064,9 +1078,24 @@ defmodule Pulsar.Consumer.WorkerTest do
     refute_received {:"$gen_cast", {:send_frame, _frame}}
   end
 
-  test "leaves the connection to refuse flow permits that cannot be encoded" do
-    assert {:reply, :ok, _state} = Worker.handle_call({:send_flow, 4_294_967_296}, :from, reporting_state())
-    assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 4_294_967_296}}}
+  test "logs a redelivery request it cannot encode and keeps running" do
+    state = %{reporting_state() | redelivery_interval: 60_000}
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    assert {:reply, :ok, state} = Worker.handle_call({:nack, [unencodable]}, :from, state)
+
+    log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(:trigger_redelivery, state) end)
+
+    assert log =~ "Failed to send command"
+    refute_received {:"$gen_cast", {:send_frame, _redelivery}}
+  end
+
+  test "grants nothing when its flow policy asks for more permits than the broker accepts in one grant" do
+    state = %{reporting_state() | flow_policy: {Flow, :grant_fixed, [self(), 2_147_483_648]}}
+
+    log = capture_log(fn -> assert Pulsar.Consumer.Flow.refill(state, 1) == state end)
+
+    assert log =~ "Unexpected flow policy result"
+    refute_received {:"$gen_cast", {:send_frame, _flow}}
   end
 
   describe "reaching the end of a terminated topic" do
