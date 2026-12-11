@@ -691,6 +691,18 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
+  def handle_info(
+        {:broker_message, %Binary.CommandError{request_id: request_id} = error},
+        %__MODULE__{registration_request_id: request_id, ready: false} = state
+      ) do
+    Pulsar.Broker.forget_producer(state.broker_pid, state.producer_id)
+    Process.demonitor(state.broker_monitor, [:flush])
+    state = %{state | broker_pid: nil, broker_monitor: nil, registration_request_id: nil}
+    register_failed(state, {error.error, error.message}, 0)
+  end
+
+  def handle_info({:broker_message, %Binary.CommandError{}}, state), do: {:noreply, state}
+
   # The connection is still up, so it is told to forget the producer it closed.
   def handle_info(
         {:broker_message, %Binary.CommandCloseProducer{}, broker_pid},
@@ -847,7 +859,15 @@ defmodule Pulsar.Producer.Worker do
       Map.put(producer_metadata(state), :reason, reason)
     )
 
-    state = %{state | broker_pid: nil, broker_monitor: nil, ready: false, reconnecting: true}
+    state = %{
+      state
+      | broker_pid: nil,
+        broker_monitor: nil,
+        registration_request_id: nil,
+        ready: false,
+        reconnecting: true
+    }
+
     {:noreply, state, {:continue, :register_producer}}
   end
 

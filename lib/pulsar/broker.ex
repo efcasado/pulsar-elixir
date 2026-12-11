@@ -764,10 +764,19 @@ defmodule Pulsar.Broker do
     {:keep_state, new_broker}
   end
 
+  # The broker can still drop a WaitForExclusive producer it has queued, as a fencing producer
+  # does, with an error for the request its first CommandProducerSuccess answered. As for that
+  # producer's second CommandProducerSuccess, every producer on this connection is sent it.
   defp handle_command(%Binary.CommandError{request_id: request_id} = error, broker) do
-    reply = {:error, {error.error, error.message}}
-    new_broker = reply_to_request(broker, request_id, reply)
-    {:keep_state, new_broker}
+    if Map.has_key?(broker.requests, request_id) do
+      new_broker = reply_to_request(broker, request_id, {:error, {error.error, error.message}})
+      {:keep_state, new_broker}
+    else
+      for {_id, {:producer, producer_pid, _monitor}} <- broker.registrations,
+          do: send(producer_pid, {:broker_message, error})
+
+      :keep_state_and_data
+    end
   end
 
   defp handle_command(%Binary.CommandSuccess{request_id: request_id} = success, broker) do

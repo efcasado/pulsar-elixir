@@ -384,6 +384,14 @@ defmodule Pulsar.BrokerTest do
     assert log =~ "No requester found for request 12345"
   end
 
+  test "hands an error for an answered request to its producers" do
+    broker = %Broker{registrations: %{3 => {:producer, self(), make_ref()}}}
+    error = %Proto.CommandError{request_id: 12_345, error: :ProducerFenced, message: "Fenced out"}
+
+    assert :keep_state_and_data = Broker.connected(:internal, {:command, error}, broker)
+    assert_received {:broker_message, ^error}
+  end
+
   test "tells a producer which connection forwards its send error" do
     broker = %Broker{registrations: %{3 => {:producer, self(), make_ref()}}}
     error = %Proto.CommandSendError{producer_id: 3, sequence_id: 1, error: :PersistenceError}

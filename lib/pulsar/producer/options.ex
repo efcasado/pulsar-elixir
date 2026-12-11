@@ -44,9 +44,10 @@ defmodule Pulsar.Producer.Options do
       doc: """
       How the topic is shared with other producers. `:shared` allows several.
       `:exclusive` is refused while another producer is connected, and asks again with backoff.
-      `:wait_for_exclusive` queues until the topic is free, and `:exclusive_with_fencing` evicts
-      whoever holds it. A producer the broker fences off because a newer one has had the topic
-      since fails every send and stops asking for the topic.
+      `:wait_for_exclusive` queues until the topic is free, and queues again when a fencing
+      producer clears the queue. `:exclusive_with_fencing` evicts whoever holds it. A producer the
+      broker fences off because a newer one has had the topic since fails every send and stops
+      asking for the topic.
       """
     ],
     compression: [
