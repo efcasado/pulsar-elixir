@@ -188,6 +188,10 @@ Before handing off integration test changes, run the relevant integration direct
 the focused test. Isolated runs can miss randomized test-order dependencies and state retained
 by `setup_all`.
 
+For a change that could affect throughput, such as to `Pulsar.Broker`, `Pulsar.Protocol`, or the
+consumer workers, run the relevant benchmark on the base and on the branch, compare them, and
+record a significant difference, as [bench/README.md](bench/README.md) describes.
+
 Add or update tests for behavioral changes, written as
 [Writing tests](CONTRIBUTING.md#writing-tests) describes. Prefer externally observable behavior
 over internal tree assertions unless the tree itself is the behavior under test. For OTP and
@@ -209,7 +213,7 @@ not its replacement's readiness.
 - `test/unit/` contains isolated tests; `test/integration/` exercises real Pulsar services.
 - `test/support/` contains test-only helpers.
 - `examples/` contains example applications and usage.
-- `bench/` contains benchmarks.
+- `bench/` contains benchmarks and how to compare a change with its base.
 
 Keep this file focused on contributor and agent instructions. If ownership or lifecycle semantics
 change, update `docs/architecture.md` and retain only the corresponding high-level invariant here.
