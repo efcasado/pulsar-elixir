@@ -189,8 +189,8 @@ the focused test. Isolated runs can miss randomized test-order dependencies and 
 by `setup_all`.
 
 For a change that could affect throughput, such as to `Pulsar.Broker`, `Pulsar.Protocol`, or the
-consumer workers, run the relevant benchmark on the base and on the branch and compare them, as
-[bench/README.md](bench/README.md#comparing-a-change-with-its-base) describes.
+consumer workers, run the relevant benchmark on the base and on the branch, compare them, and
+record a significant difference, as [bench/README.md](bench/README.md) describes.
 
 Add or update tests for behavioral changes, written as
 [Writing tests](CONTRIBUTING.md#writing-tests) describes. Prefer externally observable behavior

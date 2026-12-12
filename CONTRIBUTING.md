@@ -148,7 +148,9 @@ and stop Pulsar. To run all integration tests, use
 
 For a change that could affect throughput, such as to `Pulsar.Broker`, `Pulsar.Protocol`, or the
 consumer workers, run the relevant benchmark on its base and on the branch and compare them, as
-[bench/README.md](bench/README.md#comparing-a-change-with-its-base) describes.
+[bench/README.md](bench/README.md#comparing-a-change-with-its-base) describes. If they differ by
+more than the variation the latest results entry records, add an entry as
+[Recording results](bench/README.md#recording-results) describes.
 
 For changes to published documentation, run `mix docs` and check the generated pages and links.
 
