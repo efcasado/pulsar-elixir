@@ -1,5 +1,110 @@
 # Changelog
 
+## [4.0.0](https://github.com/efcasado/pulsar-elixir/compare/v3.3.1...v4.0.0) (2026-12-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **consumer:** a dead letter producer's broker name drops -atom or -string, as in orders-dead-letter-producer-<id>-1. An atom and a string with the same text give the same name, so two consumers named that way under one client cannot share a dead letter topic.
+* **producer:** keep topic epochs per worker rather than per client ([#331](https://github.com/efcasado/pulsar-elixir/issues/331))
+* a resource the broker refuses no longer exits. Code that waited for its root or client to go down must call await_ready/2 with a timeout instead, which returns
+* consumer_count is no longer a supported consumer option.
+
+### Features
+
+* **consumer:** add scalable stream consumers ([#262](https://github.com/efcasado/pulsar-elixir/issues/262)) ([4a1deec](https://github.com/efcasado/pulsar-elixir/commit/4a1deecfd2e30bcad37c8bc374cb4abf3d55cb14))
+* **consumer:** consume regular topics through the scalable path ([#304](https://github.com/efcasado/pulsar-elixir/issues/304)) ([82f7840](https://github.com/efcasado/pulsar-elixir/commit/82f7840b431479bde927d7609e11620c6412cab2))
+* **consumer:** consume scalable topics with Pulsar.QueueConsumer ([#258](https://github.com/efcasado/pulsar-elixir/issues/258)) ([9a7380a](https://github.com/efcasado/pulsar-elixir/commit/9a7380a514091141a5c67a8f0eb07937046d9100))
+* **consumer:** dead letter topics for queue consumers and scalable topics ([#312](https://github.com/efcasado/pulsar-elixir/issues/312)) ([19d453a](https://github.com/efcasado/pulsar-elixir/commit/19d453adef4ea0892bd2f9e17a1b00ffc6b7aca9))
+* **producer:** batch scalable topics by entry bucket ([#278](https://github.com/efcasado/pulsar-elixir/issues/278)) ([a9d0c6a](https://github.com/efcasado/pulsar-elixir/commit/a9d0c6a29cb3bea45ede7b09cb1d43b64003f543))
+* **producer:** bound a batch by bytes, not only by message count ([#281](https://github.com/efcasado/pulsar-elixir/issues/281)) ([bdf452f](https://github.com/efcasado/pulsar-elixir/commit/bdf452f15db77059537f13baa180fa62ec4d77e2))
+* **producer:** keep unacknowledged sends across a broker disconnect ([#269](https://github.com/efcasado/pulsar-elixir/issues/269)) ([69a298d](https://github.com/efcasado/pulsar-elixir/commit/69a298de330776fc27e0c43c5383ae5b7b42628d))
+* **producer:** publish to regular topics through the scalable path ([#307](https://github.com/efcasado/pulsar-elixir/issues/307)) ([1cbbfde](https://github.com/efcasado/pulsar-elixir/commit/1cbbfdea05905a04201645ceb7d395cb25d8d8c2))
+* **producer:** publish to scalable topics ([#270](https://github.com/efcasado/pulsar-elixir/issues/270)) ([ef958d7](https://github.com/efcasado/pulsar-elixir/commit/ef958d7cd43e89212796237d83b05cb2d907f787))
+* **topology:** report reconciliation for scalable producers and stream consumers ([#298](https://github.com/efcasado/pulsar-elixir/issues/298)) ([4dae791](https://github.com/efcasado/pulsar-elixir/commit/4dae791ba793f66f737f8a0ef20576566fad44c0))
+
+
+### Bug Fixes
+
+* **broker:** leave no scalable session behind when its open times out ([#335](https://github.com/efcasado/pulsar-elixir/issues/335)) ([285c315](https://github.com/efcasado/pulsar-elixir/commit/285c315425b803c0afdd9d536f8ec40b0b9ac93d))
+* **consumer:** batch index acks over-count messages acked in one call ([#355](https://github.com/efcasado/pulsar-elixir/issues/355)) ([77a0fab](https://github.com/efcasado/pulsar-elixir/commit/77a0fab0d7911189058836ad61d5ec60108d4732))
+* **consumer:** consumer stalls when a batch exceeds its flow refill ([#354](https://github.com/efcasado/pulsar-elixir/issues/354)) ([2e3b179](https://github.com/efcasado/pulsar-elixir/commit/2e3b1798fe4ee803f1fde182c7f7cbd2c675befd))
+* **consumer:** find the dead letter producer without asking the root ([#313](https://github.com/efcasado/pulsar-elixir/issues/313)) ([b94620f](https://github.com/efcasado/pulsar-elixir/commit/b94620f96f97052d101f09bbbe4f3711aca75dad))
+* **consumer:** hand a callback's {:continue, term} to handle_continue/2 ([#329](https://github.com/efcasado/pulsar-elixir/issues/329)) ([c6bb23c](https://github.com/efcasado/pulsar-elixir/commit/c6bb23c924d83add7d412bf3f7a692321d8f0523))
+* **consumer:** handle worker exits during manual acknowledgement ([#261](https://github.com/efcasado/pulsar-elixir/issues/261)) ([ff90f0a](https://github.com/efcasado/pulsar-elixir/commit/ff90f0afb464ab25d0b89bc25dcdc4786c038c7b))
+* **consumer:** read a batched message's keys and properties from it alone ([#280](https://github.com/efcasado/pulsar-elixir/issues/280)) ([9af09ac](https://github.com/efcasado/pulsar-elixir/commit/9af09acc2ecebd6103cf0cff7fa2a66b9d4af8a4))
+* **consumer:** seek a durable subscription once ([#286](https://github.com/efcasado/pulsar-elixir/issues/286)) ([10e4eca](https://github.com/efcasado/pulsar-elixir/commit/10e4eca3753861befa9ebb1248ac8996979b4422))
+* **consumer:** worker exits when the broker refuses a seek ([#352](https://github.com/efcasado/pulsar-elixir/issues/352)) ([251608b](https://github.com/efcasado/pulsar-elixir/commit/251608b4c44927afe8dfda06f6f6c256b96910c4))
+* **producer:** answer a batch's callers when the broker reports a send error for it ([#283](https://github.com/efcasado/pulsar-elixir/issues/283)) ([7438b09](https://github.com/efcasado/pulsar-elixir/commit/7438b09de23b7825ef57f2789f4c9d50c94e1aca))
+* **producer:** ask again when the broker drops a queued producer ([#345](https://github.com/efcasado/pulsar-elixir/issues/345)) ([d1f4ebf](https://github.com/efcasado/pulsar-elixir/commit/d1f4ebfe32f82d407711715231186a76f3abc38a))
+* **producer:** ignore a CloseProducer from a connection the producer has left ([#332](https://github.com/efcasado/pulsar-elixir/issues/332)) ([5369ff9](https://github.com/efcasado/pulsar-elixir/commit/5369ff9185b1c36798a315c48cb14d92effbf841))
+* **producer:** ignore a send error from a connection the producer has left ([#333](https://github.com/efcasado/pulsar-elixir/issues/333)) ([b141c49](https://github.com/efcasado/pulsar-elixir/commit/b141c495a1ac57652ef1461a1f2dea191ae25f89))
+* **producer:** keep topic epochs per worker rather than per client ([#331](https://github.com/efcasado/pulsar-elixir/issues/331)) ([8e435b0](https://github.com/efcasado/pulsar-elixir/commit/8e435b0fdcdfb9489c12391c05279a14d4e9c4b6))
+* **producer:** leave the connections a producer no longer uses after a send error or refused registration ([#337](https://github.com/efcasado/pulsar-elixir/issues/337)) ([ee0c7f2](https://github.com/efcasado/pulsar-elixir/commit/ee0c7f25834709ac8e83bbf643355a18108e7b2c))
+* **producer:** never refuse a send a scalable producer already accepted ([#338](https://github.com/efcasado/pulsar-elixir/issues/338)) ([e471729](https://github.com/efcasado/pulsar-elixir/commit/e47172926acd7d90797ea6441d42a05b2ed2f1a3))
+* retry a broker's refusal in place instead of escalating ([#315](https://github.com/efcasado/pulsar-elixir/issues/315)) ([65d1b76](https://github.com/efcasado/pulsar-elixir/commit/65d1b76669e0c2040feb2260c409965adfb1f078))
+* **topology:** ignore older layouts for queue consumers ([#288](https://github.com/efcasado/pulsar-elixir/issues/288)) ([de7aaa2](https://github.com/efcasado/pulsar-elixir/commit/de7aaa272efa17431c83231433b66fb8c933d72f))
+
+
+### Dependencies
+
+* bump dorny/test-reporter from 3.2.0 to 3.3.1 ([#341](https://github.com/efcasado/pulsar-elixir/issues/341)) ([0df08c0](https://github.com/efcasado/pulsar-elixir/commit/0df08c0bf4a6691e919a5580f3dc7a2d5ceeb8af))
+* bump jdx/mise-action from 5.3.0 to 5.4.0 ([#289](https://github.com/efcasado/pulsar-elixir/issues/289)) ([06ad751](https://github.com/efcasado/pulsar-elixir/commit/06ad751c9244c27e6fdf0e1129d9f898feccb684))
+* bump jdx/mise-action from 5.4.0 to 5.5.0 ([#303](https://github.com/efcasado/pulsar-elixir/issues/303)) ([f1fd1e6](https://github.com/efcasado/pulsar-elixir/commit/f1fd1e64a9a023968c0cf1d8cc1f7a5b7c112996))
+* bump jdx/mise-action from 5.5.0 to 5.6.0 ([#353](https://github.com/efcasado/pulsar-elixir/issues/353)) ([d9885f1](https://github.com/efcasado/pulsar-elixir/commit/d9885f1aa1172af377774b24d7fedd0c38072261))
+* bump pulsar protocol to pulsar 5.0.1 ([#256](https://github.com/efcasado/pulsar-elixir/issues/256)) ([85db607](https://github.com/efcasado/pulsar-elixir/commit/85db607627a4c57ac274b61e0a3d1cb0ee8e0f3e))
+* require protobuf 0.17.1 ([#339](https://github.com/efcasado/pulsar-elixir/issues/339)) ([256d981](https://github.com/efcasado/pulsar-elixir/commit/256d9814a138344d28e187c6c8a0f5c92db31b4b))
+
+
+### Documentation
+
+* cover producer recovery and dead letter producer names in the 4.0 upgrade guide ([a81782e](https://github.com/efcasado/pulsar-elixir/commit/a81782eea155804090effd4f20edc8d1266a5bb4))
+* restructure the scalable topics guide ([#343](https://github.com/efcasado/pulsar-elixir/issues/343)) ([682e5b4](https://github.com/efcasado/pulsar-elixir/commit/682e5b4df5a2c1e2cf849e11772c9a7c724a5f51))
+* set up repository agent workflows ([#320](https://github.com/efcasado/pulsar-elixir/issues/320)) ([fc49ab4](https://github.com/efcasado/pulsar-elixir/commit/fc49ab4bb1909a2e5f4a4d4b1af0ce7684e5e598))
+* split the architecture guide's scalable topics section ([#344](https://github.com/efcasado/pulsar-elixir/issues/344)) ([1d0d669](https://github.com/efcasado/pulsar-elixir/commit/1d0d669a4f2260cb7db28d37820cbe4283672143))
+
+
+### Code Refactoring
+
+* **broker:** keep every registration in one table ([#334](https://github.com/efcasado/pulsar-elixir/issues/334)) ([a8301e0](https://github.com/efcasado/pulsar-elixir/commit/a8301e07e78437ff50a612d2627d7093136bb70c))
+* **consumer:** consume scalable topics with Pulsar.Consumer ([#296](https://github.com/efcasado/pulsar-elixir/issues/296)) ([ebdd8ea](https://github.com/efcasado/pulsar-elixir/commit/ebdd8ea71bcb5c49eaaed5fd1bd8fdbb0544e747))
+* **consumer:** extract the delivery path from the consumer worker ([#264](https://github.com/efcasado/pulsar-elixir/issues/264)) ([a0a7f10](https://github.com/efcasado/pulsar-elixir/commit/a0a7f10413f6e550cb1089dfa53bfe12e17129b1))
+* **consumer:** name a dead letter producer after its consumer alone ([d529dd1](https://github.com/efcasado/pulsar-elixir/commit/d529dd17fb48dbd325f9e1741503106c70362327))
+* **consumer:** share callback dispatch between consumer workers ([#266](https://github.com/efcasado/pulsar-elixir/issues/266)) ([cc38f1d](https://github.com/efcasado/pulsar-elixir/commit/cc38f1db51cf7cc87c152c9006a5b7c97c7731b1))
+* **consumer:** share subscribing between the queue and stream workers ([#294](https://github.com/efcasado/pulsar-elixir/issues/294)) ([db61135](https://github.com/efcasado/pulsar-elixir/commit/db611350ce7a53299daf0f24cf15ee8dbf00a5eb))
+* **consumer:** simplify Consumer.StreamWorker delivery and assignment ([#330](https://github.com/efcasado/pulsar-elixir/issues/330)) ([302d75d](https://github.com/efcasado/pulsar-elixir/commit/302d75dfa0335233795fa571fba4e56e77c5b923))
+* **consumer:** simplify Consumer.Worker startup and batch delivery ([#326](https://github.com/efcasado/pulsar-elixir/issues/326)) ([8e0c7fd](https://github.com/efcasado/pulsar-elixir/commit/8e0c7fdd2763a70db44df9dc8011ff9d53c62b6b))
+* **producer:** give each scalable producer rule one owner ([#275](https://github.com/efcasado/pulsar-elixir/issues/275)) ([ed163a7](https://github.com/efcasado/pulsar-elixir/commit/ed163a7e5ca869b2e3309cf468b7b4b5972eca78))
+* **producer:** simplify Producer.Router routing and expiry ([#328](https://github.com/efcasado/pulsar-elixir/issues/328)) ([7309ef3](https://github.com/efcasado/pulsar-elixir/commit/7309ef3f8f24046d702a3c67e3d11ffe3be69f4b))
+* **producer:** simplify Producer.Worker without changing behavior ([#325](https://github.com/efcasado/pulsar-elixir/issues/325)) ([1006daa](https://github.com/efcasado/pulsar-elixir/commit/1006daa161ce5a29a51c11f4868a261cd24f16cd))
+* replace consumer_count with separately named consumers ([#220](https://github.com/efcasado/pulsar-elixir/issues/220)) ([18e4ff9](https://github.com/efcasado/pulsar-elixir/commit/18e4ff939820dbf0a40ba2fca69d40f6477973c9))
+* **topology:** drop the dead letter attach's unused root and pick a controller strategy by type ([b9971d4](https://github.com/efcasado/pulsar-elixir/commit/b9971d427bf3b5277de08e772d7fdbc6ca176ee9))
+* **topology:** name the controller strategies after the resources that use them ([#342](https://github.com/efcasado/pulsar-elixir/issues/342)) ([d2941f1](https://github.com/efcasado/pulsar-elixir/commit/d2941f1910419adf01083d49e2e7a57413943337))
+* **topology:** simplify scalable topic bookkeeping ([#291](https://github.com/efcasado/pulsar-elixir/issues/291)) ([77cab8a](https://github.com/efcasado/pulsar-elixir/commit/77cab8a510078905e9b3d9e0fdd8c7d56543f48d))
+* **topology:** simplify the topology controllers ([#299](https://github.com/efcasado/pulsar-elixir/issues/299)) ([eb5bd0b](https://github.com/efcasado/pulsar-elixir/commit/eb5bd0bdcea7b2fb8c580a9c225fef0206ff956c))
+* **topology:** split the controller's protocols into modules of their own ([#276](https://github.com/efcasado/pulsar-elixir/issues/276)) ([36556b2](https://github.com/efcasado/pulsar-elixir/commit/36556b27c075c9f71590990eb690159e3bee3194))
+
+
+### Tests
+
+* await producers before publishing in integration tests ([#314](https://github.com/efcasado/pulsar-elixir/issues/314)) ([9f111db](https://github.com/efcasado/pulsar-elixir/commit/9f111db2ade84ce353177b8c5e26fe1b086eb950))
+* **broker:** cover a stream subscribe whose open times out ([#336](https://github.com/efcasado/pulsar-elixir/issues/336)) ([93246c6](https://github.com/efcasado/pulsar-elixir/commit/93246c688df25b8bc83ccc856c499efee714c049))
+* **consumer:** consume a migrated topic with a queue consumer ([#302](https://github.com/efcasado/pulsar-elixir/issues/302)) ([f3bc25a](https://github.com/efcasado/pulsar-elixir/commit/f3bc25a7f1ad12e228515b2d46ab2dc55145f156))
+* cover stream consumers of a migrated topic ([#310](https://github.com/efcasado/pulsar-elixir/issues/310)) ([48bcca4](https://github.com/efcasado/pulsar-elixir/commit/48bcca43a1ae061f23ed30609e20ba29482f897c))
+* isolate integration test namespaces ([#290](https://github.com/efcasado/pulsar-elixir/issues/290)) ([263aa53](https://github.com/efcasado/pulsar-elixir/commit/263aa5385ceb04d85caec61d4faba1c7b772f1fd))
+* make the scalable topic tests read as documentation ([#308](https://github.com/efcasado/pulsar-elixir/issues/308)) ([fbf3964](https://github.com/efcasado/pulsar-elixir/commit/fbf396469b7dd9413dfee123a7f5cb7faf9fd9db))
+* publish to scalable topics through the producer ([#272](https://github.com/efcasado/pulsar-elixir/issues/272)) ([809e478](https://github.com/efcasado/pulsar-elixir/commit/809e4787de4f6e94b379667182a426b616376044))
+* run the integration cluster on Oxia with scalable topic helpers ([#257](https://github.com/efcasado/pulsar-elixir/issues/257)) ([5553267](https://github.com/efcasado/pulsar-elixir/commit/55532674cea4e035d24ee26bfa043827a05ae151))
+* tolerate the scalable topic delete race in external-mode cleanup ([#306](https://github.com/efcasado/pulsar-elixir/issues/306)) ([5e7ba09](https://github.com/efcasado/pulsar-elixir/commit/5e7ba09baa393ce346eef1434045eb619469e431))
+
+
+### Miscellaneous Chores
+
+* **consumer:** remove comments that restate the code ([#322](https://github.com/efcasado/pulsar-elixir/issues/322)) ([90c00ce](https://github.com/efcasado/pulsar-elixir/commit/90c00cee7eb6d7eef0a02d1de62224c7f62cd5ee))
+* focus PR verification on reviewer evidence ([#327](https://github.com/efcasado/pulsar-elixir/issues/327)) ([f03efa2](https://github.com/efcasado/pulsar-elixir/commit/f03efa290851fe6a563505757f81d2c7fdc6a93f))
+* **producer:** remove comments that restate the code ([#321](https://github.com/efcasado/pulsar-elixir/issues/321)) ([57c9ee5](https://github.com/efcasado/pulsar-elixir/commit/57c9ee526a41b04841078a7dd050d71d746b43ad))
+* remove comments that restate the code ([#324](https://github.com/efcasado/pulsar-elixir/issues/324)) ([9b8ab54](https://github.com/efcasado/pulsar-elixir/commit/9b8ab544fe3d96cb335af6a17493932cd86d48cc))
+
 ## [3.3.1](https://github.com/efcasado/pulsar-elixir/compare/v3.3.0...v3.3.1) (2026-11-28)
 
 
