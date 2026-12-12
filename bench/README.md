@@ -20,9 +20,9 @@ results.
 3. For a change to how consumers share connections, also run both with
    `PULSAR_BENCH_CONNECTIONS=4`, since with one connection every consumer goes through the same
    process.
-4. Medians of one revision vary between invocations, by as much as the latest entry in the
-   benchmark's results file records. Before you report a difference within that range, run both
-   revisions again, alternating between them, and check that it holds.
+4. Medians of one revision vary between invocations, by as much as the benchmark's results file
+   records. Before you report a difference within that range, run both revisions again,
+   alternating between them, and check that it holds.
 
 Include both results under `### Verification` in the PR.
 
@@ -33,10 +33,11 @@ than the backlog holds. Run it again.
 
 ## Recording results
 
-Each benchmark with recorded results has a file under `results/`, with one entry per revision
-and setup that was measured, newest first. Add an entry only when a change moves the numbers by
-more than the variation the latest entry records. Run the benchmark as that entry did, and record
-the revision, the date, the setup, the variation and the results in the same format.
+Each benchmark with recorded results has a file under `results/`. The commit that last changed
+its Results table is the revision measured. Update the file only when a change moves the numbers
+by more than the variation it records. Run the benchmark as its Input describes, and replace the
+Variation and Results in the same pull request.
 
-Entries are only comparable on the same setup. To record results from another setup, first add an
-entry for the latest entry's revision on it.
+Results are only comparable on the same setup. To record results from another setup, first
+replace the Setup, Variation and Results with `main`'s on that setup, in a pull request of its
+own.
