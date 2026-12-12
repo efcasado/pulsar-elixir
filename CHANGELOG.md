@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.0.1](https://github.com/efcasado/pulsar-elixir/compare/v4.0.0...v4.0.1) (2026-12-12)
+
+
+### Miscellaneous Chores
+
+* **bench:** add a consumer drain benchmark ([#351](https://github.com/efcasado/pulsar-elixir/issues/351)) ([26562e3](https://github.com/efcasado/pulsar-elixir/commit/26562e398134a56080d48df120b4ebcc78815a4d))
+
 ## [4.0.0](https://github.com/efcasado/pulsar-elixir/compare/v3.3.1...v4.0.0) (2026-12-12)
 
 
