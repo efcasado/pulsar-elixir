@@ -142,12 +142,12 @@ defmodule Pulsar.Consumer.WorkerTest do
     |> IO.iodata_to_binary()
   end
 
+  # The chunks of a message are entries of their own.
   defp chunk_delivery(chunk_id, payload, opts) do
-    delivery(
-      :ZLIB,
-      payload,
-      [uuid: "orders-producer-1", chunk_id: chunk_id, num_chunks_from_msg: 2] ++ opts
-    )
+    {:broker_message, {command, metadata, payload, broker_metadata}} =
+      delivery(:ZLIB, payload, [uuid: "orders-producer-1", chunk_id: chunk_id, num_chunks_from_msg: 2] ++ opts)
+
+    {:broker_message, {put_in(command.message_id.entryId, chunk_id + 1), metadata, payload, broker_metadata}}
   end
 
   describe "callback initialization" do

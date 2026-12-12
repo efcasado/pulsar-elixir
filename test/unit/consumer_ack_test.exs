@@ -20,6 +20,43 @@ defmodule Pulsar.Consumer.AckTest do
     end
   end
 
+  describe "record_ack/2 with batch index acks, several messages of an entry in one call" do
+    setup do: %{ack: Ack.new(batch_index_ack_enabled: true)}
+
+    test "sends the entry once, with every message the call acked", %{ack: ack} do
+      {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 3), batch_id(2, 3)])
+
+      assert {acked.entryId, acked.ack_set} == {42, [0b010]}
+    end
+
+    test "sends each entry the call acks once", %{ack: ack} do
+      {acked, _ack} = Ack.record_ack(ack, [batch_id(0, 3, entry: 43), batch_id(0, 3), batch_id(1, 3, entry: 43)])
+
+      assert acked |> Enum.map(&{&1.entryId, &1.ack_set}) |> Enum.sort() == [{42, [0b110]}, {43, [0b100]}]
+    end
+
+    test "sends an entry the call completes whole", %{ack: ack} do
+      {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 3), batch_id(1, 3), batch_id(2, 3)])
+
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+    end
+
+    test "sends an entry whole even when the call acks one of its messages twice", %{ack: ack} do
+      {[acked], ack} = Ack.record_ack(ack, [batch_id(0, 3), batch_id(1, 3), batch_id(2, 3), batch_id(0, 3)])
+
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+      assert ack.acked == %{}
+    end
+
+    test "sends an entry whole when the call repeats an ack from an earlier one", %{ack: ack} do
+      {[_acked], ack} = Ack.record_ack(ack, [batch_id(0, 3)])
+      {[acked], ack} = Ack.record_ack(ack, [batch_id(1, 3), batch_id(2, 3), batch_id(0, 3)])
+
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+      assert ack.acked == %{}
+    end
+  end
+
   describe "record_ack/2 when cumulative" do
     setup do: %{ack: Ack.new(ack_type: :cumulative)}
 
