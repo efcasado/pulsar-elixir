@@ -432,20 +432,22 @@ defmodule Pulsar.Consumer.Decoder do
   defp parse_batch_messages(_trailing, 0, _acc), do: {:error, :batch_deserialization_failed}
 
   defp parse_batch_messages(<<metadata_size::32, metadata::bytes-size(metadata_size), data::binary>>, count, acc) do
-    single_metadata = Binary.SingleMessageMetadata.decode(metadata)
-
-    payload_size = single_metadata.payload_size
-
-    <<payload::bytes-size(^payload_size), rest::binary>> = data
-
-    message = {single_metadata, payload}
-
-    parse_batch_messages(rest, count - 1, [message | acc])
-  rescue
-    _ -> {:error, :batch_deserialization_failed}
+    with {:ok, single_metadata} <- decode_single_metadata(metadata),
+         payload_size = single_metadata.payload_size,
+         <<payload::bytes-size(^payload_size), rest::binary>> <- data do
+      parse_batch_messages(rest, count - 1, [{single_metadata, payload} | acc])
+    else
+      _ -> {:error, :batch_deserialization_failed}
+    end
   end
 
   defp parse_batch_messages(_payload, _count, _acc), do: {:error, :batch_deserialization_failed}
+
+  defp decode_single_metadata(metadata) do
+    {:ok, Binary.SingleMessageMetadata.decode(metadata)}
+  rescue
+    _ -> :error
+  end
 
   defp chunked_message?(%Binary.MessageMetadata{uuid: uuid, chunk_id: chunk_id})
        when is_binary(uuid) and is_integer(chunk_id) do
