@@ -88,6 +88,70 @@ defmodule Pulsar.BrokerTest do
     assert [{:next_event, :internal, {:command, %Proto.CommandPing{}}}] = actions
   end
 
+  test "writes a frame it is given as it is" do
+    {client, server} = socket_pair()
+    frame = Protocol.encode(%Proto.CommandAck{consumer_id: 1, ack_type: :Individual, message_id: []})
+
+    assert :keep_state_and_data =
+             Broker.connected(:cast, {:send_frame, frame}, %Broker{socket_module: :gen_tcp, socket: client})
+
+    assert {:ok, ^frame} = :gen_tcp.recv(server, byte_size(frame), 1_000)
+  end
+
+  test "logs a frame it cannot write and keeps the connection" do
+    {client, _server} = socket_pair()
+    :ok = :gen_tcp.close(client)
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+
+    log = capture_log(fn -> assert :keep_state_and_data = Broker.connected(:cast, {:send_frame, <<0>>}, broker) end)
+    assert log =~ "Failed to send frame"
+  end
+
+  test "answers a request by the id its sender wrote into it" do
+    {client, server} = socket_pair()
+    test = self()
+    task = Task.async(fn -> Broker.send_request(test, %Proto.CommandSeek{consumer_id: 1}) end)
+
+    assert_receive {:"$gen_call", from, {:send_request, request_id, frame} = request}
+    assert {:ok, %Proto.CommandSeek{request_id: ^request_id}} = Protocol.decode(frame)
+
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+    assert {:keep_state, broker} = Broker.connected({:call, from}, request, broker)
+    assert {:ok, ^frame} = :gen_tcp.recv(server, byte_size(frame), 1_000)
+
+    success = %Proto.CommandSuccess{request_id: request_id}
+    assert {:keep_state, %Broker{requests: requests}} = Broker.connected(:internal, {:command, success}, broker)
+    assert requests == %{}
+    assert Task.await(task) == {:ok, success}
+  end
+
+  test "answers a request it cannot write with the socket's error and does not wait for a reply" do
+    {client, _server} = socket_pair()
+    :ok = :gen_tcp.close(client)
+    broker = %Broker{socket_module: :gen_tcp, socket: client}
+
+    assert {:keep_state_and_data, [{:reply, :from, {:error, :closed}}]} =
+             Broker.connected({:call, :from}, {:send_request, 7, <<0>>}, broker)
+  end
+
+  test "leaves a command that cannot be encoded with its sender" do
+    flow = %Proto.CommandFlow{consumer_id: 1, messagePermits: 4_294_967_296}
+    seek = %Proto.CommandSeek{consumer_id: 1, message_publish_time: -1}
+
+    assert {:error, %Protobuf.EncodeError{}} = Broker.send_command(self(), flow)
+    assert {:error, %Protobuf.EncodeError{}} = Broker.send_request(self(), seek)
+
+    ref =
+      Broker.send_ack_with_receipt(self(), %Proto.CommandAck{
+        consumer_id: 1,
+        ack_type: :Individual,
+        message_id: [%Proto.MessageIdData{ledgerId: -1, entryId: 0}]
+      })
+
+    assert_received {^ref, {:error, %Protobuf.EncodeError{}}}
+    refute_received {:"$gen_cast", _request}
+  end
+
   test "takes a socket it cannot write to as a lost connection" do
     {client, _server} = socket_pair()
     :ok = :gen_tcp.close(client)

@@ -2,6 +2,8 @@ defmodule Pulsar.Consumer.WorkerTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -110,6 +112,26 @@ defmodule Pulsar.Consumer.WorkerTest do
       flow_threshold: 0,
       flow_refill: 50
     )
+  end
+
+  defp sent_ack do
+    assert_received {:"$gen_cast", {:send_frame, frame}}
+    assert {:ok, %Binary.CommandAck{} = ack} = Pulsar.Protocol.decode(frame)
+    assert Pulsar.Protocol.encode(ack) == frame
+    ack
+  end
+
+  defp sent_flow do
+    assert_received {:"$gen_cast", {:send_frame, frame}}
+
+    case Pulsar.Protocol.decode(frame) do
+      {:ok, %Binary.CommandAck{}} ->
+        sent_flow()
+
+      {:ok, %Binary.CommandFlow{} = flow} ->
+        assert Pulsar.Protocol.encode(flow) == frame
+        flow
+    end
   end
 
   defp compress(:ZLIB, payload), do: :zlib.compress(payload)
@@ -380,7 +402,7 @@ defmodule Pulsar.Consumer.WorkerTest do
     test "are paid back with the next automatic refill, so the broker holds permits again", ctx do
       {:noreply, state} = Worker.handle_info(ctx.delivery, ctx.state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 130}}}
+      assert %Binary.CommandFlow{messagePermits: 130} = sent_flow()
       assert state.flow_outstanding_permits == 50
     end
 
@@ -390,7 +412,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       {:noreply, state} = Worker.handle_info(ctx.delivery, state)
 
       assert_received {:permits, %{consumed: 100, outstanding: -80}}
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert %Binary.CommandFlow{messagePermits: 10} = sent_flow()
       assert state.flow_outstanding_permits == -70
     end
 
@@ -400,7 +422,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:reply, :ok, state} = Worker.handle_call({:send_flow, 10}, {self(), make_ref()}, state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 10}}}
+      assert %Binary.CommandFlow{messagePermits: 10} = sent_flow()
       assert state.flow_outstanding_permits == -70
     end
 
@@ -409,7 +431,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:noreply, _state} = Worker.handle_info(ctx.delivery, state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{messagePermits: 2_147_483_647}}}
+      assert %Binary.CommandFlow{messagePermits: 2_147_483_647} = sent_flow()
     end
   end
 
@@ -468,7 +490,7 @@ defmodule Pulsar.Consumer.WorkerTest do
     test "acknowledges it with the protocol's batch deserialization error", ctx do
       Worker.handle_info(ctx.delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :BatchDeSerializeError
     end
 
@@ -619,7 +641,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert_received {:invalid, invalid}
       assert invalid.validation_error == :uncompressed_size_corruption
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{validation_error: :UncompressedSizeCorruption}}}
+      assert sent_ack().validation_error == :UncompressedSizeCorruption
     end
 
     test "holds a message that declared no size to an empty payload" do
@@ -670,7 +692,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       Worker.handle_info(delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :DecompressionError
     end
 
@@ -679,7 +701,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       Worker.handle_info(delivery, reporting_state())
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == :UncompressedSizeCorruption
     end
 
@@ -870,7 +892,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       {:noreply, _state} = deliver_chunks([{first, opts}, {second, opts}], state)
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{ack_type: :Cumulative}}}
+      assert sent_ack().ack_type == :Cumulative
     end
 
     test "rejects independently compressed chunks even when their sizes collide" do
@@ -1017,7 +1039,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert invalid.validation_error == :incomplete_chunked_message
       assert invalid.chunk_metadata.error == :expired
 
-      assert_received {:"$gen_cast", {:send_command, %Binary.CommandAck{} = ack}}
+      ack = sent_ack()
       assert ack.validation_error == nil
       assert length(ack.message_id) == 2
     end
@@ -1032,7 +1054,8 @@ defmodule Pulsar.Consumer.WorkerTest do
 
       assert {:noreply, state} = Worker.handle_info({:broker_message, incomplete_delivery}, state)
       assert state.flow_outstanding_permits == 98
-      refute_received {:"$gen_cast", {:send_command, %Binary.CommandFlow{}}}
+      assert %Binary.CommandAck{} = sent_ack()
+      refute_received {:"$gen_cast", {:send_frame, _flow}}
     end
 
     test "is left alone while it still has time", ctx do
@@ -1041,6 +1064,38 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert map_size(state.chunked_message_contexts) == 1
       refute_received {:telemetry, _measurements, _metadata}
     end
+  end
+
+  test "logs an acknowledgement it cannot encode and keeps running" do
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+
+    log =
+      capture_log(fn ->
+        assert {:reply, :ok, _state} = Worker.handle_call({:ack, [unencodable]}, :from, reporting_state())
+      end)
+
+    assert log =~ "Failed to send command"
+    refute_received {:"$gen_cast", {:send_frame, _frame}}
+  end
+
+  test "logs a redelivery request it cannot encode and keeps running" do
+    state = %{reporting_state() | redelivery_interval: 60_000}
+    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    assert {:reply, :ok, state} = Worker.handle_call({:nack, [unencodable]}, :from, state)
+
+    log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(:trigger_redelivery, state) end)
+
+    assert log =~ "Failed to send command"
+    refute_received {:"$gen_cast", {:send_frame, _redelivery}}
+  end
+
+  test "grants nothing when its flow policy asks for more permits than the broker accepts in one grant" do
+    state = %{reporting_state() | flow_policy: {Flow, :grant_fixed, [self(), 2_147_483_648]}}
+
+    log = capture_log(fn -> assert Pulsar.Consumer.Flow.refill(state, 1) == state end)
+
+    assert log =~ "Unexpected flow policy result"
+    refute_received {:"$gen_cast", {:send_frame, _flow}}
   end
 
   describe "reaching the end of a terminated topic" do
