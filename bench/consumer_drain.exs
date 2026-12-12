@@ -5,12 +5,12 @@
 # Each invocation cleans up its own topics. Use the printed prefix to identify any topics
 # left after an interruption or a failed admin request.
 #
-# Needs a broker, such as the test cluster (see README, Testing):
+# Needs a broker, such as the test cluster (see bench/README.md):
 #
 #     mix run bench/consumer_drain.exs
 #
-# It uses only the public API, so it runs unchanged on every release since v3.0.0: copy it into a
-# checkout of another version and run it there to compare the two.
+# It uses only the public API, so it runs unchanged on every release since v3.0.0. See
+# bench/README.md for comparing a change with its base.
 #
 # Options, from the environment:
 #
@@ -140,8 +140,8 @@ defmodule Pulsar.Bench.ConsumerDrain do
     acking = if config.ack?, do: "acknowledging each", else: "not acknowledging"
 
     IO.puts(
-      "pulsar #{Application.spec(:pulsar, :vsn)}: draining #{config.backlog} messages, #{acking}, #{config.runs} run(s) per scenario, " <>
-        "#{config.permits} permits per consumer"
+      "pulsar #{Application.spec(:pulsar, :vsn)}: draining #{config.backlog} messages, #{acking}, " <>
+        "#{config.runs} run(s) per scenario, #{config.permits} permits per consumer"
     )
 
     IO.puts("Topic prefix: #{config.topic_prefix}")
@@ -277,8 +277,12 @@ defmodule Pulsar.Bench.ConsumerDrain do
     acked = if config.ack?, do: await_acked(config, topic, subscription)
     Enum.each(roots, &Pulsar.Consumer.stop/1)
 
-    # A message delivered twice, after a reconnection, reaches the backlog's count early.
-    if :atomics.get(handled, 1) != config.backlog, do: raise("#{subscription} received messages more than once")
+    count = :atomics.get(handled, 1)
+
+    if count != config.backlog do
+      raise "#{subscription} received #{count} messages for a backlog of #{config.backlog}: " <>
+              "some were delivered again after a reconnection"
+    end
 
     rate = &(config.backlog * 1_000_000_000 / System.convert_time_unit(&1 - started, :native, :nanosecond))
     %{rates: {rate.(drained), acked && rate.(acked)}, profile: profile}

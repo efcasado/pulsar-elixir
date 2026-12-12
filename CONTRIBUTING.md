@@ -146,6 +146,10 @@ Run the integration suites relevant to your change. The harness uses Docker Comp
 and stop Pulsar. To run all integration tests, use
 `mix test --only integration --max-cases 2 --warnings-as-errors`.
 
+For a change that could affect throughput, such as to `Pulsar.Broker`, `Pulsar.Protocol`, or the
+consumer workers, run the relevant benchmark on its base and on the branch and compare them, as
+[bench/README.md](bench/README.md#comparing-a-change-with-its-base) describes.
+
 For changes to published documentation, run `mix docs` and check the generated pages and links.
 
 Under `### Verification`, briefly state what any new tests cover. Include the `off_broadway_pulsar`
