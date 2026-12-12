@@ -1,13 +1,17 @@
 defmodule Pulsar.Consumer.Flow do
   @moduledoc false
 
-  # Flow permits of a consumer worker: how many more messages the broker may send it, and when
-  # to grant more. A worker keeps them in its :flow_policy, :flow_threshold, :flow_refill and
-  # :flow_outstanding_permits fields, and grants them to its :consumer_id on its :broker_pid.
+  # Flow permits of a consumer worker: how many more messages the broker may send it, or below
+  # zero how many a batch overdrew, and when to grant more. A worker keeps them in its
+  # :flow_policy, :flow_threshold, :flow_refill and :flow_outstanding_permits fields, and grants
+  # them to its :consumer_id on its :broker_pid.
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   require Logger
+
+  # CommandFlow's permits are a uint32 on the wire, but the broker reads them as a Java int.
+  @max_permits 2_147_483_647
 
   @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
@@ -23,11 +27,12 @@ defmodule Pulsar.Consumer.Flow do
   end
 
   @doc """
-  Counts permits a delivery spent.
+  Counts permits a delivery spent. The broker sends whole entries while it holds any permits, so
+  a batch can overdraw them, taking the count below zero as it does the broker's.
   """
   @spec consume(worker(), non_neg_integer()) :: worker()
   def consume(worker, count) do
-    %{worker | flow_outstanding_permits: max(worker.flow_outstanding_permits - count, 0)}
+    %{worker | flow_outstanding_permits: worker.flow_outstanding_permits - count}
   end
 
   @doc """
@@ -56,7 +61,7 @@ defmodule Pulsar.Consumer.Flow do
 
   defp decide(%{flow_policy: :auto} = worker, _consumed) do
     if worker.flow_outstanding_permits <= worker.flow_threshold and worker.flow_refill > 0 do
-      {:grant, worker.flow_refill}
+      {:grant, min(worker.flow_refill - min(worker.flow_outstanding_permits, 0), @max_permits)}
     else
       :ok
     end

@@ -413,7 +413,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert received == "b"
     end
 
-    test "still spends a permit on each message the broker sent" do
+    test "spends a permit only on the message it still owed" do
       state = %{
         worker_state(%{})
         | flow_policy: {Flow, :never, []},
@@ -422,8 +422,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       new_state = deliver(state, ["a", "b", "c"], ack_set: [0b010])
 
-      # One message was delivered, but the broker charged for the whole entry.
-      assert new_state.flow_outstanding_permits == 97
+      assert new_state.flow_outstanding_permits == 99
     end
 
     test "reads a set that spans words, and the sign the broker wrote it with" do
@@ -498,7 +497,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert state.acks.acked == %{}
     end
 
-    test "charges a permit for every message the broker sent, delivered or not" do
+    test "charges a permit for every message still owed, delivered or not" do
       state = %{
         worker_state(%{})
         | flow_policy: {Flow, :never, []},
@@ -508,7 +507,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       new_state = deliver(state, ["a", "b", "c"], compacted_out: [1], ack_set: [0b011])
 
       assert delivered_payloads() == ["a"]
-      assert new_state.flow_outstanding_permits == 97
+      assert new_state.flow_outstanding_permits == 98
     end
   end
 
@@ -550,7 +549,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       deliver(state, ["a", "b", "c"], compacted_out: [1], ack_set: [0b011])
 
       assert delivered_payloads() == ["a"]
-      assert permits_reported() == [%{consumed: 3, outstanding: 97}]
+      assert permits_reported() == [%{consumed: 2, outstanding: 98}]
     end
 
     test "counts a delivery diverted in full, which reaches no callback at all" do

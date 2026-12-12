@@ -95,6 +95,62 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     for _message <- 1..(expected_count - 3), do: assert_receive({:consumer, ^consumer, _message})
   end
 
+  for subscription_type <- [:shared, :exclusive] do
+    test "keeps receiving when batches are larger than its refills (#{subscription_type})", %{
+      namespace: namespace
+    } do
+      topic = System.topic(namespace, "flow-control-batches-#{unquote(subscription_type)}")
+      messages = Utils.seed_batches(topic, 3, 100, client: @client)
+
+      {:ok, root} =
+        Pulsar.Consumer.start(
+          topic,
+          "batches",
+          @consumer_callback,
+          subscription_options(100, 40, 50) ++ [subscription_type: unquote(subscription_type)]
+        )
+
+      :ok = Pulsar.Consumer.await_ready(root)
+      [consumer] = Topology.workers(root)
+
+      for payload <- messages, do: assert_receive({:consumer, ^consumer, %{payload: ^payload}})
+
+      # Arrives only if the broker was left holding permits after the last batch, and leaves the
+      # window above its threshold, so no refill is on its way.
+      Utils.seed_topic(topic, ["One more"], client: @client)
+      assert_receive {:consumer, ^consumer, %{payload: "One more"}}
+
+      assert :sys.get_state(consumer).flow_outstanding_permits == 49
+      assert System.available_permits(topic, "batches") == 49
+
+      Pulsar.Consumer.stop(root)
+    end
+  end
+
+  test "adds a grant by hand as given, leaving what a batch overdrew owed", %{namespace: namespace} do
+    topic = System.topic(namespace, "flow-control-manual-batches")
+    messages = Utils.seed_batches(topic, 1, 100, client: @client)
+
+    {:ok, root} = Pulsar.Consumer.start(topic, "manual-batches", @consumer_callback, subscription_options(0, 0, 0))
+    :ok = Pulsar.Consumer.await_ready(root)
+    [consumer] = Topology.workers(root)
+
+    :ok = Pulsar.Consumer.send_flow(consumer, 10)
+    for _message <- messages, do: assert_receive({:consumer, ^consumer, _message})
+
+    assert :sys.get_state(consumer).flow_outstanding_permits == -90
+    assert System.available_permits(topic, "manual-batches") == -90
+
+    :ok = Pulsar.Consumer.send_flow(consumer, 91)
+    Utils.seed_topic(topic, ["One more"], client: @client)
+    assert_receive {:consumer, ^consumer, %{payload: "One more"}}
+
+    assert :sys.get_state(consumer).flow_outstanding_permits == 0
+    assert System.available_permits(topic, "manual-batches") == 0
+
+    Pulsar.Consumer.stop(root)
+  end
+
   test "granting permits through the root pid reaches its worker", %{topic: topic} do
     {:ok, consumer_root} =
       Pulsar.Consumer.start(topic, "root-flow", @consumer_callback, subscription_options(0, 0, 0))

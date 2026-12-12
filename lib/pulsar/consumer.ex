@@ -64,11 +64,14 @@ defmodule Pulsar.Consumer do
   ## Flow Control
 
   A consumer grants `:flow_initial` permits when it subscribes, and `:flow_policy` refills
-  them from there. `:auto` grants `:flow_refill` whenever outstanding permits reach
-  `:flow_threshold`. Name a `{module, function, args}` to decide for yourself:
+  them from there. `:auto` grants `:flow_refill`, plus any permits a batch overdrew, whenever
+  outstanding permits reach `:flow_threshold`. Name a `{module, function, args}` to decide for
+  yourself:
 
       defmodule MyApp.Flow do
-        def decide(%{outstanding: outstanding}, refill) when outstanding <= 20, do: {:grant, refill}
+        def decide(%{outstanding: outstanding}, refill) when outstanding <= 20,
+          do: {:grant, refill - min(outstanding, 0)}
+
         def decide(_flow, _refill), do: :ok
       end
 
@@ -80,12 +83,17 @@ defmodule Pulsar.Consumer do
   answers `:ok` or `{:grant, permits}`. `:consumed` is what the delivery cost and
   `:outstanding` what is left after it, before any grant the policy makes.
 
+  A batch can cost more permits than were left: the broker sends whole entries while it holds
+  any permits. `:outstanding` is then below zero by what the batch overdrew, and the broker sends
+  nothing more until grants bring it back above zero. A policy that grants a fixed refill can
+  leave it at zero or below and stall the consumer, so the example adds the deficit.
+
   `:consumed` counts every message the broker charged for, not the ones a callback saw. The
-  broker also charges for batch members excluded by an `ack_set` on a partially acknowledged
-  entry, members compacted away, and deliveries diverted to a dead letter topic — none of
-  which reach `c:Pulsar.Consumer.Callback.handle_message/2` or
-  `c:Pulsar.Consumer.Callback.handle_invalid_message/2`. A policy counting callbacks instead
-  eventually believes the broker holds permits it has already spent.
+  broker also charges for batch members compacted away and deliveries diverted to a dead letter
+  topic, neither of which reach `c:Pulsar.Consumer.Callback.handle_message/2` or
+  `c:Pulsar.Consumer.Callback.handle_invalid_message/2`, though a partly acknowledged entry
+  that comes back costs only the members still unacknowledged. A policy counting callbacks
+  instead eventually believes the broker holds permits it has already spent.
 
   Two things follow from a policy only being asked after a delivery. It cannot grant the
   first permits, since without them nothing is delivered: those come from `:flow_initial`, or
@@ -316,7 +324,9 @@ defmodule Pulsar.Consumer do
   Grants a consumer more flow permits.
 
   Needed when the consumer's `:flow_policy` leaves refills to you, and to grant the first
-  permits when `:flow_initial` is `0`, which no policy can do itself.
+  permits when `:flow_initial` is `0`, which no policy can do itself. A batch can leave a
+  consumer owing permits; see [Flow Control](#module-flow-control). Permits granted here go
+  towards that first.
 
   Takes the stable consumer root, one of its worker pids, or its name. Every live worker behind
   a root is granted the permits, and the first refusal is returned — retrying by name is safe,

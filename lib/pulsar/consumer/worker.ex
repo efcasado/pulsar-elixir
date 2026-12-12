@@ -86,7 +86,7 @@ defmodule Pulsar.Consumer.Worker do
           flow_initial: non_neg_integer(),
           flow_threshold: non_neg_integer(),
           flow_refill: non_neg_integer(),
-          flow_outstanding_permits: non_neg_integer(),
+          flow_outstanding_permits: integer(),
           initial_position: atom(),
           force_create_topic: boolean(),
           start_message_id: {non_neg_integer(), non_neg_integer()},

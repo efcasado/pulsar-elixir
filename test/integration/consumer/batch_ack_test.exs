@@ -56,6 +56,27 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     refute_receive {:received, "msg-1"}, 2_000
   end
 
+  test "a redelivered entry costs only the messages that were not acked", %{topic: base_topic} do
+    topic = base_topic <> "-index-permits"
+    subscription = "index-permits-sub"
+    :ok = produce_one_batch(topic, "index-permits")
+
+    consumer = start_consumer(topic, subscription, [ack: ["msg-1"]], batch_index_ack_enabled: true)
+    for payload <- @batch, do: assert_receive({:received, ^payload}, 10_000)
+    :ok = Pulsar.Consumer.stop(consumer, client: @client)
+
+    _consumer =
+      start_consumer(topic, subscription, [ack: :all],
+        batch_index_ack_enabled: true,
+        flow_policy: {Pulsar.Test.Support.Flow, :report, [self()]}
+      )
+
+    for payload <- tl(@batch), do: assert_receive({:received, ^payload}, 10_000)
+
+    assert_receive {:permits, %{consumed: 4, outstanding: 96}}
+    assert System.available_permits(topic, subscription) == 96
+  end
+
   # The second consumer never acks msg-1, so every ack it sends re-asserts msg-1 as outstanding.
   # The entry only clears if the broker ands those sets into what it has already deleted.
   test "batch index acks clear the entry once every message has been acked, across consumers", %{topic: base_topic} do

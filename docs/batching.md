@@ -111,7 +111,9 @@ Pulsar.Message.properties(message)  # this message's properties
 Pulsar.Message.event_time(message)  # this message's event time
 ```
 
-Flow control counts messages, not entries: a batch of 100 spends 100 permits.
+Flow control counts messages, not entries: a batch of 100 spends 100 permits. The broker sends
+a whole entry while the consumer holds any permits, so a batch can spend more than are left; see
+[Flow Control](`m:Pulsar.Consumer#module-flow-control`).
 
 With `read_compacted: true`, messages that compaction has replaced are filtered out of a batch
 rather than delivered. With the default `false`, the consumer reads the original topic history

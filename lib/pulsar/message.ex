@@ -278,11 +278,15 @@ defmodule Pulsar.Message do
   defp field(metadata, key), do: Map.get(metadata, key)
 
   @doc """
-  Returns the number of broker messages (permits) consumed.
+  Returns how many broker messages a message spans.
 
   For ordinary non-chunked messages, this is 1. An invalid batched message still reports the
   batch count when its payload failed validation after the metadata was decoded.
   For chunked messages, this is the number of chunks actually received.
+
+  A batch that failed validation after coming back partly acknowledged reports its full count,
+  though the broker charged only for the messages still unacknowledged. A flow policy's
+  `:consumed` is what each delivery cost.
 
   This lets callers relate an application message to the broker deliveries that produced it.
   The consumer itself charges chunk permits as each chunk arrives, before the application
