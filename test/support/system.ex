@@ -290,14 +290,14 @@ defmodule Pulsar.Test.Support.System do
   end
 
   @doc """
-  The permits the broker holds for the one consumer of `subscription` on `topic`.
+  The one consumer of `subscription` on `topic`, as the broker's topic stats report it.
   """
-  def available_permits(topic, subscription) do
+  def consumer_stats(topic, subscription) do
     broker = broker()
     command = ["bin/pulsar-admin", "--admin-url", broker.admin_url, "topics", "stats", topic]
     {output, 0} = System.cmd("docker", ["exec", broker.container | command], stderr_to_stdout: false)
     %{"subscriptions" => %{^subscription => %{"consumers" => [consumer]}}} = Jason.decode!(output)
-    consumer["availablePermits"]
+    consumer
   end
 
   def topic_subscriptions(topic, broker \\ broker()) do

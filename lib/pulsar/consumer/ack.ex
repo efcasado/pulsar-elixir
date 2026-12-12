@@ -82,7 +82,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> {entry.entryId, entry.batch_index}
       {42, -1}
 
-  With `:batch_index_ack_enabled` every ack goes out instead, carrying the entry's still
+  With `:batch_index_ack_enabled` an ack goes out at once instead, carrying the entry's still
   outstanding messages as a bitset:
 
       iex> alias Pulsar.Consumer.Ack
@@ -91,6 +91,18 @@ defmodule Pulsar.Consumer.Ack do
       iex> {[acked], _acks} = Ack.record_ack(Ack.new(batch_index_ack_enabled: true), [id])
       iex> {acked.ack_set, acked.batch_size}
       {[0b110], 3}
+
+  Several messages of one entry acked together go out as one id:
+
+      iex> alias Pulsar.Consumer.Ack
+      iex> alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
+      iex> in_batch = fn index ->
+      ...>   %MessageIdData{ledgerId: 7, entryId: 42, batch_index: index, batch_size: 3}
+      ...> end
+      iex> acks = Ack.new(batch_index_ack_enabled: true)
+      iex> {[acked], _acks} = Ack.record_ack(acks, [in_batch.(0), in_batch.(2)])
+      iex> acked.ack_set
+      [0b010]
 
   A `:cumulative` tracker counts nothing off, since one ack covers everything up to the message
   it names. Only the furthest id it is given goes out, and it names that message's entry:
@@ -165,15 +177,10 @@ defmodule Pulsar.Consumer.Ack do
   end
 
   def record_ack(%__MODULE__{} = ack, message_ids) do
-    {to_send, new_ack} =
-      Enum.reduce(message_ids, {[], ack}, fn message_id, {to_send, acc} ->
-        case count_off(acc, message_id) do
-          {nil, acc} -> {to_send, acc}
-          {id, acc} -> {[id | to_send], acc}
-        end
-      end)
-
-    {Enum.reverse(to_send), new_ack}
+    # The broker counts each id in a command against the entry as it was before the command, so an
+    # entry goes out once per call, carrying every message the call acked.
+    {to_send, new_ack} = Enum.reduce(message_ids, {%{}, ack}, &count_off_in_call/2)
+    {Map.values(to_send), new_ack}
   end
 
   @doc """
@@ -315,6 +322,20 @@ defmodule Pulsar.Consumer.Ack do
       |> Enum.map(fn {key, _index, _size} -> key end)
 
     %{ack | acked: Map.drop(ack.acked, keys)}
+  end
+
+  # Once a call completes an entry, its later ids repeat earlier acks and would start its tally
+  # again.
+  defp count_off_in_call(message_id, {to_send, ack}) do
+    key = {message_id.ledgerId, message_id.entryId}
+
+    with false <- match?(%{^key => %Binary.MessageIdData{ack_set: []}}, to_send),
+         {%Binary.MessageIdData{} = id, ack} <- count_off(ack, message_id) do
+      {Map.put(to_send, key, id), ack}
+    else
+      true -> {to_send, ack}
+      {nil, ack} -> {to_send, ack}
+    end
   end
 
   defp count_off(ack, message_id) do

@@ -74,7 +74,30 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     for payload <- tl(@batch), do: assert_receive({:received, ^payload}, 10_000)
 
     assert_receive {:permits, %{consumed: 4, outstanding: 96}}
-    assert System.available_permits(topic, subscription) == 96
+    assert System.consumer_stats(topic, subscription)["availablePermits"] == 96
+  end
+
+  test "batch index acks of several messages of one entry in one call count each message once", %{topic: base_topic} do
+    topic = base_topic <> "-index-together"
+    subscription = "index-together-sub"
+    :ok = produce_one_batch(topic, "index-together")
+
+    # The broker counts a consumer's unacked messages only on shared subscriptions.
+    {:ok, _consumer} =
+      Pulsar.Consumer.start(topic, subscription, Pulsar.Test.Support.DummyConsumer,
+        client: @client,
+        initial_position: :earliest,
+        subscription_type: :shared,
+        batch_index_ack_enabled: true,
+        init_args: [forward_to: self(), manual_ack: true]
+      )
+
+    assert_receive {:consumer, worker, %{payload: "msg-1"} = first}, 10_000
+    assert_receive {:consumer, ^worker, %{payload: "msg-3"} = third}, 10_000
+    :ok = Pulsar.Consumer.ack(worker, [first.message_id, third.message_id])
+
+    # Racy: the broker updates its count once the ack is persisted, which nothing here awaits.
+    assert System.consumer_stats(topic, subscription)["unackedMessages"] == length(@batch) - 2
   end
 
   # The second consumer never acks msg-1, so every ack it sends re-asserts msg-1 as outstanding.

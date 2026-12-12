@@ -121,7 +121,7 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
       assert_receive {:consumer, ^consumer, %{payload: "One more"}}
 
       assert :sys.get_state(consumer).flow_outstanding_permits == 49
-      assert System.available_permits(topic, "batches") == 49
+      assert System.consumer_stats(topic, "batches")["availablePermits"] == 49
 
       Pulsar.Consumer.stop(root)
     end
@@ -139,14 +139,14 @@ defmodule Pulsar.Integration.Consumer.FlowControlTest do
     for _message <- messages, do: assert_receive({:consumer, ^consumer, _message})
 
     assert :sys.get_state(consumer).flow_outstanding_permits == -90
-    assert System.available_permits(topic, "manual-batches") == -90
+    assert System.consumer_stats(topic, "manual-batches")["availablePermits"] == -90
 
     :ok = Pulsar.Consumer.send_flow(consumer, 91)
     Utils.seed_topic(topic, ["One more"], client: @client)
     assert_receive {:consumer, ^consumer, %{payload: "One more"}}
 
     assert :sys.get_state(consumer).flow_outstanding_permits == 0
-    assert System.available_permits(topic, "manual-batches") == 0
+    assert System.consumer_stats(topic, "manual-batches")["availablePermits"] == 0
 
     Pulsar.Consumer.stop(root)
   end
