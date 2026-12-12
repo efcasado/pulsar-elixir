@@ -96,6 +96,7 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     assert_receive {:consumer, ^worker, %{payload: "msg-3"} = third}, 10_000
     :ok = Pulsar.Consumer.ack(worker, [first.message_id, third.message_id])
 
+    # Racy: the broker updates its count once the ack is persisted, which nothing here awaits.
     assert System.consumer_stats(topic, subscription)["unackedMessages"] == length(@batch) - 2
   end
 
