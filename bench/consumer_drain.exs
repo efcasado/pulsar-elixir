@@ -2,7 +2,8 @@
 # message handled by a callback that acknowledges it ("handled"), and until the topic stats show
 # nothing left to acknowledge ("acked"). Each combination of batching and payload size fills a
 # topic of its own, which every run drains through a new subscription from the earliest message.
-# Topics a bench leaves behind, when it fails or is interrupted, are deleted by the next one.
+# Each invocation cleans up its own topics. Use the printed prefix to identify any topics
+# left after an interruption or a failed admin request.
 #
 # Needs a broker, such as the test cluster (see README, Testing):
 #
@@ -31,16 +32,17 @@ defmodule Pulsar.Bench.Drain do
   use Pulsar.Consumer.Callback
 
   @impl true
-  def init(args, _context) do
-    send(args.bench, {:subscribed, args.drain, self()})
-    {:ok, args}
+  def init(state, _context) do
+    gate = Process.monitor(state.gate)
+    send(state.bench, {:subscribed, state.drain, state.consumer})
+
+    receive do
+      {:DOWN, ^gate, :process, _pid, _reason} -> {:ok, state}
+    end
   end
 
-  # The first delivery waits for the bench to release every consumer at once.
   @impl true
   def handle_message(_message, state) do
-    if :atomics.get(state.released, 1) == 0, do: receive(do: (:release -> :ok))
-
     if :atomics.add_get(state.handled, 1, 1) == state.backlog do
       send(state.bench, {:drained, System.monotonic_time()})
     end
@@ -115,8 +117,13 @@ defmodule Pulsar.Bench.ConsumerDrain do
 
   alias Pulsar.Bench.Profile
 
+  require Logger
+
   def run do
+    run = Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)
+
     config = %{
+      topic_prefix: "persistent://public/default/bench-drain-#{run}",
       backlog: positive("PULSAR_BENCH_MESSAGES", 100_000),
       runs: positive("PULSAR_BENCH_RUNS", 5),
       permits: positive("PULSAR_BENCH_PERMITS", 1000),
@@ -129,7 +136,6 @@ defmodule Pulsar.Bench.ConsumerDrain do
     Mix.ensure_application!(:inets)
     {:ok, _apps} = Application.ensure_all_started(:inets)
     {:ok, _client} = Pulsar.Client.start_link(client_opts())
-    delete_leftovers(config)
 
     acking = if config.ack?, do: "acknowledging each", else: "not acknowledging"
 
@@ -138,6 +144,7 @@ defmodule Pulsar.Bench.ConsumerDrain do
         "#{config.permits} permits per consumer"
     )
 
+    IO.puts("Topic prefix: #{config.topic_prefix}")
     IO.puts("msg/s, median (min-max) of the runs\n")
     IO.puts(String.pad_trailing("scenario", 36) <> String.pad_leading("handled", 26) <> String.pad_leading("acked", 26))
 
@@ -155,31 +162,42 @@ defmodule Pulsar.Bench.ConsumerDrain do
 
   defp bench(config, batched?, payload_size) do
     batching = if batched?, do: "batched", else: "unbatched"
-    topic = "persistent://public/default/bench-drain-#{batching}-#{payload_size}"
-    fill(config, topic, payload_size, batched?)
+    topic = "#{config.topic_prefix}-#{batching}-#{payload_size}"
+    admin(config, :put, topic, "", "")
 
-    for consumers <- if(config.ack?, do: [1, 4], else: [1]) do
-      {handled, acked} = Enum.unzip(for _run <- 1..config.runs, do: drain(config, topic, consumers, false).rates)
+    try do
+      fill(config, topic, payload_size, batched?)
 
-      IO.puts(
-        String.pad_trailing("#{batching}, #{payload_size} B, #{consumers} consumer(s)", 36) <>
-          String.pad_leading(summary(handled), 26) <> String.pad_leading(summary(acked), 26)
-      )
+      for consumers <- if(config.ack?, do: [1, 4], else: [1]) do
+        {handled, acked} = Enum.unzip(for _run <- 1..config.runs, do: drain(config, topic, consumers, false).rates)
 
-      if config.profile? do
-        %{profile: profile} = drain(config, topic, consumers, true)
-        IO.puts("  busy: " <> Profile.describe(profile))
+        IO.puts(
+          String.pad_trailing("#{batching}, #{payload_size} B, #{consumers} consumer(s)", 36) <>
+            String.pad_leading(summary(handled), 26) <> String.pad_leading(summary(acked), 26)
+        )
+
+        if config.profile? do
+          %{profile: profile} = drain(config, topic, consumers, true)
+          IO.puts("  busy: " <> Profile.describe(profile))
+        end
       end
-    end
+    catch
+      kind, reason ->
+        stacktrace = __STACKTRACE__
 
-    admin(config, :delete, topic, "?force=true")
-  end
+        # Stop any resources left running by the failed scenario before they can recreate its topic.
+        :ok = Pulsar.Client.stop(:default, timeout: :infinity)
 
-  defp delete_leftovers(config) do
-    topics = JSON.decode!(request(:get, "#{config.admin}/admin/v2/persistent/public/default", nil))
+        try do
+          admin(config, :delete, topic, "?force=true")
+        rescue
+          error -> Logger.warning(Exception.message(error))
+        end
 
-    for "persistent://public/default/bench-drain-" <> _name = topic <- topics do
-      admin(config, :delete, topic, "?force=true")
+        :erlang.raise(kind, reason, stacktrace)
+    else
+      _result ->
+        admin(config, :delete, topic, "?force=true")
     end
   end
 
@@ -208,40 +226,52 @@ defmodule Pulsar.Bench.ConsumerDrain do
   defp drain(config, topic, consumers, profile?) do
     subscription = "drain-#{System.unique_integer([:positive])}"
     drain = make_ref()
-    [handled, released] = [:atomics.new(1, []), :atomics.new(1, [])]
+    handled = :atomics.new(1, [])
+    gate = spawn_link(fn -> receive(do: (:release -> :ok)) end)
 
     state = %{
       drain: drain,
       handled: handled,
-      released: released,
+      gate: gate,
       backlog: config.backlog,
       bench: self(),
       ack?: config.ack?
     }
 
-    roots =
-      for consumer <- 1..consumers do
-        {:ok, root} =
-          Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain,
-            name: "#{subscription}-#{consumer}",
-            subscription_type: if(config.ack?, do: :shared, else: :exclusive),
-            initial_position: :earliest,
-            flow_initial: config.permits,
-            flow_threshold: div(config.permits, 2),
-            flow_refill: config.permits - div(config.permits, 2),
-            init_args: state
-          )
+    {roots, tracing, started} =
+      try do
+        roots =
+          for consumer <- 1..consumers do
+            {:ok, root} =
+              Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain,
+                name: "#{subscription}-#{consumer}",
+                subscription_type: if(config.ack?, do: :shared, else: :exclusive),
+                initial_position: :earliest,
+                force_create_topic: false,
+                flow_initial: config.permits,
+                flow_threshold: div(config.permits, 2),
+                flow_refill: config.permits - div(config.permits, 2),
+                init_args: Map.put(state, :consumer, consumer)
+              )
 
-        root
+            root
+          end
+
+        # The broker subscription is active when the worker enters the callback's init/2.
+        Enum.each(1..consumers, fn consumer ->
+          receive do
+            {:subscribed, ^drain, ^consumer} -> :ok
+          after
+            60_000 -> raise "consumer #{consumer} did not subscribe to #{topic} within 60 seconds"
+          end
+        end)
+
+        tracing = if profile?, do: Profile.start()
+        {roots, tracing, System.monotonic_time()}
+      after
+        send(gate, :release)
       end
 
-    Enum.each(roots, &(:ok = Pulsar.Consumer.await_ready(&1, timeout: 60_000)))
-    workers = for _root <- roots, do: receive(do: ({:subscribed, ^drain, worker} -> worker))
-
-    tracing = if profile?, do: Profile.start()
-    started = System.monotonic_time()
-    :atomics.put(released, 1, 1)
-    Enum.each(workers, &send(&1, :release))
     drained = await_drained(handled)
     profile = if profile?, do: Profile.stop(tracing)
     acked = if config.ack?, do: await_acked(config, topic, subscription)
