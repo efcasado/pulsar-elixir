@@ -1,12 +1,9 @@
 # consumer_drain.exs results
 
-Entries are newest first. [bench/README.md](../README.md#recording-results) says when to add one.
+The commit that last changed the Results table is the revision measured.
+[bench/README.md](../README.md#recording-results) says when to update this file.
 
-## 4.0.0 on an M1 Pro, 2026-12-12
-
-The library at v4.0.0 (31f1fe5), measured with `bench/consumer_drain.exs` as #351 added it.
-
-### Input
+## Input
 
 | Setting | Value |
 |---|---|
@@ -22,7 +19,7 @@ PULSAR_BENCH_PROFILE=true mix run bench/consumer_drain.exs
 PULSAR_BENCH_PROFILE=true PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drain.exs
 ```
 
-### Setup
+## Setup
 
 - MacBook Pro (MacBookPro18,1), Apple M1 Pro with 8 performance and 2 efficiency cores, 32 GB of
   memory, macOS 27.2.1
@@ -31,12 +28,12 @@ PULSAR_BENCH_PROFILE=true PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drai
 - The repository's `docker-compose.yml`: Pulsar 5.0.1, two brokers, one bookie, and Oxia 0.16.13
 - Elixir 1.20.5, Erlang/OTP 29
 
-### Variation
+## Variation
 
 The medians of two invocations of each command differed by up to 3% in unbatched rows and up to
 8% in batched rows.
 
-### Results
+## Results
 
 Handled is the rate until the callback has handled the last message. Acked is the rate until the
 topic stats show nothing left to acknowledge. Both are the median of the runs, in msg/s, with the
