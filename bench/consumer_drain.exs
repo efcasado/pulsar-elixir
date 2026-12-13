@@ -21,6 +21,8 @@
 #   * `PULSAR_BENCH_ACK` - `false` drains without acknowledging, through one consumer on an
 #     exclusive subscription, since the broker stops dispatching to a shared subscription's consumer
 #     at 50,000 unacknowledged messages (default `true`)
+#   * `PULSAR_BENCH_ACK_GROUPING` - override the consumer's acknowledgement grouping default
+#     with `true` or `false`. Leave unset on versions without this option.
 #   * `PULSAR_BENCH_CONNECTIONS` - the client's `:connections_per_broker`, from v3.2.0
 #   * `PULSAR_BENCH_PROFILE` - `true` adds a traced drain to each scenario, which reports the share
 #     of it each busy Pulsar process spent running (default `false`)
@@ -127,6 +129,7 @@ defmodule Pulsar.Bench.ConsumerDrain do
       backlog: positive("PULSAR_BENCH_MESSAGES", 100_000),
       runs: positive("PULSAR_BENCH_RUNS", 5),
       permits: positive("PULSAR_BENCH_PERMITS", 1000),
+      grouping: boolean("PULSAR_BENCH_ACK_GROUPING", nil),
       ack?: boolean("PULSAR_BENCH_ACK", true),
       profile?: boolean("PULSAR_BENCH_PROFILE", false),
       admin: System.get_env("PULSAR_ADMIN_URL", "http://127.0.0.1:8080")
@@ -242,17 +245,19 @@ defmodule Pulsar.Bench.ConsumerDrain do
       try do
         roots =
           for consumer <- 1..consumers do
-            {:ok, root} =
-              Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain,
-                name: "#{subscription}-#{consumer}",
-                subscription_type: if(config.ack?, do: :shared, else: :exclusive),
-                initial_position: :earliest,
-                force_create_topic: false,
-                flow_initial: config.permits,
-                flow_threshold: div(config.permits, 2),
-                flow_refill: config.permits - div(config.permits, 2),
-                init_args: Map.put(state, :consumer, consumer)
-              )
+            opts = [
+              name: "#{subscription}-#{consumer}",
+              subscription_type: if(config.ack?, do: :shared, else: :exclusive),
+              initial_position: :earliest,
+              force_create_topic: false,
+              flow_initial: config.permits,
+              flow_threshold: div(config.permits, 2),
+              flow_refill: config.permits - div(config.permits, 2),
+              init_args: Map.put(state, :consumer, consumer)
+            ]
+
+            opts = if is_nil(config.grouping), do: opts, else: Keyword.put(opts, :ack_grouping, config.grouping)
+            {:ok, root} = Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain, opts)
 
             root
           end

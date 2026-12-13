@@ -35,6 +35,9 @@ defmodule Pulsar.Consumer.Options do
         dead_letter_policy: "diverting a message would take it out of its key's order, which is not supported yet",
         start_message_id: "a message id names a position in one segment only; use :initial_position",
         start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
+        ack_grouping: "stream consumers track acknowledgement receipts",
+        ack_group_size: "stream consumers track acknowledgement receipts",
+        ack_group_interval_ms: "stream consumers track acknowledgement receipts",
         redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
       )
   }
@@ -188,6 +191,28 @@ defmodule Pulsar.Consumer.Options do
       cumulative ack stops part-way through a batch, `:batch_index_ack_enabled: true` lets it
       move into the entry and retain the later messages for redelivery. With the flag off, it
       stops at the previous entry instead and the batch is redelivered whole.
+      """
+    ],
+    ack_grouping: [
+      type: :boolean,
+      default: true,
+      doc: """
+      Group automatic and manual individual acknowledgements for unbatched messages on each
+      worker. Set to `false` to send each acknowledgement as soon as its entry is ready.
+      Cumulative acknowledgements are always sent immediately.
+      """
+    ],
+    ack_group_size: [
+      type: :pos_integer,
+      default: 100,
+      doc: "Distinct entry IDs that trigger a flush when grouping acknowledgements."
+    ],
+    ack_group_interval_ms: [
+      type: {:in, 1..0xFFFFFFFF},
+      default: 100,
+      doc: """
+      Milliseconds from the first pending acknowledgement until the worker is asked to flush.
+      A busy worker can take longer. Increasing the interval can increase redelivery after a crash.
       """
     ],
     batch_index_ack_enabled: [

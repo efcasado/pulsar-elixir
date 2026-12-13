@@ -1,11 +1,50 @@
 defmodule Pulsar.Integration.Consumer.StopTest do
   use Pulsar.Test.Case, async: true
 
+  alias Pulsar.Consumer.Worker
   alias Pulsar.Test.Support.DummyConsumer
 
   @declared_client :consumer_stop_test_declared_client
   setup_all %{namespace: namespace} do
     %{topic: System.topic(namespace, "consumer-stop-test")}
+  end
+
+  test "stopping flushes a manual acknowledgement before releasing the subscription", %{topic: base_topic} do
+    topic = base_topic <> "-flush"
+    subscription = "flush-sub"
+
+    consumer =
+      start_consumer(topic, subscription,
+        subscription_type: :exclusive,
+        ack_group_interval_ms: 60_000,
+        init_args: [forward_to: self(), manual_ack: true]
+      )
+
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
+    :ok = Pulsar.Producer.await_ready(producer)
+    assert {:ok, _} = Pulsar.Producer.send(producer, "first")
+    assert_receive {:consumer, worker, %{payload: "first", message_id: id}}
+    assert :ok = Pulsar.Consumer.ack(worker, id)
+    assert :ok = Pulsar.Consumer.stop(consumer)
+
+    start_consumer(topic, subscription, create_topic?: false, subscription_type: :exclusive)
+    assert {:ok, _} = Pulsar.Producer.send(producer, "next")
+    assert_receive {:consumer, replacement, message}
+    assert replacement != worker
+    assert message.payload == "next"
+  end
+
+  test "a replacement receives a message whose acknowledgement was buffered at the crash", %{topic: base_topic} do
+    topic = base_topic <> "-replay"
+    start_consumer(topic, "replay-sub", ack_group_interval_ms: 60_000)
+    {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
+    :ok = Pulsar.Producer.await_ready(producer)
+    assert {:ok, _} = Pulsar.Producer.send(producer, "replay")
+    assert_receive {:consumer, worker, %{message_id: id}}
+    assert Worker.ready?(worker, 5_000)
+    Process.exit(worker, :kill)
+    assert_receive {:consumer, replacement, %{message_id: ^id, payload: "replay"}}, 10_000
+    assert replacement != worker
   end
 
   test "stopping by pid removes the consumer rather than restarting it", %{topic: base_topic} do

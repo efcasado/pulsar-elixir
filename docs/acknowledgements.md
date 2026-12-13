@@ -71,7 +71,7 @@ end
 :ok = Pulsar.Consumer.await_ready(consumer)
 ```
 
-Here a successful charge is acknowledged immediately. A failed charge is marked for redelivery,
+Here a successful charge is acknowledged automatically. A failed charge is marked for redelivery,
 which the configured interval requests from the broker.
 
 > #### A NACK does not schedule itself {: .warning}
@@ -79,6 +79,31 @@ which the configured interval requests from the broker.
 > `:redelivery_interval` is absent by default. Without it, `{:error, ...}` and
 > `Pulsar.Consumer.nack/2` report a NACK but no timer asks the broker to redeliver it. The message
 > remains unacknowledged and normally returns only after the consumer reconnects or restarts.
+
+## Grouping individual acknowledgements
+
+By default, each classic or queue worker sends individual acknowledgements for unbatched
+messages together. This saves a command and a socket write for each additional entry in the
+group. The worker flushes at 100 distinct entries or when it handles a timer set for 100 ms
+after the first entry. Later acknowledgements do not reset the timer.
+
+For example, to send smaller groups more often, pass both limits to the consumer:
+
+```elixir
+Pulsar.Consumer.start("orders", "billing", Billing,
+  ack_group_size: 32,
+  ack_group_interval_ms: 5
+)
+```
+
+Grouping applies to automatic acknowledgements and `Pulsar.Consumer.ack/2`. A manual list
+stays together, even if it exceeds the group size. Acknowledgements for producer batches
+follow their own entry rules. Cumulative acknowledgements and stream consumers are unchanged.
+
+A slow callback can delay a flush. The worker flushes on an orderly stop, but a crash or
+disconnect can leave more successful messages for redelivery. Set `ack_grouping: false`
+to keep the previous send timing. Like other worker messages, the flush timer can interrupt
+a GenServer idle timeout returned by a callback.
 
 ## Manual Acknowledgement
 

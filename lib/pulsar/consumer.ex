@@ -265,6 +265,11 @@ defmodule Pulsar.Consumer do
   `ack(self(), ...)` is a `GenServer` call a process makes to itself, which exits with
   `:calling_self` and takes the consumer down.
 
+  For individual acknowledgements, `:ok` means the worker accepted the IDs. The broker may
+  still be waiting for them. By default a worker groups unbatched entries until it reaches
+  `:ack_group_size` or handles the `:ack_group_interval_ms` timer. Set `ack_grouping: false`
+  to send them immediately.
+
   Returns `{:error, :noproc}` if the delivery worker has already exited. If the call
   times out or the worker exits before replying, returns `{:error, reason}`.
 
