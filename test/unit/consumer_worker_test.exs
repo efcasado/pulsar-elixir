@@ -8,6 +8,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
+  alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.Flow
 
   defmodule Callback do
@@ -152,7 +153,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
     command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
 
-    {:broker_message, {command, metadata, IO.iodata_to_binary(payload), nil}}
+    {:broker_message, Delivery.message(command, metadata, IO.iodata_to_binary(payload))}
   end
 
   defp batch_payload(payloads) do
@@ -166,10 +167,10 @@ defmodule Pulsar.Consumer.WorkerTest do
 
   # The chunks of a message are entries of their own.
   defp chunk_delivery(chunk_id, payload, opts) do
-    {:broker_message, {command, metadata, payload, broker_metadata}} =
+    {:broker_message, {command, rest}} =
       delivery(:ZLIB, payload, [uuid: "orders-producer-1", chunk_id: chunk_id, num_chunks_from_msg: 2] ++ opts)
 
-    {:broker_message, {put_in(command.message_id.entryId, chunk_id + 1), metadata, payload, broker_metadata}}
+    {:broker_message, {put_in(command.message_id.entryId, chunk_id + 1), rest}}
   end
 
   describe "callback initialization" do
@@ -441,10 +442,11 @@ defmodule Pulsar.Consumer.WorkerTest do
     :ok = :telemetry.attach(handler, event, &__MODULE__.forward/4, self())
     on_exit(fn -> :telemetry.detach(handler) end)
 
-    command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
-    invalid_delivery = {:broker_message, {:invalid, command, <<"invalid">>, :checksum_mismatch}}
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
+    invalid_delivery = {:broker_message, Delivery.corrupt(command, "invalid")}
 
-    assert {:noreply, _state} = Worker.handle_info(invalid_delivery, reporting_state())
+    log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(invalid_delivery, reporting_state()) end)
+    assert log =~ "Message for consumer 1 failed validation: checksum_mismatch"
 
     assert_received {:telemetry, %{count: 1}, %{reason: :checksum_mismatch} = metadata}
     assert metadata.decompression_reason == nil
@@ -462,11 +464,22 @@ defmodule Pulsar.Consumer.WorkerTest do
 
   test "charges an unreadable entry that came back partly acknowledged for what it still owes" do
     command = %Binary.CommandMessage{message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}, ack_set: [0b1110]}
-    invalid_delivery = {:broker_message, {:invalid, command, <<"invalid">>, :checksum_mismatch}}
+    invalid_delivery = {:broker_message, Delivery.corrupt(command, "invalid")}
 
     assert {:noreply, state} = Worker.handle_info(invalid_delivery, reporting_state())
 
     assert state.flow_outstanding_permits == 97
+  end
+
+  test "spends a permit on an invalid delivery, and refills the window it empties" do
+    command = %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
+    state = %{reporting_state() | flow_outstanding_permits: 1}
+
+    assert {:noreply, %{flow_outstanding_permits: 50}} =
+             Worker.handle_info({:broker_message, Delivery.corrupt(command, "invalid")}, state)
+
+    assert %Binary.CommandAck{validation_error: :ChecksumMismatch} = sent_ack()
+    assert %Binary.CommandFlow{messagePermits: 50} = sent_flow()
   end
 
   describe "a batch whose framing cannot be read" do

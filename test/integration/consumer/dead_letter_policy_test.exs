@@ -2,6 +2,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
   use Pulsar.Test.Case, async: true
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto
+  alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Topology
 
@@ -81,7 +82,7 @@ defmodule Pulsar.Integration.Consumer.DeadLetterPolicyTest do
       redelivery_count: 5
     }
 
-    send(consumer, {:broker_message, {:invalid, command, "corrupt-payload", :checksum_mismatch}})
+    send(consumer, {:broker_message, Delivery.corrupt(command, "corrupt-payload")})
 
     assert_receive {:consumer, ^dlq_consumer, %{payload: "corrupt-payload"}}
 
