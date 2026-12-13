@@ -30,8 +30,9 @@ PULSAR_BENCH_PROFILE=true PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drai
 
 ## Variation
 
-The medians of two invocations of each command differed by up to 3% in unbatched rows and up to
-8% in batched rows.
+The medians of two invocations of each command differed by up to 6% in unbatched rows and up to
+15% in batched rows, except batched 128 B messages to one consumer over four connections, which
+differed by 31%.
 
 ## Results
 
@@ -46,27 +47,28 @@ process.
 
 | Batching | Payload | Consumers | Connections per broker | Handled | Acked | Busy |
 |---|--:|--:|--:|--:|--:|---|
-| No | 128 B | 1 | 1 | 44,899 (44,298–45,782) | 44,899 (44,298–45,257) | Broker 85%, Worker 6% |
-| No | 128 B | 1 | 4 | 45,097 (44,938–45,715) | 45,095 (44,409–45,715) | Broker 85%, Worker 6% |
-| No | 128 B | 4 | 1 | 43,591 (42,708–43,898) | 42,495 (41,857–42,809) | Broker 84%, Worker 1/1/1/1% |
-| No | 128 B | 4 | 4 | 131,290 (128,926–135,511) | 129,342 (125,030–135,508) | Broker 87/87/86/85%, Worker 10/9/9/8% |
-| No | 1,024 B | 1 | 1 | 41,397 (40,841–41,474) | 41,115 (40,840–41,415) | Broker 85%, Worker 7% |
-| No | 1,024 B | 1 | 4 | 41,469 (41,356–42,343) | 41,469 (41,131–42,033) | Broker 84%, Worker 7% |
-| No | 1,024 B | 4 | 1 | 39,526 (38,195–40,591) | 39,133 (37,573–39,883) | Broker 84%, Worker 2/2/2/2% |
-| No | 1,024 B | 4 | 4 | 83,901 (77,872–86,196) | 83,899 (77,871–86,193) | Broker 61/60/59/57%, Worker 6/5/5/5% |
-| Yes | 128 B | 1 | 1 | 538,102 (483,967–571,633) | 538,027 (483,926–571,576) | Worker 64%, Broker 25% |
-| Yes | 128 B | 1 | 4 | 541,044 (522,732–603,074) | 541,012 (522,717–603,003) | Worker 63%, Broker 24% |
-| Yes | 128 B | 4 | 1 | 1,087,301 (980,792–1,101,761) | 1,087,239 (980,689–1,101,674) | Broker 43%, Worker 32/32/31/30% |
-| Yes | 128 B | 4 | 4 | 1,026,276 (992,152–1,085,114) | 1,026,037 (991,414–1,084,957) | Worker 30/30/28/28%, Broker 12/12/11/11% |
-| Yes | 1,024 B | 1 | 1 | 186,048 (184,161–188,011) | 186,045 (184,159–188,003) | Worker 20%, Broker 13% |
-| Yes | 1,024 B | 1 | 4 | 186,695 (179,745–189,220) | 186,692 (179,743–189,218) | Worker 21%, Broker 14% |
-| Yes | 1,024 B | 4 | 1 | 193,089 (159,494–202,822) | 193,088 (159,492–202,820) | Broker 13%, Worker 5/5/5/4% |
-| Yes | 1,024 B | 4 | 4 | 201,846 (172,629–206,880) | 201,823 (172,623–206,877) | Worker 5/5/5/5%, Broker 4/4/4/4% |
+| No | 128 B | 1 | 1 | 70,875 (58,878–71,693) | 70,875 (58,876–71,693) | Broker 85%, Worker 49% |
+| No | 128 B | 1 | 4 | 71,080 (66,529–71,790) | 71,079 (66,527–71,789) | Broker 85%, Worker 49% |
+| No | 128 B | 4 | 1 | 65,440 (64,752–65,935) | 63,894 (63,616–64,922) | Broker 84%, Worker 11/11/11/11% |
+| No | 128 B | 4 | 4 | 143,302 (122,953–149,036) | 143,298 (122,949–149,033) | Broker 68/67/66/63%, Worker 38/37/37/35% |
+| No | 1,024 B | 1 | 1 | 59,980 (52,938–61,753) | 59,980 (52,937–61,752) | Broker 82%, Worker 45% |
+| No | 1,024 B | 1 | 4 | 61,949 (53,978–62,604) | 61,949 (53,977–62,604) | Broker 83%, Worker 45% |
+| No | 1,024 B | 4 | 1 | 54,812 (46,160–55,316) | 54,227 (45,586–54,754) | Broker 84%, Worker 12/12/12/11% |
+| No | 1,024 B | 4 | 4 | 89,267 (85,541–90,971) | 89,265 (85,540–90,969) | Broker 43/41/41/40%, Worker 24/24/23/22% |
+| Yes | 128 B | 1 | 1 | 528,201 (452,977–558,178) | 528,170 (452,960–558,120) | Worker 63%, Broker 17% |
+| Yes | 128 B | 1 | 4 | 447,162 (412,051–516,558) | 447,135 (412,019–516,499) | Worker 62%, Broker 17% |
+| Yes | 128 B | 4 | 1 | 1,021,995 (972,595–1,062,629) | 1,021,844 (972,496–1,062,452) | Worker 31/31/30/29%, Broker 31% |
+| Yes | 128 B | 4 | 4 | 1,067,301 (916,223–1,079,114) | 1,067,173 (916,172–1,078,917) | Worker 35/34/33/33%, Broker 10/10/10/9% |
+| Yes | 1,024 B | 1 | 1 | 182,472 (176,273–189,222) | 182,460 (176,268–189,220) | Worker 23%, Broker 12% |
+| Yes | 1,024 B | 1 | 4 | 182,556 (175,845–187,666) | 182,549 (175,831–187,657) | Worker 23%, Broker 11% |
+| Yes | 1,024 B | 4 | 1 | 197,696 (180,280–201,082) | 197,690 (180,278–201,080) | Broker 13%, Worker 6/6/6/6% |
+| Yes | 1,024 B | 4 | 4 | 199,443 (193,558–204,102) | 199,439 (193,548–204,087) | Worker 7/7/7/7%, Broker 4/4/4/4% |
 
-- Without batching, each connection is about 85% busy. Four consumers drain no faster than one
-  over a single connection, and two to three times faster over four connections. With 1,024 B
-  messages over four connections, each connection is about 60% busy.
-- With batching, a single consumer's worker is the busiest process. Four consumers double the
-  rate of 128 B messages, over one connection or four.
+- Without batching, a connection carrying every consumer is about 85% busy, and a single
+  consumer's worker 45–49%. Four consumers drain about 8% slower than one over a single
+  connection. Over four connections they drain 128 B messages twice as fast as one, with each connection
+  63–68% busy, and 1,024 B messages 1.4 times as fast, with no process more than 43% busy.
+- With batching, a single consumer's worker is the busiest process. Four consumers drain 128 B
+  messages 1.9 times as fast as one over a single connection, and 2.4 times as fast over four.
 - Batched 1,024 B messages stay near 200,000 msg/s, about 200 MB/s, while no Pulsar process is
-  more than 21% busy.
+  more than 23% busy.

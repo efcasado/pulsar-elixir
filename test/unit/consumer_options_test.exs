@@ -57,6 +57,11 @@ defmodule Pulsar.Consumer.OptionsTest do
       end
     end
 
+    test "rejects more permits than the broker accepts in one grant" do
+      assert_raise NimbleOptions.ValidationError, ~r/:flow_initial/, fn -> validate!(flow_initial: 2_147_483_648) end
+      assert_raise NimbleOptions.ValidationError, ~r/:flow_refill/, fn -> validate!(flow_refill: 2_147_483_648) end
+    end
+
     test "rejects a policy that is neither :auto nor an MFA" do
       assert_raise NimbleOptions.ValidationError, ~r/:auto or a \{module, function, args\}/, fn ->
         validate!(flow_policy: :whenever)

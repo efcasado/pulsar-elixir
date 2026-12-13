@@ -106,12 +106,12 @@ defmodule Pulsar.Consumer.Options do
       """
     ],
     flow_initial: [
-      type: :non_neg_integer,
+      type: {:in, 0..0x7FFFFFFF},
       default: 100,
       doc: """
-      Permits granted to the broker when a consumer subscribes, under either policy. Every
-      worker instance grants them, so a replacement comes back with its window rather than
-      waiting to be given one.
+      Permits granted to the broker when a consumer subscribes, under either policy, at most
+      2,147,483,647. Every worker instance grants them, so a replacement comes back with its
+      window rather than waiting to be given one.
       """
     ],
     flow_threshold: [
@@ -120,11 +120,11 @@ defmodule Pulsar.Consumer.Options do
       doc: "Outstanding permits at which the default `:auto` policy requests more."
     ],
     flow_refill: [
-      type: :non_neg_integer,
+      type: {:in, 0..0x7FFFFFFF},
       default: 50,
       doc: """
       Permits requested by each refill the default `:auto` policy makes, on top of any a batch
-      overdrew.
+      overdrew, up to 2,147,483,647 in all.
       """
     ],
     initial_position: [
