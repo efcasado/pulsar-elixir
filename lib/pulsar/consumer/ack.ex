@@ -46,6 +46,9 @@ defmodule Pulsar.Consumer.Ack do
 
   @type opt :: {:batch_index_ack_enabled, boolean()} | {:ack_type, :individual | :cumulative}
 
+  @spec entry_key(message_id()) :: entry_key()
+  def entry_key(message_id), do: {message_id.ledgerId, message_id.entryId}
+
   @spec new([opt()]) :: t()
   def new(opts \\ []) do
     %__MODULE__{
@@ -327,7 +330,7 @@ defmodule Pulsar.Consumer.Ack do
   # Once a call completes an entry, its later ids repeat earlier acks and would start its tally
   # again.
   defp count_off_in_call(message_id, {to_send, ack}) do
-    key = {message_id.ledgerId, message_id.entryId}
+    key = entry_key(message_id)
 
     with false <- match?(%{^key => %Binary.MessageIdData{ack_set: []}}, to_send),
          {%Binary.MessageIdData{} = id, ack} <- count_off(ack, message_id) do
@@ -364,7 +367,7 @@ defmodule Pulsar.Consumer.Ack do
   # A batch of one needs no tally: its entry is complete on the single ack it takes.
   defp batch_entry(%Binary.MessageIdData{batch_index: index, batch_size: size} = message_id)
        when is_integer(index) and index >= 0 and is_integer(size) and size > 1 do
-    {{message_id.ledgerId, message_id.entryId}, index, size}
+    {entry_key(message_id), index, size}
   end
 
   defp batch_entry(_message_id), do: nil

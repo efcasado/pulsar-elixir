@@ -198,12 +198,19 @@ defmodule Pulsar.Broker do
     ref
   end
 
+  @spec encode_command(struct()) :: {:ok, binary()} | {:error, term()}
+  def encode_command(command) do
+    {:ok, Pulsar.Protocol.encode(command)}
+  rescue
+    error -> {:error, error}
+  end
+
   @doc """
   Sends a command to the broker without expecting a response.
   """
   @spec send_command(GenServer.server(), struct()) :: :ok | {:error, term()}
   def send_command(broker, command) do
-    with {:ok, frame} <- encode(command), do: :gen_statem.cast(broker, {:send_frame, frame})
+    with {:ok, frame} <- encode_command(command), do: :gen_statem.cast(broker, {:send_frame, frame})
   end
 
   @doc """
@@ -955,12 +962,6 @@ defmodule Pulsar.Broker do
   defp encode_request(command) do
     request_id = System.unique_integer([:positive, :monotonic])
     {:ok, request_id, Pulsar.Protocol.encode(%{command | request_id: request_id})}
-  rescue
-    error -> {:error, error}
-  end
-
-  defp encode(command) do
-    {:ok, Pulsar.Protocol.encode(command)}
   rescue
     error -> {:error, error}
   end

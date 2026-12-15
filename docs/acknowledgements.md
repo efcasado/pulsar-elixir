@@ -100,10 +100,9 @@ Grouping applies to automatic acknowledgements and `Pulsar.Consumer.ack/2`. A ma
 stays together, even if it exceeds the group size. Acknowledgements for producer batches
 follow their own entry rules. Cumulative acknowledgements and stream consumers are unchanged.
 
-A slow callback can delay a flush. The worker flushes on an orderly stop, but a crash or
-disconnect can leave more successful messages for redelivery. Set `ack_grouping: false`
-to keep the previous send timing. Like other worker messages, the flush timer can interrupt
-a GenServer idle timeout returned by a callback.
+A slow callback can delay a flush. The flush timer preserves the callback's idle timeout.
+The worker flushes on an orderly stop, but a crash or disconnect can leave more successful
+messages for redelivery. Set `ack_grouping: false` to keep the previous send timing.
 
 ## Manual Acknowledgement
 

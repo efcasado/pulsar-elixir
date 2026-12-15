@@ -29,6 +29,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
+    def handle_call(:arm_timeout, _from, answers), do: {:reply, :armed, answers, 500}
+
+    def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
+
     def handle_info(message, answers) do
       send(self(), {:callback_info, message})
       {:noreply, answers}
@@ -76,6 +80,86 @@ defmodule Pulsar.Consumer.BatchAckTest do
   @entry 42
 
   describe "grouping acknowledgements" do
+    test "a flush preserves the remaining idle timeout returned by a callback" do
+      state = %{grouped_worker(ack_group_interval_ms: 20) | ready: true}
+      state = deliver_unbatched(state, "one")
+      before_arm = System.monotonic_time(:millisecond)
+      assert {:reply, :armed, state, 500} = Worker.handle_call(:arm_timeout, :from, state)
+      after_arm = System.monotonic_time(:millisecond)
+
+      assert_receive {:timeout, _, {:flush_acks, _}} = flush
+      before_flush = System.monotonic_time(:millisecond)
+      assert {:noreply, _, remaining} = Worker.handle_info(flush, state)
+      after_flush = System.monotonic_time(:millisecond)
+      assert remaining >= max(0, 500 - (after_flush - before_arm))
+      assert remaining <= max(0, 500 - (before_flush - after_arm))
+      assert [_] = acks()
+    end
+
+    test "a late flush preserves an idle timeout until the next real message" do
+      state = %{grouped_worker(ack_group_interval_ms: 1, ack_group_size: 2) | ready: true}
+      state = deliver_unbatched(state, "one", entry: 1)
+      assert_receive {:timeout, _, {:flush_acks, _}} = late
+      state = deliver_unbatched(state, "two", entry: 2)
+      assert [_] = acks()
+
+      assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
+      assert {:noreply, state, 0} = Worker.handle_info(late, state)
+      assert {:reply, true, state} = Worker.handle_call(:ready?, :from, state)
+      assert {:noreply, _} = Worker.handle_info(late, state)
+      refute_received {:callback_info, _}
+      assert [] == acks()
+    end
+
+    test "a malformed duplicate cannot displace a valid acknowledgement in either order" do
+      valid = message_id(1)
+      invalid = %{valid | partition: 2_147_483_648}
+
+      for ids <- [[valid, invalid], [invalid, valid]] do
+        ExUnit.CaptureLog.capture_log(fn ->
+          state =
+            Enum.reduce(ids, grouped_worker([]), fn id, state ->
+              {:reply, :ok, state} = Worker.handle_call({:ack, [id]}, :from, state)
+              state
+            end)
+
+          Worker.terminate(:normal, state)
+        end)
+
+        assert [ack] = acks()
+        assert ack.message_id == [valid]
+      end
+    end
+
+    test "an unencodable manual id cannot discard another delivery's acknowledgement" do
+      state = deliver_unbatched(grouped_worker(ack_group_size: 4), "one", entry: 1)
+      manual = [message_id(2), message_id(3)]
+      {:reply, :ok, state} = Worker.handle_call({:ack, manual}, :from, state)
+      bad_id = %{message_id(4) | ledgerId: -1}
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:reply, :ok, _} = Worker.handle_call({:ack, [bad_id]}, :from, state)
+        end)
+
+      assert log =~ "Failed to send command"
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.sort([message_id(1) | manual])
+    end
+
+    test "an oversized manual list keeps its encodable ids together" do
+      state = grouped_worker(ack_group_size: 1)
+      bad_id = %{message_id(3) | ledgerId: -1}
+      ids = [message_id(1), bad_id, message_id(2)]
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+      end)
+
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.sort([message_id(1), message_id(2)])
+    end
+
     test "flushes 100 entries by default and the tail on its own timer" do
       state = Enum.reduce(1..99, grouped_worker([]), fn n, state -> deliver_unbatched(state, "ok", entry: n) end)
       assert [] == acks()
@@ -85,7 +169,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       state = deliver_unbatched(state, "tail", entry: 101)
       assert [] == acks()
-      timer = state.ack_timer
+      timer = state.ack_group.timer
       assert_receive {:timeout, ^timer, _} = timeout
       assert {:noreply, _} = Worker.handle_info(timeout, state)
       assert [tail] = acks()
@@ -112,9 +196,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "a new delivery keeps the original timer and a foreign timeout goes to the callback" do
       state = deliver_unbatched(grouped_worker(ack_group_interval_ms: 60_000), "one", entry: 1)
-      timer = state.ack_timer
+      timer = state.ack_group.timer
       state = deliver_unbatched(state, "two", entry: 2)
-      assert timer == state.ack_timer
+      assert timer == state.ack_group.timer
       assert Process.read_timer(timer) > 30_000
 
       foreign = {:timeout, make_ref(), {:flush_acks, make_ref()}}
