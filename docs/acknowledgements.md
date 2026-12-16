@@ -96,13 +96,25 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 )
 ```
 
-Grouping applies to automatic acknowledgements and `Pulsar.Consumer.ack/2`. A manual list
-stays together, even if it exceeds the group size. Acknowledgements for producer batches
-follow their own entry rules. Cumulative acknowledgements and stream consumers are unchanged.
+Set `ack_group_size: 1` to send each ready entry immediately. The size ranges from 1 to
+10,000 distinct entries per individual ACK frame. When a manual call fills or exceeds the
+limit, the worker sends the entire group in frames of at most that size, including any
+partial final frame. A list can therefore take several writes. The limit counts entries,
+not encoded bytes.
 
-A slow callback can delay a flush. The flush timer preserves the callback's idle timeout.
-The worker flushes on an orderly stop, but a crash or disconnect can leave more successful
-messages for redelivery. Set `ack_grouping: false` to keep the previous send timing.
+Automatic acknowledgements of assembled chunks go out immediately. When you pass chunk IDs
+to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can group them.
+A disconnect between frames can leave only some chunks for redelivery. Producer batches
+follow their own [entry rules](#batches-and-chunks), even for a batch of one. Cumulative
+acknowledgements and stream consumers bypass grouping.
+
+A slow callback can delay a flush. The timer preserves the callback's idle timeout. If the
+broker's `maxUnackedMessagesPerConsumer` is at or below the group size, dispatch can pause
+until the timer fires. Reduce the size or interval if this limits throughput.
+
+The worker tries to flush before the callback's `terminate/2`. A crash can lose or repeat
+an ACK. A disconnect or broker-requested close discards pending entries, so the broker can
+redeliver messages you already processed.
 
 ## Manual Acknowledgement
 

@@ -34,10 +34,14 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     assert message.payload == "next"
   end
 
-  test "a replacement receives a message whose acknowledgement was buffered at the crash", %{topic: base_topic} do
+  test "a replacement receives a message whose acknowledgement was buffered at the crash", %{
+    topic: base_topic,
+    broker: broker
+  } do
+    client = Utils.start_isolated_client(:consumer_ack_replay, broker)
     topic = base_topic <> "-replay"
-    start_consumer(topic, "replay-sub", ack_group_interval_ms: 60_000)
-    {:ok, producer} = Pulsar.Producer.start(topic, client: @client)
+    start_consumer(topic, "replay-sub", client: client, ack_group_interval_ms: 60_000)
+    {:ok, producer} = Pulsar.Producer.start(topic, client: client)
     :ok = Pulsar.Producer.await_ready(producer)
     assert {:ok, _} = Pulsar.Producer.send(producer, "replay")
     assert_receive {:consumer, worker, %{message_id: id}}

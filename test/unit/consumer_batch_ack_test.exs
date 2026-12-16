@@ -31,12 +31,22 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     def handle_call(:arm_timeout, _from, answers), do: {:reply, :armed, answers, 500}
+    def handle_call(:rotate, _from, answers), do: {:stop, :rotate, :ok, answers}
+
+    def handle_cast(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
 
     def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
+    def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
 
     def handle_info(message, answers) do
       send(self(), {:callback_info, message})
       {:noreply, answers}
+    end
+
+    def terminate(reason, _answers) do
+      send(self(), {:terminated, reason})
+      :ok
     end
 
     def handle_invalid_message(message, answers) do
@@ -206,22 +216,41 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
     end
 
-    test "an explicit list that would overflow a group stays together" do
-      state = grouped_worker(ack_group_size: 3)
-      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map(1..2, &message_id/1)}, :from, state)
-      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map(3..4, &message_id/1)}, :from, state)
-      assert [first] = acks()
-      assert Enum.sort(first.message_id) == Enum.map(1..2, &message_id/1)
-      {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(5..8, &message_id/1)}, :from, state)
-      assert [second, last] = acks()
-      assert Enum.sort(second.message_id) == Enum.map(3..4, &message_id/1)
-      assert Enum.sort(last.message_id) == Enum.map(5..8, &message_id/1)
+    test "a large manual ACK sends every frame immediately, including a partial tail" do
+      for {size, lengths} <- [{1, [1, 1, 1, 1]}, {2, [2, 2]}, {3, [3, 1]}] do
+        state = grouped_worker(ack_group_size: size, ack_group_interval_ms: 60_000)
+        ids = Enum.map(1..4, &message_id/1)
+        {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+        frames = acks()
+        assert Enum.map(frames, &length(&1.message_id)) == lengths
+        assert Enum.sort(Enum.flat_map(frames, & &1.message_id)) == ids
+      end
     end
 
-    test "disabled grouping, groups of one and cumulative acknowledgements send immediately" do
+    test "two small manual calls can overflow the group" do
+      state = grouped_worker(ack_group_size: 3, ack_group_interval_ms: 60_000)
+      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map(1..2, &message_id/1)}, :from, state)
+      assert [] == acks()
+      {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(3..4, &message_id/1)}, :from, state)
+      assert [first, last] = acks()
+      assert length(first.message_id) == 3
+      assert Enum.sort(first.message_id ++ last.message_id) == Enum.map(1..4, &message_id/1)
+    end
+
+    test "a manual ACK crossing the limit includes pending entries only once" do
+      for entries <- [1..3, 2..3] do
+        state = deliver_unbatched(grouped_worker(ack_group_size: 2), "one", entry: 1)
+        {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(entries, &message_id/1)}, :from, state)
+        assert [first, last] = acks()
+        assert length(first.message_id) == 2
+        assert Enum.sort(first.message_id ++ last.message_id) == Enum.map(1..3, &message_id/1)
+      end
+    end
+
+    test "groups of one and cumulative acknowledgements send immediately" do
       cumulative = [subscription_type: :exclusive, ack_type: :cumulative]
 
-      for opts <- [[ack_grouping: false], [ack_group_size: 1], cumulative] do
+      for opts <- [[ack_group_size: 1], cumulative] do
         deliver_unbatched(grouped_worker(opts), "one")
         assert [ack] = acks()
         assert ack.message_id == [message_id()]
@@ -252,19 +281,87 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert retry.message_ids == [message_id(2)]
     end
 
-    test "only orderly termination flushes the pending group" do
-      for reason <- [:normal, :shutdown, {:shutdown, :finished}, :broker_close_requested, :broker_crashed, :boom] do
+    test "shutdown and crashes flush earlier successes" do
+      for reason <- [:normal, :shutdown, {:shutdown, :finished}, :boom] do
         state = deliver_unbatched(grouped_worker([]), "one")
-        assert [] == acks()
         :ok = Worker.terminate(reason, state)
-
-        if reason in [:normal, :shutdown, {:shutdown, :finished}] do
-          assert [ack] = acks()
-          assert ack.message_id == [message_id()]
-        else
-          assert [] == acks()
-        end
+        assert [ack] = acks()
+        assert ack.message_id == [message_id()]
       end
+    end
+
+    test "a callback stop flushes pending entries before callback termination" do
+      for callback <- [:call, :cast, :info, :continue] do
+        state = %{grouped_worker([]) | ready: true}
+        state = deliver_unbatched(state, "one")
+
+        result =
+          case callback do
+            :call -> Worker.handle_call(:rotate, :from, state)
+            :cast -> Worker.handle_cast(:rotate, state)
+            :info -> Worker.handle_info({:stop, :broker_crashed}, state)
+            :continue -> Worker.handle_continue({:callback, :rotate}, state)
+          end
+
+        reason = if callback == :info, do: :broker_crashed, else: :rotate
+        assert result in [{:stop, reason, state}, {:stop, reason, :ok, state}]
+        :ok = Worker.terminate(reason, state)
+        assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
+        assert {:"$gen_cast", {:send_frame, frame}} = event
+        assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
+        assert id == message_id()
+        assert_received {:terminated, ^reason}
+      end
+    end
+
+    test "a broker close, crash or disconnect discards pending acknowledgements" do
+      monitor = make_ref()
+
+      events = [
+        {{:broker_message, %Binary.CommandCloseConsumer{}}, :broker_close_requested},
+        {{:DOWN, monitor, :process, self(), :boom}, :broker_crashed},
+        {{:EXIT, self(), :broker_disconnected}, :broker_disconnected}
+      ]
+
+      for {event, reason} <- events do
+        state = %{grouped_worker([]) | broker_monitor: monitor}
+        state = deliver_unbatched(state, "one")
+        assert {:stop, ^reason, stopped} = Worker.handle_info(event, state)
+        :ok = Worker.terminate(reason, stopped)
+        assert [] == acks()
+      end
+    end
+
+    test "a delivery stop sends pending entries before its own ACK" do
+      state = %{grouped_worker([]) | callback_state: %{"last" => {:stop, :rotate}}}
+      state = deliver_unbatched(state, "one", entry: 1)
+      assert {:stop, :rotate, stopped} = Worker.handle_info(unbatched_delivery("last", []), state)
+      assert [first, last] = acks()
+      :ok = Worker.terminate(:rotate, stopped)
+      assert [] == acks()
+      assert first.message_id == [message_id(1)]
+      assert last.message_id == [message_id()]
+    end
+
+    test "a successful dead letter publish flushes pending entries before its own ACK" do
+      state = %{grouped_worker([]) | dead_letter: diverting_state().dead_letter}
+      state = deliver_unbatched(state, "one", entry: 1)
+      deliver_unbatched(state, "rejected", redelivery_count: 1)
+      assert diverted_payloads() == ["rejected"]
+      assert [first, diverted] = acks()
+      assert first.message_id == [message_id(1)]
+      assert diverted.message_id == [message_id()]
+    end
+
+    test "splits individual ACKs after combining each producer batch's masks" do
+      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 1)
+      ids = [batch_id(0), message_id(1), batch_id(2)]
+      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+      frames = acks()
+      assert Enum.map(frames, &length(&1.message_id)) == [1, 1]
+
+      assert Enum.sort(for frame <- frames, id <- frame.message_id, do: {id.entryId, id.ack_set}) ==
+               [{1, []}, {@entry, [0b010]}]
     end
 
     test "manual batch acknowledgements send partial masks and completed entries immediately" do
@@ -930,8 +1027,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   defp deliver_unbatched(state, payload, opts \\ []) do
-    entry = Keyword.get(opts, :entry, @entry)
-    command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(entry), redelivery_count: 0}
+    {:noreply, new_state} = Worker.handle_info(unbatched_delivery(payload, opts), state)
+    new_state
+  end
+
+  defp unbatched_delivery(payload, opts) do
+    command = %Binary.CommandMessage{
+      consumer_id: 1,
+      message_id: message_id(Keyword.get(opts, :entry, @entry)),
+      redelivery_count: Keyword.get(opts, :redelivery_count, 0)
+    }
 
     # No batch framing, so unwrapping falls back to the payload as it stands.
     metadata = %Binary.MessageMetadata{
@@ -942,8 +1047,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       num_messages_in_batch: 0
     }
 
-    {:noreply, new_state} = Worker.handle_info({:broker_message, Delivery.message(command, metadata, payload)}, state)
-    new_state
+    {:broker_message, Delivery.message(command, metadata, payload)}
   end
 
   defp message_id(entry \\ @entry) do

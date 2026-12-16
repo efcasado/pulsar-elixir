@@ -267,9 +267,9 @@ defmodule Pulsar.Consumer do
   `:calling_self` and takes the consumer down.
 
   For individual acknowledgements, `:ok` means the worker accepted the IDs. The broker may
-  still be waiting for them. By default a worker groups unbatched entries until it reaches
-  `:ack_group_size` or handles the `:ack_group_interval_ms` timer. Set `ack_grouping: false`
-  to send them immediately.
+  still be waiting for them. Classic and queue workers group unbatched entries until they
+  reach `:ack_group_size` or handle the `:ack_group_interval_ms` timer. A list can span
+  several frames. Set `ack_group_size: 1` to send each ready entry immediately.
 
   Pass the original message IDs from the delivery. If any ID is malformed, the call returns
   `{:error, :invalid_message_id}` before submitting any of the IDs to the worker. This check

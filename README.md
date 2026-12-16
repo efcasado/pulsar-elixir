@@ -39,6 +39,14 @@ def deps do
 end
 ```
 
+**Upgrading from 4.0.0?** Classic and queue consumers now group individual ACKs by default.
+They flush at 100 distinct entries or when the worker handles a 100 ms timer. A crash can
+cause more redeliveries. Set `ack_group_size: 1` for immediate ACKs. This sends one frame per
+entry even when a manual call supplies a list. Pass the original
+message IDs to `ack/2` and `nack/2`. Malformed IDs, including plain maps, now return
+`{:error, :invalid_message_id}` for the whole call. See the
+[acknowledgement guide](docs/acknowledgements.md#grouping-individual-acknowledgements).
+
 Upgrading from 3.x? See the
 [upgrade guide](docs/upgrading_to_4.0.md). 4.0 removes `consumer_count`; additional consumers
 on a subscription are separately named resources.

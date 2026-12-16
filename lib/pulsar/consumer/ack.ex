@@ -15,8 +15,8 @@ defmodule Pulsar.Consumer.Ack do
   # layout Java's `BitSet.toLongArray/0` produces: 64 bits per signed word, lowest index first.
   @word_bits 64
   @max_uint64 (1 <<< @word_bits) - 1
-  # An uncompressed batch fits in a uint32 byte count. Each message needs at least
-  # four bytes of metadata length and two for the required payload_size field.
+  # A broker can deliver at most a uint32 of uncompressed bytes per batch. Each
+  # message needs four bytes of metadata length and at least two for payload_size.
   @max_batch_size div(0xFFFFFFFF, 6)
 
   defstruct acked: %{},

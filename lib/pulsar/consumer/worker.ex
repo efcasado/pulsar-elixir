@@ -287,7 +287,7 @@ defmodule Pulsar.Consumer.Worker do
     do: {:noreply, state}
 
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
-    {:stop, :broker_close_requested, state}
+    {:stop, :broker_close_requested, %{state | ack_group: nil}}
   end
 
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, state) do
@@ -385,7 +385,7 @@ defmodule Pulsar.Consumer.Worker do
       ) do
     Logger.info("Broker #{inspect(broker_pid)} crashed: #{inspect(reason)}, consumer will restart")
 
-    {:stop, :broker_crashed, state}
+    {:stop, :broker_crashed, %{state | ack_group: nil}}
   end
 
   @impl true
@@ -400,8 +400,12 @@ defmodule Pulsar.Consumer.Worker do
 
   # A subscribe that failed or timed out leaves the worker listed on its connection, so that it
   # closes a subscription the broker completes late. Only the one it is subscribed through counts.
-  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
-      when broker_pid != attached, do: {:noreply, state}
+  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %{broker_pid: broker_pid} = state) do
+    Logger.info("Broker #{inspect(broker_pid)} disconnected, consumer will restart")
+    {:stop, :broker_disconnected, %{state | ack_group: nil}}
+  end
+
+  def handle_info({:EXIT, _pid, :broker_disconnected}, state), do: {:noreply, state}
 
   def handle_info({:EXIT, pid, reason}, state) do
     Logger.info("#{inspect(pid)} exited: #{inspect(reason)}, consumer stopping")
@@ -526,7 +530,7 @@ defmodule Pulsar.Consumer.Worker do
       to_send == [] ->
         state
 
-      mode == :group and AckGroup.eligible?(state.ack_group, message_ids, to_send) ->
+      mode == :group and AckGroup.eligible?(state.ack_group, message_ids) ->
         send_group(state, AckGroup.add(state.ack_group, to_send))
 
       true ->
@@ -540,13 +544,25 @@ defmodule Pulsar.Consumer.Worker do
   defp send_group(state, {ids, group}), do: send_ack(%{state | ack_group: group}, ids, nil)
 
   defp send_ack(state, message_ids, validation_error) do
+    case state.ack_group do
+      %AckGroup{size: size} when length(message_ids) > size ->
+        message_ids
+        |> Stream.chunk_every(size)
+        |> Enum.each(&send_ack_frame(state, &1, validation_error))
+
+      _ ->
+        send_ack_frame(state, message_ids, validation_error)
+    end
+
+    state
+  end
+
+  defp send_ack_frame(state, message_ids, validation_error) do
     command = Subscription.ack_command(state, message_ids, validation_error)
 
     with {:error, reason} <- Pulsar.Broker.send_command(state.broker_pid, command) do
       Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
     end
-
-    state
   end
 
   defp process_single_message(%Pulsar.Message{} = message, {:continue, state, nacked_ids}) do
@@ -579,7 +595,7 @@ defmodule Pulsar.Consumer.Worker do
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
-        state = ack_message_ids(flush_acks(state), message_ids_list, :immediate, Decoder.wire_validation_error(message))
+        state = ack_message_ids(state, message_ids_list, :immediate, Decoder.wire_validation_error(message))
         {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, nacked_ids}}
     end
   end
@@ -607,7 +623,7 @@ defmodule Pulsar.Consumer.Worker do
 
   @impl true
   def terminate(reason, state) do
-    if reason in [:normal, :shutdown] or match?({:shutdown, _}, reason), do: flush_acks(state)
+    flush_acks(state)
     Dispatch.terminate(reason, state)
     :ok
   end

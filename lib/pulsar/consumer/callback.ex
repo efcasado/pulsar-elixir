@@ -146,7 +146,7 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
-  By default the worker groups individual acknowledgements for unbatched messages. See
+  By default classic and queue workers group individual acknowledgements for unbatched messages. See
   [grouping individual acknowledgements](acknowledgements.html#grouping-individual-acknowledgements)
   for the flush interval and how to opt out.
 

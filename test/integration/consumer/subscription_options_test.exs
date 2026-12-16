@@ -173,13 +173,14 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^timestamp_consumer3, _message}
   end
 
-  test ":start_timestamp is sought once, not again by a worker that restarts", %{topic: base_topic} do
+  test ":start_timestamp is sought once, not again by a worker that restarts", %{topic: base_topic, broker: broker} do
+    client = Utils.start_isolated_client(:consumer_seek_once, broker)
     topic = base_topic <> "-seek-once"
-    {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-once-producer")
+    {:ok, producer} = Pulsar.Producer.start(topic, client: client, name: "seek-once-producer")
     :ok = Pulsar.Producer.await_ready(producer)
     for payload <- ["m1", "m2"], do: {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
 
-    opts = subscription_options(:latest, start_timestamp: 0, ack_grouping: false)
+    opts = Keyword.put(subscription_options(:latest, start_timestamp: 0, ack_group_size: 1), :client, client)
     {:ok, root} = Pulsar.Consumer.start(topic, "seek-once", @consumer_callback, opts)
 
     :ok = Pulsar.Consumer.await_ready(root)
