@@ -150,32 +150,6 @@ defmodule Pulsar.Consumer.Worker do
     GenServer.call(consumer, {:send_flow, permits})
   end
 
-  @doc """
-  Acknowledges one or more messages, batching a list into a single ACK command.
-  Backs `Pulsar.Consumer.ack/2`.
-  """
-  @spec ack(pid(), Binary.MessageIdData.t() | [Binary.MessageIdData.t()]) :: :ok | {:error, term()}
-  def ack(consumer, message_ids) when is_list(message_ids) do
-    GenServer.call(consumer, {:ack, message_ids})
-  end
-
-  def ack(consumer, message_id) do
-    ack(consumer, [message_id])
-  end
-
-  @doc """
-  Negatively acknowledges one or more messages, tracking them for redelivery when
-  `:redelivery_interval` is set. Backs `Pulsar.Consumer.nack/2`.
-  """
-  @spec nack(pid(), Binary.MessageIdData.t() | [Binary.MessageIdData.t()]) :: :ok | {:error, term()}
-  def nack(consumer, message_ids) when is_list(message_ids) do
-    GenServer.call(consumer, {:nack, message_ids})
-  end
-
-  def nack(consumer, message_id) do
-    nack(consumer, [message_id])
-  end
-
   ## GenServer Callbacks
 
   @impl true
@@ -552,7 +526,7 @@ defmodule Pulsar.Consumer.Worker do
       to_send == [] ->
         state
 
-      mode == :group and AckGroup.eligible?(state.ack_group, message_ids) ->
+      mode == :group and AckGroup.eligible?(state.ack_group, message_ids, to_send) ->
         send_group(state, AckGroup.add(state.ack_group, to_send))
 
       true ->
@@ -562,33 +536,17 @@ defmodule Pulsar.Consumer.Worker do
 
   defp flush_acks(state), do: send_group(state, AckGroup.take(state.ack_group))
 
-  defp send_group(state, {:immediate, ids}), do: send_ack(flush_acks(state), ids, nil, :grouped)
   defp send_group(state, {[], group}), do: %{state | ack_group: group}
+  defp send_group(state, {ids, group}), do: send_ack(%{state | ack_group: group}, ids, nil)
 
-  defp send_group(state, {ids, group}) do
-    send_ack(%{state | ack_group: group}, ids, nil, :grouped)
-  end
-
-  defp send_ack(state, message_ids, validation_error, source \\ :immediate) do
+  defp send_ack(state, message_ids, validation_error) do
     command = Subscription.ack_command(state, message_ids, validation_error)
 
     with {:error, reason} <- Pulsar.Broker.send_command(state.broker_pid, command) do
       Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
-
-      if source == :grouped and length(message_ids) > 1, do: send_encodable_acks(state, command)
     end
 
     state
-  end
-
-  # Encoding failed before the cast. Keep the valid ids together in one frame.
-  defp send_encodable_acks(state, command) do
-    valid =
-      Enum.filter(command.message_id, fn id ->
-        match?({:ok, _}, Pulsar.Broker.encode_command(%{command | message_id: [id]}))
-      end)
-
-    if valid != [] and valid != command.message_id, do: send_ack(state, valid, nil)
   end
 
   defp process_single_message(%Pulsar.Message{} = message, {:continue, state, nacked_ids}) do

@@ -186,23 +186,13 @@ defmodule Pulsar.Broker do
     end
   end
 
-  @spec send_ack_with_receipt(GenServer.server(), Binary.CommandAck.t()) :: reference()
+  @spec send_ack_with_receipt(GenServer.server(), Binary.CommandAck.t()) :: {:ok, reference()} | {:error, term()}
   def send_ack_with_receipt(broker, command) do
-    ref = make_ref()
-
-    case encode_request(command) do
-      {:ok, request_id, frame} -> :gen_statem.cast(broker, {:send_ack_with_receipt, {self(), ref}, request_id, frame})
-      {:error, _reason} = error -> send(self(), {ref, error})
+    with {:ok, request_id, frame} <- encode_request(command) do
+      ref = make_ref()
+      :gen_statem.cast(broker, {:send_ack_with_receipt, {self(), ref}, request_id, frame})
+      {:ok, ref}
     end
-
-    ref
-  end
-
-  @spec encode_command(struct()) :: {:ok, binary()} | {:error, term()}
-  def encode_command(command) do
-    {:ok, Pulsar.Protocol.encode(command)}
-  rescue
-    error -> {:error, error}
   end
 
   @doc """
@@ -210,7 +200,7 @@ defmodule Pulsar.Broker do
   """
   @spec send_command(GenServer.server(), struct()) :: :ok | {:error, term()}
   def send_command(broker, command) do
-    with {:ok, frame} <- encode_command(command), do: :gen_statem.cast(broker, {:send_frame, frame})
+    with {:ok, frame} <- encode(command), do: :gen_statem.cast(broker, {:send_frame, frame})
   end
 
   @doc """
@@ -962,6 +952,12 @@ defmodule Pulsar.Broker do
   defp encode_request(command) do
     request_id = System.unique_integer([:positive, :monotonic])
     {:ok, request_id, Pulsar.Protocol.encode(%{command | request_id: request_id})}
+  rescue
+    error -> {:error, error}
+  end
+
+  defp encode(command) do
+    {:ok, Pulsar.Protocol.encode(command)}
   rescue
     error -> {:error, error}
   end

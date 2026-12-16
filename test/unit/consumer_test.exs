@@ -38,6 +38,66 @@ defmodule Pulsar.ConsumerTest do
   end
 
   describe "manual acknowledgement" do
+    test "rejects a malformed id before calling the worker, even in a list of duplicates" do
+      invalid = [
+        nil,
+        :invalid,
+        %{@message_id | entryId: nil},
+        %{@message_id | ledgerId: -1},
+        %{@message_id | entryId: 0x1_0000_0000_0000_0000},
+        %{@message_id | partition: 0x8000_0000},
+        %{@message_id | batch_index: 0},
+        %{@message_id | batch_index: 2, batch_size: 2},
+        %{@message_id | batch_index: 0, batch_size: 2, ack_set: [0b10]},
+        %{@message_id | batch_index: 0, batch_size: 1, ack_set: [0]},
+        %{@message_id | batch_index: -2},
+        %{@message_id | batch_size: 0x8000_0000, batch_index: 0},
+        %{@message_id | batch_size: 0x7FFF_FFFF, batch_index: 0},
+        %{@message_id | first_chunk_message_id: %{@message_id | ledgerId: -1}},
+        %{@message_id | first_chunk_message_id: %{@message_id | batch_index: 2, batch_size: 2}},
+        Map.put(@message_id, :__pb_extensions__, %{invalid: true}),
+        %{@message_id | __unknown_fields__: [:invalid]},
+        %{@message_id | ack_set: [0x8000_0000_0000_0000]},
+        Map.delete(@message_id, :ack_set)
+      ]
+
+      for call <- [&Consumer.ack/2, &Consumer.nack/2], id <- invalid do
+        assert call.(self(), id) == {:error, :invalid_message_id}
+        assert call.(self(), [@message_id, id]) == {:error, :invalid_message_id}
+        assert call.(self(), [id, @message_id]) == {:error, :invalid_message_id}
+      end
+    end
+
+    test "rejects an improper list without submitting its prefix" do
+      assert Consumer.ack(self(), [@message_id | :bad_tail]) == {:error, :invalid_message_id}
+      assert Consumer.nack(self(), [@message_id | :bad_tail]) == {:error, :invalid_message_id}
+    end
+
+    test "rejects inconsistent batch sizes for the same entry" do
+      first = %{@message_id | batch_index: 0, batch_size: 3}
+      second = %{@message_id | batch_index: 1, batch_size: 2}
+
+      assert Consumer.ack(self(), [first, second]) == {:error, :invalid_message_id}
+      assert Consumer.nack(self(), [second, first]) == {:error, :invalid_message_id}
+      assert Consumer.ack(self(), [@message_id, first]) == {:error, :invalid_message_id}
+      assert Consumer.nack(self(), [first, @message_id]) == {:error, :invalid_message_id}
+    end
+
+    test "passes valid ids to the worker in one call" do
+      worker = self()
+      batch = %{@message_id | batch_index: 0, batch_size: 1}
+      mask = %{@message_id | batch_index: 63, batch_size: 64, ack_set: [-1]}
+      chunks = [@message_id, %{@message_id | entryId: 2, first_chunk_message_id: @message_id}]
+
+      for {op, call} <- [ack: &Consumer.ack/2, nack: &Consumer.nack/2], ids <- [[], batch, mask, chunks] do
+        task = Task.async(fn -> call.(worker, ids) end)
+        expected = List.wrap(ids)
+        assert_receive {:"$gen_call", from, {^op, ^expected}}
+        GenServer.reply(from, :ok)
+        assert Task.await(task) == :ok
+      end
+    end
+
     test "returns an error for a stale worker pid" do
       worker = dead_pid()
 

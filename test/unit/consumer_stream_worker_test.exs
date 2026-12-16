@@ -15,7 +15,11 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     @moduledoc false
     use Callback
 
+    def handle_message(%{payload: "update"}, test), do: {:ok, {test, :updated}}
+    def handle_message(%{payload: "finish"}, test), do: {:stop, :normal, {test, :finished}}
     def handle_message(%{payload: "fail"}, test), do: {:error, :processing_failed, test}
+
+    def handle_message(message, {test, :updated}), do: handle_message(message, test)
 
     def handle_message(message, test) do
       send(test, {:handled, message.payload})
@@ -27,6 +31,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       {:noreply, test}
     end
 
+    def terminate(reason, {test, state}), do: send(test, {:terminated, reason, state})
     def terminate(reason, test), do: send(test, {:terminated, reason})
   end
 
@@ -146,13 +151,54 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     assert {:noreply, _state, {:continue, :release}} = StreamWorker.handle_info({ref, receipt}, state)
   end
 
-  test "stops when an acknowledgement cannot be sent" do
-    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
-    state = worker_state(acks: Ack.new(ack_type: :individual), pending: pending_deliveries([unencodable]))
+  test "an encoding failure stops a batch with the latest callback state" do
+    state = worker_state(consumer_id: -1)
+    delivery = delivery(batch_payload(["update", "second"]), num_messages_in_batch: 2)
 
-    assert {:reply, :ok, state, :infinity} = StreamWorker.handle_call({:ack, [unencodable]}, self(), state)
-    assert_received {ref, {:error, %Protobuf.EncodeError{}} = refusal}
+    assert {:stop, {:stream_ack_failed, {:error, %Protobuf.EncodeError{}}} = reason, stopped} =
+             StreamWorker.handle_info(delivery, state)
 
+    refute_received {:handled, _payload}
+    assert stopped.receipts == %{}
+    StreamWorker.terminate(reason, stopped)
+    assert_received {:terminated, ^reason, :updated}
+  end
+
+  test "an encoding failure preserves a callback's deliberate stop" do
+    assert {:stop, :normal, stopped} = StreamWorker.handle_info(delivery("finish"), worker_state(consumer_id: -1))
+    StreamWorker.terminate(:normal, stopped)
+    assert_received {:terminated, :normal, :finished}
+    refute_received {_ref, {:error, _reason}}
+  end
+
+  test "a failed ACK for a skipped batch index stops before delivery" do
+    state = worker_state(consumer_id: -1, acks: Ack.new(batch_index_ack_enabled: true))
+    {:broker_message, {command, body}} = delivery(batch_payload(["skipped", "second"]), num_messages_in_batch: 2)
+    message = {:broker_message, {%{command | ack_set: [0b10]}, body}}
+
+    assert {:stop, {:stream_ack_failed, {:error, %Protobuf.EncodeError{}}}, _} =
+             StreamWorker.handle_info(message, state)
+
+    refute_received {:handled, _payload}
+  end
+
+  test "a drain stops and replies with the encoding error for a malformed stored id" do
+    id = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
+    stored = %{id | partition: 0x8000_0000}
+    state = worker_state(acks: Ack.new(ack_type: :individual), pending: pending_deliveries([stored]))
+    {:noreply, draining, :infinity} = assignment(:revoked, state)
+
+    assert {:stop, {:stream_ack_failed, error}, error, stopped} =
+             StreamWorker.handle_call({:ack, [id]}, self(), draining)
+
+    assert {:error, %Protobuf.EncodeError{}} = error
+    assert stopped.receipts == %{}
+  end
+
+  test "a broker refusal still stops a worker waiting for a receipt" do
+    {:noreply, state} = StreamWorker.handle_info(delivery("one"), worker_state())
+    assert_received {:"$gen_cast", {:send_ack_with_receipt, {_pid, ref}, _request_id, _frame}}
+    refusal = {:error, :disconnected}
     assert {:stop, {:stream_ack_failed, ^refusal}, _state} = StreamWorker.handle_info({ref, refusal}, state)
   end
 
@@ -241,11 +287,13 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       status = %{
         message: {:broker_message, "payload"},
         state: %{callback_state: "private state"},
-        log: ["previous delivery"],
-        reason: {:stream_delivery_failed, :rejected}
+        log: ["previous delivery"]
       }
 
-      assert StreamWorker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
+      for failure <- [:stream_delivery_failed, :stream_ack_failed] do
+        status = Map.put(status, :reason, {failure, :rejected})
+        assert StreamWorker.format_status(status) == %{status | message: :redacted, state: :redacted, log: []}
+      end
     end
   end
 

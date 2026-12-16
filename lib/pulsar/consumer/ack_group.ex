@@ -22,41 +22,41 @@ defmodule Pulsar.Consumer.AckGroup do
   end
 
   # Check the original ids because the ledger strips the batch index on completion.
-  @spec eligible?(t() | nil, [Ack.message_id()]) :: boolean()
-  def eligible?(nil, _), do: false
+  @spec eligible?(t() | nil, [Ack.message_id()], [Ack.message_id()]) :: boolean()
+  def eligible?(nil, _, _), do: false
 
-  def eligible?(_group, original) do
-    Enum.all?(original, &match?(%Binary.MessageIdData{batch_index: -1, ack_set: []}, &1))
+  def eligible?(group, original, ready) do
+    length(ready) < group.size and Enum.all?(original, &groupable?/1)
   end
 
-  @spec add(t(), [Ack.message_id()]) :: {:immediate, [Ack.message_id()]} | {[Ack.message_id()], t()}
-  def add(group, ids) when length(ids) >= group.size, do: {:immediate, ids}
+  # A decoded id can lack required fields, including inside the first chunk id.
+  # Keep those encoding failures out of unrelated acknowledgements.
+  defp groupable?(%Binary.MessageIdData{batch_index: -1, ack_set: [], first_chunk_message_id: nil} = id) do
+    is_integer(id.ledgerId) and is_integer(id.entryId)
+  end
 
+  defp groupable?(_), do: false
+
+  @spec add(t(), [Ack.message_id()]) :: {[Ack.message_id()], t()}
   def add(group, ids) do
-    case put_ids(group.pending, ids) do
-      pending when map_size(pending) < group.size ->
+    pending = put_ids(group.pending, ids)
+
+    cond do
+      map_size(pending) < group.size ->
         {[], buffer(group, pending)}
 
-      pending when map_size(pending) == group.size ->
+      map_size(pending) == group.size ->
         take(%{group | pending: pending})
 
-      _overflow_or_conflict ->
-        # Keep each manual list intact, even when it conflicts with a pending id.
+      true ->
+        # Keep a manual list together when it would overflow the group.
         {ready, group} = take(group)
         {ready, buffer(group, put_ids(%{}, ids))}
     end
   end
 
-  defp put_ids(pending, []), do: pending
-
-  defp put_ids(pending, [id | rest]) do
-    key = Ack.entry_key(id)
-
-    case pending do
-      %{^key => ^id} -> put_ids(pending, rest)
-      %{^key => _} -> :conflict
-      _ -> put_ids(Map.put(pending, key, id), rest)
-    end
+  defp put_ids(pending, ids) do
+    Enum.reduce(ids, pending, fn id, acc -> Map.put_new(acc, Ack.entry_key(id), id) end)
   end
 
   defp buffer(group, pending) do

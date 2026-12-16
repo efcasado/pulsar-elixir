@@ -115,6 +115,11 @@ that work:
 The process doing the work calls `Pulsar.Consumer.ack/2` or `Pulsar.Consumer.nack/2` when it knows
 the outcome, whatever the consumer's type.
 
+Pass the original IDs unchanged to the worker that delivered them. Both functions return
+`{:error, :invalid_message_id}` if an ID is malformed, for example when a batch index falls
+outside its batch. The worker receives none of the IDs in a rejected list. Earlier calls
+remain in effect.
+
 A stream consumer (`consumer_type: :stream`) acknowledges cumulatively: an ACK also covers every
 earlier delivery on the same worker. Work that finishes out of order, as in the example below, can
 then acknowledge a message whose work later fails. Finish a stream consumer's work in delivery

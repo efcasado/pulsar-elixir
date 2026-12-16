@@ -205,14 +205,11 @@ defmodule Pulsar.Consumer.StreamWorker do
         fn -> Subscription.metadata(state) end
       )
 
-    state =
-      %{state | chunked_message_contexts: chunks}
-      |> Flow.consume(permits)
-      |> record_skipped_ids(skipped_ids)
+    state = Flow.consume(%{state | chunked_message_contexts: chunks}, permits)
 
-    case Enum.reduce_while(messages, state, &deliver/2) do
-      %__MODULE__{} = state -> {:noreply, Flow.refill(state, permits)}
-      {:stop, reason, state} -> {:stop, reason, state}
+    with %__MODULE__{} = state <- record_skipped_ids(state, skipped_ids),
+         %__MODULE__{} = state <- Enum.reduce_while(messages, state, &deliver/2) do
+      {:noreply, Flow.refill(state, permits)}
     end
   end
 
@@ -276,8 +273,10 @@ defmodule Pulsar.Consumer.StreamWorker do
   end
 
   def handle_call({:ack, message_ids}, _from, state) when is_list(message_ids) do
-    state = acknowledge(state, message_ids, nil)
-    {:reply, :ok, state, drain_continue(state)}
+    case acknowledge(state, message_ids, nil) do
+      %__MODULE__{} = state -> {:reply, :ok, state, drain_continue(state)}
+      {:stop, {:stream_ack_failed, error} = reason, state} -> {:stop, reason, error, state}
+    end
   end
 
   # A later cumulative acknowledgement would cover a delivery the callback gave up on. Exiting
@@ -304,10 +303,11 @@ defmodule Pulsar.Consumer.StreamWorker do
     :ok
   end
 
-  # A failed delivery exits the worker so that the broker replays it. The report would otherwise
-  # carry the delivery and the callback state.
+  # A delivery or its ACK can fail while processing the broker message. The crash
+  # report would otherwise carry the payload and callback state.
   @impl true
-  def format_status(%{reason: {:stream_delivery_failed, _reason}} = status) do
+  def format_status(%{reason: {failure, _reason}} = status)
+      when failure in [:stream_delivery_failed, :stream_ack_failed] do
     status
     |> Map.replace(:message, :redacted)
     |> Map.replace(:state, :redacted)
@@ -402,7 +402,12 @@ defmodule Pulsar.Consumer.StreamWorker do
 
     case result do
       {:ok, callback_state} ->
-        {:cont, %{acknowledge(state, ids, Decoder.wire_validation_error(message)) | callback_state: callback_state}}
+        state = %{state | callback_state: callback_state}
+
+        case acknowledge(state, ids, Decoder.wire_validation_error(message)) do
+          %__MODULE__{} = state -> {:cont, state}
+          {:stop, _, _} = stop -> {:halt, stop}
+        end
 
       {:noreply, callback_state} ->
         {:cont, %{state | callback_state: callback_state}}
@@ -414,7 +419,8 @@ defmodule Pulsar.Consumer.StreamWorker do
         {:halt, {:stop, {:stream_delivery_failed, reason}, %{state | callback_state: callback_state}}}
 
       {:stop, reason, callback_state} ->
-        state = acknowledge(state, ids, Decoder.wire_validation_error(message))
+        # A failed final ACK must not turn a transient worker's normal completion into a restart.
+        _ = acknowledge(state, ids, Decoder.wire_validation_error(message))
         {:halt, {:stop, reason, %{state | callback_state: callback_state}}}
     end
   end
@@ -433,9 +439,9 @@ defmodule Pulsar.Consumer.StreamWorker do
   # Acknowledging a delivery acknowledges every earlier one on this worker. A partial batch may
   # replay if batch-index acknowledgements are disabled; the broker keeps its unread suffix.
   defp acknowledge(%__MODULE__{acks: %Ack{ack_type: :cumulative}} = state, ids, validation_error) do
-    state = ack_message_ids(state, ids, validation_error)
     last = ids |> Enum.map(&Ack.cursor_position/1) |> Enum.max()
-    %{state | pending: Map.reject(state.pending, fn {position, _delivery} -> position <= last end)}
+    pending = Map.reject(state.pending, fn {position, _delivery} -> position <= last end)
+    ack_message_ids(%{state | pending: pending}, ids, validation_error)
   end
 
   # A bucket-shared subscription forbids cumulative acknowledgements on the wire, and its
@@ -469,8 +475,11 @@ defmodule Pulsar.Consumer.StreamWorker do
   # subscription, so each is sent as a request.
   defp send_ack(state, message_ids, validation_error) do
     command = Subscription.ack_command(state, message_ids, validation_error)
-    ref = Pulsar.Broker.send_ack_with_receipt(state.broker_pid, command)
-    %{state | receipts: Map.put(state.receipts, ref, true)}
+
+    case Pulsar.Broker.send_ack_with_receipt(state.broker_pid, command) do
+      {:ok, ref} -> %{state | receipts: Map.put(state.receipts, ref, true)}
+      {:error, _} = error -> {:stop, {:stream_ack_failed, error}, state}
+    end
   end
 
   defp report_nacked(state, ids) do

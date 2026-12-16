@@ -2,6 +2,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  alias Pulsar.Consumer
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Decoder
@@ -111,53 +112,50 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
     end
 
-    test "a malformed duplicate cannot displace a valid acknowledgement in either order" do
-      valid = message_id(1)
-      invalid = %{valid | partition: 2_147_483_648}
+    test "rejects a malformed manual list without disturbing pending acknowledgements" do
+      worker = start_worker(ack_group_size: 2, ack_group_interval_ms: 60_000)
+      bad_id = %{message_id(1) | partition: 0x8000_0000}
 
-      for ids <- [[valid, invalid], [invalid, valid]] do
-        ExUnit.CaptureLog.capture_log(fn ->
-          state =
-            Enum.reduce(ids, grouped_worker([]), fn id, state ->
-              {:reply, :ok, state} = Worker.handle_call({:ack, [id]}, :from, state)
-              state
-            end)
+      assert :ok = Consumer.ack(worker, message_id(1))
+      assert {:error, :invalid_message_id} = Consumer.ack(worker, [message_id(2), bad_id])
+      assert {:error, :invalid_message_id} = Consumer.nack(worker, [bad_id, message_id(2)])
+      assert [] == acks()
 
-          Worker.terminate(:normal, state)
-        end)
-
-        assert [ack] = acks()
-        assert ack.message_id == [valid]
-      end
+      assert :ok = Consumer.ack(worker, message_id(3))
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == [message_id(1), message_id(3)]
     end
 
-    test "an unencodable manual id cannot discard another delivery's acknowledgement" do
-      state = deliver_unbatched(grouped_worker(ack_group_size: 4), "one", entry: 1)
-      manual = [message_id(2), message_id(3)]
-      {:reply, :ok, state} = Worker.handle_call({:ack, manual}, :from, state)
-      bad_id = %{message_id(4) | ledgerId: -1}
+    @tag :capture_log
+    test "an incomplete chunk id from the broker cannot discard a pending ACK" do
+      state = grouped_worker(ack_group_size: 2, ack_group_interval_ms: 60_000)
+      state = deliver_unbatched(state, "one", entry: 1)
+      command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(2)}
+      {_, rest} = Delivery.message(command, %Binary.MessageMetadata{num_messages_in_batch: 0}, "two")
+      id = %{message_id(2) | first_chunk_message_id: Binary.MessageIdData.decode(<<>>)}
 
-      log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert {:reply, :ok, _} = Worker.handle_call({:ack, [bad_id]}, :from, state)
-        end)
-
-      assert log =~ "Failed to send command"
+      assert {:noreply, _} = Worker.handle_info({:broker_message, {%{command | message_id: id}, rest}}, state)
       assert [ack] = acks()
-      assert Enum.sort(ack.message_id) == Enum.sort([message_id(1) | manual])
+      assert ack.message_id == [message_id(1)]
     end
 
-    test "an oversized manual list keeps its encodable ids together" do
-      state = grouped_worker(ack_group_size: 1)
-      bad_id = %{message_id(3) | ledgerId: -1}
-      ids = [message_id(1), bad_id, message_id(2)]
+    test "a rejected cumulative ACK cannot suppress the next valid one" do
+      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative)
+      bad_id = message_id(0x1_0000_0000_0000_0000)
+      assert {:error, :invalid_message_id} = Consumer.ack(worker, bad_id)
+      assert :ok = Consumer.ack(worker, message_id(1))
+      assert [%{ack_type: :Cumulative, message_id: [id]}] = acks()
+      assert id == message_id(1)
+    end
 
-      ExUnit.CaptureLog.capture_log(fn ->
-        assert {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
-      end)
-
-      assert [ack] = acks()
-      assert Enum.sort(ack.message_id) == Enum.sort([message_id(1), message_id(2)])
+    test "a rejected NACK list leaves earlier redelivery requests intact" do
+      worker = start_worker(redelivery_interval: 60_000)
+      assert :ok = Consumer.nack(worker, message_id(1))
+      assert {:error, :invalid_message_id} = Consumer.nack(worker, [message_id(2), message_id(-1)])
+      send(worker, :trigger_redelivery)
+      assert_receive {:"$gen_cast", {:send_frame, frame}}
+      assert {:ok, %Binary.CommandRedeliverUnacknowledgedMessages{message_ids: [id]}} = Pulsar.Protocol.decode(frame)
+      assert id == message_id(1)
     end
 
     test "flushes 100 entries by default and the tail on its own timer" do
@@ -862,6 +860,11 @@ defmodule Pulsar.Consumer.BatchAckTest do
     after
       0 -> Enum.reverse(acc)
     end
+  end
+
+  defp start_worker(opts) do
+    state = grouped_worker(opts)
+    start_supervised!({Task, fn -> :gen_server.enter_loop(Worker, [], state) end})
   end
 
   defp grouped_worker(opts) do

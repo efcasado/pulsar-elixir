@@ -183,14 +183,14 @@ defmodule Pulsar.BrokerTest do
     assert {:error, %Protobuf.EncodeError{}} = Broker.send_command(self(), flow)
     assert {:error, %Protobuf.EncodeError{}} = Broker.send_request(self(), seek)
 
-    ref =
-      Broker.send_ack_with_receipt(self(), %Proto.CommandAck{
-        consumer_id: 1,
-        ack_type: :Individual,
-        message_id: [%Proto.MessageIdData{ledgerId: -1, entryId: 0}]
-      })
+    ack = %Proto.CommandAck{
+      consumer_id: 1,
+      ack_type: :Individual,
+      message_id: [%Proto.MessageIdData{ledgerId: -1, entryId: 0}]
+    }
 
-    assert_received {^ref, {:error, %Protobuf.EncodeError{}}}
+    assert {:error, %Protobuf.EncodeError{}} = Broker.send_ack_with_receipt(self(), ack)
+    refute_received {_ref, {:error, _reason}}
     refute_received {:"$gen_cast", _request}
   end
 

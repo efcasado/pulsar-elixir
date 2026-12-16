@@ -15,6 +15,9 @@ defmodule Pulsar.Consumer.Ack do
   # layout Java's `BitSet.toLongArray/0` produces: 64 bits per signed word, lowest index first.
   @word_bits 64
   @max_uint64 (1 <<< @word_bits) - 1
+  # An uncompressed batch fits in a uint32 byte count. Each message needs at least
+  # four bytes of metadata length and two for the required payload_size field.
+  @max_batch_size div(0xFFFFFFFF, 6)
 
   defstruct acked: %{},
             nacked: MapSet.new(),
@@ -45,6 +48,55 @@ defmodule Pulsar.Consumer.Ack do
         }
 
   @type opt :: {:batch_index_ack_enabled, boolean()} | {:ack_type, :individual | :cumulative}
+
+  @spec valid_message_ids?(term()) :: boolean()
+  def valid_message_ids?(ids) do
+    all_valid?(ids) and (Enum.all?(ids, &(&1.batch_index == -1)) or consistent_batches?(ids, %{}))
+  end
+
+  defp all_valid?([]), do: true
+  defp all_valid?([id | rest]), do: valid_id?(id) and all_valid?(rest)
+  defp all_valid?(_), do: false
+
+  defp consistent_batches?([], _sizes), do: true
+
+  defp consistent_batches?([id | rest], sizes) do
+    key = entry_key(id)
+    size = if id.batch_index == -1, do: :whole, else: id.batch_size
+    Map.get(sizes, key, size) == size and consistent_batches?(rest, Map.put(sizes, key, size))
+  end
+
+  defp valid_id?(
+         %Binary.MessageIdData{
+           ledgerId: ledger,
+           entryId: entry,
+           partition: partition,
+           batch_index: index,
+           batch_size: size,
+           ack_set: words,
+           first_chunk_message_id: chunk
+         } = id
+       )
+       when ledger in 0..@max_uint64 and entry in 0..@max_uint64 and partition in -1..0x7FFFFFFF and is_list(words) do
+    valid_batch?(index, size) and (is_nil(chunk) or valid_id?(chunk)) and encodable?(id) and
+      (index == -1 or deliverable?(outstanding(words), index))
+  end
+
+  defp valid_id?(_), do: false
+
+  defp valid_batch?(-1, size), do: is_nil(size) or size in 0..@max_batch_size
+  defp valid_batch?(index, size), do: size in 1..@max_batch_size and is_integer(index) and index >= 0 and index < size
+
+  # The scalar checks cover ordinary ids. Only extended ids need a trial encoding.
+  defp encodable?(%{ack_set: [], first_chunk_message_id: nil, __unknown_fields__: []} = id)
+       when not is_map_key(id, :__pb_extensions__), do: true
+
+  defp encodable?(id) do
+    Binary.MessageIdData.encode(id)
+    true
+  rescue
+    _ -> false
+  end
 
   @spec entry_key(message_id()) :: entry_key()
   def entry_key(message_id), do: {message_id.ledgerId, message_id.entryId}
