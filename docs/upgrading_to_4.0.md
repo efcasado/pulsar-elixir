@@ -226,9 +226,6 @@ way.
 
 ## Where to look next
 
-- When upgrading beyond 4.0.0, review the new default
-  [ACK grouping](acknowledgements.md#grouping-individual-acknowledgements) and
-  [manual message ID validation](acknowledgements.md#manual-acknowledgement).
 - `Pulsar.Client` documents declared resources.
 - `Pulsar.Consumer` documents startup, readiness, flow control, and stopping.
 - `Pulsar.Consumer.Callback` documents scaling consumers and callback lifecycle events.

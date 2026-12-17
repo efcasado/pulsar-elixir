@@ -96,11 +96,10 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 )
 ```
 
-Set `ack_group_size: 1` to send each ready entry immediately. The size ranges from 1 to
-10,000 distinct entries per individual ACK frame. When a manual call fills or exceeds the
-limit, the worker sends the entire group in frames of at most that size, including any
-partial final frame. A list can therefore take several writes. The limit counts entries,
-not encoded bytes.
+`ack_group_size` sets the maximum number of distinct entries per individual ACK frame
+(1–10,000). The encoded size can vary. When a manual call fills or exceeds the limit,
+the worker sends the entire group, including any partial final frame. Set `ack_group_size: 1`
+for immediate ACKs. This sends one frame per entry even for a list of IDs.
 
 Automatic acknowledgements of assembled chunks go out immediately. When you pass chunk IDs
 to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can group them.
@@ -116,6 +115,19 @@ The worker tries to flush before the callback's `terminate/2`. A crash can lose 
 an ACK. A disconnect or broker-requested close discards pending entries, so the broker can
 redeliver messages you already processed.
 
+### Broadway batches
+
+With [off_broadway_pulsar](https://github.com/efcasado/off_broadway_pulsar), try matching
+`ack_group_size` to Broadway's `batch_size` when it's an integer from 1 to 10,000. For
+larger batches or a custom batch splitter, choose an ACK group size within that range.
+
+For example, with `batch_size: 200`, set `consumer_opts: [ack_group_size: 200]` on the
+producer. A worker with an empty group can then acknowledge 200 distinct unbatched
+entries in one frame. The default of 100 takes two.
+
+Broadway counts messages per batch. Pulsar counts distinct entries per worker. If a batch
+spans workers or Broadway flushes early, a worker may wait for more entries or its ACK timer.
+
 ## Manual Acknowledgement
 
 Return `{:noreply, state}` when work continues outside the callback. Pass two opaque values to
@@ -127,8 +139,11 @@ that work:
 The process doing the work calls `Pulsar.Consumer.ack/2` or `Pulsar.Consumer.nack/2` when it knows
 the outcome, whatever the consumer's type.
 
+An `:ok` from `ack/2` means the worker accepted the IDs. It may still be waiting to send
+the group to the broker.
+
 Pass the original IDs unchanged to the worker that delivered them. Both functions return
-`{:error, :invalid_message_id}` if an ID is malformed, for example when a batch index falls
+`{:error, :invalid_message_id}` for plain maps or malformed IDs, such as a batch index
 outside its batch. The worker receives none of the IDs in a rejected list. Earlier calls
 remain in effect.
 
