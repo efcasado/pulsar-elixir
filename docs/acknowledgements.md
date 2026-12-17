@@ -101,6 +101,10 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 the worker sends the entire group, including any partial final frame. Set `ack_group_size: 1`
 for immediate ACKs. This sends one frame per entry even for a list of IDs.
 
+If you usually pass `Pulsar.Consumer.ack/2` a list of IDs for 200 distinct unbatched
+entries, try `ack_group_size: 200`. A worker with an empty group can then send the list
+in one frame. The default of 100 takes two.
+
 Automatic acknowledgements of assembled chunks go out immediately. When you pass chunk IDs
 to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can group them.
 A disconnect between frames can leave only some chunks for redelivery. Producer batches
@@ -114,19 +118,6 @@ until the timer fires. Reduce the size or interval if this limits throughput.
 The worker tries to flush before the callback's `terminate/2`. A crash can lose or repeat
 an ACK. A disconnect or broker-requested close discards pending entries, so the broker can
 redeliver messages you already processed.
-
-### Broadway batches
-
-With [off_broadway_pulsar](https://github.com/efcasado/off_broadway_pulsar), try matching
-`ack_group_size` to Broadway's `batch_size` when it's an integer from 1 to 10,000. For
-larger batches or a custom batch splitter, choose an ACK group size within that range.
-
-For example, with `batch_size: 200`, set `consumer_opts: [ack_group_size: 200]` on the
-producer. A worker with an empty group can then acknowledge 200 distinct unbatched
-entries in one frame. The default of 100 takes two.
-
-Broadway counts messages per batch. Pulsar counts distinct entries per worker. If a batch
-spans workers or Broadway flushes early, a worker may wait for more entries or its ACK timer.
 
 ## Manual Acknowledgement
 
