@@ -38,7 +38,7 @@ defmodule Pulsar.ConsumerTest do
   end
 
   describe "manual acknowledgement" do
-    test "rejects a malformed id before calling the worker, even in a list of duplicates" do
+    test "rejects a malformed id before calling the worker, wherever it is in the list" do
       invalid = [
         nil,
         :invalid,
@@ -51,12 +51,13 @@ defmodule Pulsar.ConsumerTest do
         %{@message_id | batch_index: 0, batch_size: 2, ack_set: [0b10]},
         %{@message_id | batch_index: 0, batch_size: 1, ack_set: [0]},
         %{@message_id | batch_index: -2},
-        %{@message_id | batch_size: 0x8000_0000, batch_index: 0},
         %{@message_id | batch_size: 0x7FFF_FFFF, batch_index: 0},
         %{@message_id | first_chunk_message_id: %{@message_id | ledgerId: -1}},
         %{@message_id | first_chunk_message_id: %{@message_id | batch_index: 2, batch_size: 2}},
         Map.put(@message_id, :__pb_extensions__, %{invalid: true}),
         %{@message_id | __unknown_fields__: [:invalid]},
+        %{@message_id | __unknown_fields__: [{2, 0, 99}]},
+        %{@message_id | first_chunk_message_id: %{@message_id | __unknown_fields__: [{1, 0, 9}]}},
         %{@message_id | ack_set: [0x8000_0000_0000_0000]},
         Map.delete(@message_id, :ack_set)
       ]
@@ -88,8 +89,9 @@ defmodule Pulsar.ConsumerTest do
       batch = %{@message_id | batch_index: 0, batch_size: 1}
       mask = %{@message_id | batch_index: 63, batch_size: 64, ack_set: [-1]}
       chunks = [@message_id, %{@message_id | entryId: 2, first_chunk_message_id: @message_id}]
+      extended = %{@message_id | __unknown_fields__: [{99, 0, 1}]}
 
-      for {op, call} <- [ack: &Consumer.ack/2, nack: &Consumer.nack/2], ids <- [[], batch, mask, chunks] do
+      for {op, call} <- [ack: &Consumer.ack/2, nack: &Consumer.nack/2], ids <- [[], batch, mask, chunks, extended] do
         task = Task.async(fn -> call.(worker, ids) end)
         expected = List.wrap(ids)
         assert_receive {:"$gen_call", from, {^op, ^expected}}

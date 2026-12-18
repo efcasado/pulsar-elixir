@@ -18,6 +18,7 @@ defmodule Pulsar.Consumer.Ack do
   # A broker can deliver at most a uint32 of uncompressed bytes per batch. Each
   # message needs four bytes of metadata length and at least two for payload_size.
   @max_batch_size div(0xFFFFFFFF, 6)
+  @id_fields Map.keys(Binary.MessageIdData.__message_props__().field_props)
 
   defstruct acked: %{},
             nacked: MapSet.new(),
@@ -94,9 +95,10 @@ defmodule Pulsar.Consumer.Ack do
   defp encodable?(%{ack_set: [], first_chunk_message_id: nil, __unknown_fields__: []} = id)
        when not is_map_key(id, :__pb_extensions__), do: true
 
+  # An unknown field with a declared number would override that field when decoded.
   defp encodable?(id) do
     Binary.MessageIdData.encode(id)
-    true
+    not Enum.any?(id.__unknown_fields__, fn {number, _, _} -> number in @id_fields end)
   rescue
     _ -> false
   end
