@@ -91,9 +91,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
   @ledger 7
   @entry 42
 
-  describe "grouping acknowledgements" do
+  describe "buffering acknowledgements" do
     test "a flush preserves the remaining idle timeout returned by a callback" do
-      state = %{grouped_worker(ack_group_interval_ms: 20) | ready: true}
+      state = %{buffered_worker(ack_flush_interval_ms: 20) | ready: true}
       state = deliver_unbatched(state, "one")
       before_arm = System.monotonic_time(:millisecond)
       assert {:reply, :armed, state, 500} = Worker.handle_call(:arm_timeout, :from, state)
@@ -109,7 +109,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a late flush preserves an idle timeout until the next real message" do
-      state = %{grouped_worker(ack_group_interval_ms: 1, ack_group_size: 2) | ready: true}
+      state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 2) | ready: true}
       state = deliver_unbatched(state, "one", entry: 1)
       assert_receive {:timeout, _, {:flush_acks, _}} = late
       state = deliver_unbatched(state, "two", entry: 2)
@@ -124,7 +124,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "rejects a malformed manual list without disturbing pending acknowledgements" do
-      worker = start_worker(ack_group_size: 2, ack_group_interval_ms: 60_000)
+      worker = start_worker(ack_buffer_size: 2, ack_flush_interval_ms: 60_000)
       bad_id = %{message_id(1) | partition: 0x8000_0000}
 
       assert :ok = Consumer.ack(worker, message_id(1))
@@ -139,7 +139,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     @tag :capture_log
     test "an incomplete chunk id from the broker cannot discard a pending ACK" do
-      state = grouped_worker(ack_group_size: 2, ack_group_interval_ms: 60_000)
+      state = buffered_worker(ack_buffer_size: 2, ack_flush_interval_ms: 60_000)
       state = deliver_unbatched(state, "one", entry: 1)
       command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(2)}
       {_, rest} = Delivery.message(command, %Binary.MessageMetadata{num_messages_in_batch: 0}, "two")
@@ -151,7 +151,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a rejected cumulative ACK cannot suppress the next valid one" do
-      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_group_size: 1)
+      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 1)
       bad_id = message_id(0x1_0000_0000_0000_0000)
       assert {:error, :invalid_message_id} = Consumer.ack(worker, bad_id)
       assert :ok = Consumer.ack(worker, message_id(1))
@@ -170,23 +170,23 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "flushes 100 entries by default and the tail on its own timer" do
-      state = Enum.reduce(1..99, grouped_worker([]), fn n, state -> deliver_unbatched(state, "ok", entry: n) end)
+      state = Enum.reduce(1..99, buffered_worker([]), fn n, state -> deliver_unbatched(state, "ok", entry: n) end)
       assert [] == acks()
       state = deliver_unbatched(state, "ok", entry: 100)
-      assert [group] = acks()
-      assert Enum.sort(Enum.map(group.message_id, & &1.entryId)) == Enum.to_list(1..100)
+      assert [ack] = acks()
+      assert Enum.sort(Enum.map(ack.message_id, & &1.entryId)) == Enum.to_list(1..100)
 
       state = deliver_unbatched(state, "tail", entry: 101)
       assert [] == acks()
-      timer = state.ack_group.timer
+      timer = state.ack_buffer.timer
       assert_receive {:timeout, ^timer, _} = timeout
       assert {:noreply, _} = Worker.handle_info(timeout, state)
       assert [tail] = acks()
       assert tail.message_id == [message_id(101)]
     end
 
-    test "a late timeout cannot flush the next group or reach the callback" do
-      state = grouped_worker(ack_group_size: 2, ack_group_interval_ms: 1)
+    test "a late timeout cannot flush the next buffer or reach the callback" do
+      state = buffered_worker(ack_buffer_size: 2, ack_flush_interval_ms: 1)
       state = deliver_unbatched(state, "one", entry: 1)
       assert_receive {:timeout, _, _} = expired
       state = deliver_unbatched(state, "two", entry: 2)
@@ -204,10 +204,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a new delivery keeps the original timer and a foreign timeout goes to the callback" do
-      state = deliver_unbatched(grouped_worker(ack_group_interval_ms: 60_000), "one", entry: 1)
-      timer = state.ack_group.timer
+      state = deliver_unbatched(buffered_worker(ack_flush_interval_ms: 60_000), "one", entry: 1)
+      timer = state.ack_buffer.timer
       state = deliver_unbatched(state, "two", entry: 2)
-      assert timer == state.ack_group.timer
+      assert timer == state.ack_buffer.timer
       assert Process.read_timer(timer) > 30_000
 
       foreign = {:timeout, make_ref(), {:flush_acks, make_ref()}}
@@ -217,52 +217,60 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
     end
 
-    test "a large manual ACK sends every frame immediately, including a partial tail" do
-      for {size, lengths} <- [{1, [1, 1, 1, 1]}, {2, [2, 2]}, {3, [3, 1]}] do
-        state = grouped_worker(ack_group_size: size, ack_group_interval_ms: 60_000)
-        ids = Enum.map(1..4, &message_id/1)
+    test "a manual list flushes as one frame even at a threshold of one" do
+      ids = Enum.map(1..200, &message_id/1)
+
+      for size <- [1, 100, 200] do
+        state = buffered_worker(ack_buffer_size: size)
         {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
-        frames = acks()
-        assert Enum.map(frames, &length(&1.message_id)) == lengths
-        assert Enum.sort(Enum.flat_map(frames, & &1.message_id)) == ids
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == ids
       end
     end
 
-    test "two small manual calls can overflow the group" do
-      state = grouped_worker(ack_group_size: 3, ack_group_interval_ms: 60_000)
+    test "a flush splits at 10,000 entries and sends the tail immediately" do
+      state = buffered_worker(ack_buffer_size: 100)
+      ids = Enum.map(1..10_001, &message_id/1)
+      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+      assert [first, last] = acks()
+      assert length(first.message_id) == 10_000
+      assert length(last.message_id) == 1
+      assert Enum.sort(first.message_id ++ last.message_id) == ids
+    end
+
+    test "two manual calls crossing the threshold flush together" do
+      state = buffered_worker(ack_buffer_size: 3, ack_flush_interval_ms: 60_000)
       {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map(1..2, &message_id/1)}, :from, state)
       assert [] == acks()
       {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(3..4, &message_id/1)}, :from, state)
-      assert [first, last] = acks()
-      assert length(first.message_id) == 3
-      assert Enum.sort(first.message_id ++ last.message_id) == Enum.map(1..4, &message_id/1)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.map(1..4, &message_id/1)
     end
 
     test "a manual ACK crossing the limit includes pending entries only once" do
       for entries <- [1..3, 2..3] do
-        state = deliver_unbatched(grouped_worker(ack_group_size: 2), "one", entry: 1)
+        state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
         {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(entries, &message_id/1)}, :from, state)
-        assert [first, last] = acks()
-        assert length(first.message_id) == 2
-        assert Enum.sort(first.message_id ++ last.message_id) == Enum.map(1..3, &message_id/1)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
       end
     end
 
-    test "groups of one send immediately for either acknowledgement type" do
+    test "a threshold of one sends immediately for either acknowledgement type" do
       for type <- [:individual, :cumulative] do
-        state = grouped_worker(ack_group_size: 1, subscription_type: :exclusive, ack_type: type)
+        state = buffered_worker(ack_buffer_size: 1, subscription_type: :exclusive, ack_type: type)
         deliver_unbatched(state, "one")
         assert [ack] = acks()
         assert ack.message_id == [message_id()]
       end
     end
 
-    test "a cumulative group sends only the furthest cursor, counting each entry once" do
+    test "the cumulative buffer sends only the furthest cursor, counting each entry once" do
       state =
-        grouped_worker(
+        buffered_worker(
           subscription_type: :exclusive,
           ack_type: :cumulative,
-          ack_group_size: 2,
+          ack_buffer_size: 2,
           batch_index_ack_enabled: true
         )
 
@@ -277,15 +285,15 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "the last cumulative mask replaces earlier prefixes on the original timer" do
       state =
-        grouped_worker(
+        buffered_worker(
           subscription_type: :exclusive,
           ack_type: :cumulative,
-          ack_group_interval_ms: 10,
+          ack_flush_interval_ms: 10,
           batch_index_ack_enabled: true
         )
 
       state = deliver_unbatched(state, "first", entry: 1)
-      timer = state.ack_group.timer
+      timer = state.ack_buffer.timer
       state = deliver(%{state | callback_state: %{"c" => :defer}}, ["a", "b", "c"])
       assert [] == acks()
       assert_receive {:timeout, ^timer, {:flush_acks, _}} = timeout
@@ -294,7 +302,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "an invalid delivery never puts a validation error on earlier acknowledgements" do
-      state = deliver_unbatched(grouped_worker([]), "one", entry: 1)
+      state = deliver_unbatched(buffered_worker([]), "one", entry: 1)
       command = %Binary.CommandMessage{consumer_id: state.consumer_id, message_id: message_id(2)}
       assert {:noreply, _} = Worker.handle_info({:broker_message, Delivery.corrupt(command, "invalid")}, state)
       assert [first, invalid] = acks()
@@ -305,7 +313,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "flushes before a NACK and before requesting its redelivery" do
-      state = deliver_unbatched(grouped_worker(redelivery_interval: 60_000), "one", entry: 1)
+      state = deliver_unbatched(buffered_worker(redelivery_interval: 60_000), "one", entry: 1)
       {:reply, :ok, state} = Worker.handle_call({:nack, [message_id(2)]}, :from, state)
       assert [first] = acks()
       assert first.message_id == [message_id(1)]
@@ -319,7 +327,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "shutdown and crashes flush earlier successes" do
       for reason <- [:normal, :shutdown, {:shutdown, :finished}, :boom] do
-        state = deliver_unbatched(grouped_worker([]), "one")
+        state = deliver_unbatched(buffered_worker([]), "one")
         :ok = Worker.terminate(reason, state)
         assert [ack] = acks()
         assert ack.message_id == [message_id()]
@@ -328,7 +336,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "a callback stop flushes pending entries before callback termination" do
       for callback <- [:call, :cast, :info, :continue] do
-        state = %{grouped_worker([]) | ready: true}
+        state = %{buffered_worker([]) | ready: true}
         state = deliver_unbatched(state, "one")
 
         result =
@@ -360,7 +368,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       ]
 
       for {event, reason} <- events do
-        state = %{grouped_worker([]) | broker_monitor: monitor}
+        state = %{buffered_worker([]) | broker_monitor: monitor}
         state = deliver_unbatched(state, "one")
         assert {:stop, ^reason, stopped} = Worker.handle_info(event, state)
         :ok = Worker.terminate(reason, stopped)
@@ -369,7 +377,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a delivery stop sends pending entries before its own ACK" do
-      state = %{grouped_worker([]) | callback_state: %{"last" => {:stop, :rotate}}}
+      state = %{buffered_worker([]) | callback_state: %{"last" => {:stop, :rotate}}}
       state = deliver_unbatched(state, "one", entry: 1)
       assert {:stop, :rotate, stopped} = Worker.handle_info(unbatched_delivery("last", []), state)
       assert [first, last] = acks()
@@ -380,7 +388,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a successful dead letter publish flushes pending entries before its own ACK" do
-      state = %{grouped_worker([]) | dead_letter: diverting_state().dead_letter}
+      state = %{buffered_worker([]) | dead_letter: diverting_state().dead_letter}
       state = deliver_unbatched(state, "one", entry: 1)
       deliver_unbatched(state, "rejected", redelivery_count: 1)
       assert diverted_payloads() == ["rejected"]
@@ -389,19 +397,18 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert diverted.message_id == [message_id()]
     end
 
-    test "splits individual ACKs after combining each producer batch's masks" do
-      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 1)
+    test "immediate ACKs combine batch indexes and other entries in one call" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 1)
       ids = [batch_id(0), message_id(1), batch_id(2)]
       {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
-      frames = acks()
-      assert Enum.map(frames, &length(&1.message_id)) == [1, 1]
+      assert [ack] = acks()
 
-      assert Enum.sort(for frame <- frames, id <- frame.message_id, do: {id.entryId, id.ack_set}) ==
+      assert Enum.sort(for id <- ack.message_id, do: {id.entryId, id.ack_set}) ==
                [{1, []}, {@entry, [0b010]}]
     end
 
     test "a manual ACK updates the buffered mask for the same entry" do
-      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 2)
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(0)]}, :from, state)
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(2)]}, :from, state)
       assert [] == acks()
@@ -414,7 +421,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "a completed producer batch counts as one entry alongside an unbatched message" do
       for payloads <- [["a"], ["a", "b", "c"]], indexed <- [false, true] do
-        state = grouped_worker(ack_group_size: 2, batch_index_ack_enabled: indexed)
+        state = buffered_worker(ack_buffer_size: 2, batch_index_ack_enabled: indexed)
         state = deliver(state, payloads)
         assert [] == acks()
         deliver_unbatched(state, "another", entry: 1)
@@ -424,44 +431,37 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a duplicate index in a large call cannot reopen a buffered whole entry" do
-      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 2)
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
       state = deliver(state, ["a", "b", "c"])
       assert [] == acks()
       ids = [batch_id(1), message_id(1), message_id(2)]
       {:reply, :ok, state} = Worker.handle_call({:ack, ids}, :from, state)
-      assert [first, last] = acks()
-      assert Enum.sort(first.message_id ++ last.message_id) == [message_id(1), message_id(2), message_id()]
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == [message_id(1), message_id(2), message_id()]
       assert state.acks.acked == %{}
     end
 
+    test "a manual list splits at the broker byte limit even with immediate flushing" do
+      ids = Enum.map(1..200, &message_id/1)
+      frames = send_with_limit(ids, 320, ack_buffer_size: 1)
+      assert length(frames) > 1
+      assert Enum.sort(List.flatten(frames)) == ids
+    end
+
     test "splits partial masks that would exceed the broker limit together" do
-      broker = start_supervised!({BrokerStub, {self(), max_message_size: 320}})
-      state = grouped_worker(ack_group_size: 2, batch_index_ack_enabled: true)
-      {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, %{state | broker_pid: broker})
-      assert_receive {:broker_cast, {:send_frame, flow}}
-      assert {:ok, %Binary.CommandFlow{}} = Pulsar.Protocol.decode(flow)
-
       ids = for entry <- [1, 2], do: %{batch_id(0) | entryId: entry, batch_size: 1024}
-      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
-
-      entries =
-        for _ <- 1..2 do
-          assert_receive {:broker_cast, {:send_frame, frame}}
-          assert byte_size(frame) <= 320
-          assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
-          assert %{entryId: entry, ack_set: [-2 | _]} = id
-          entry
-        end
-
-      assert Enum.sort(entries) == [1, 2]
+      assert [[first], [last]] = send_with_limit(ids, 320, ack_buffer_size: 2, batch_index_ack_enabled: true)
+      assert [-2 | _] = first.ack_set
+      assert [-2 | _] = last.ack_set
+      assert Enum.sort([first.entryId, last.entryId]) == [1, 2]
     end
 
     test "a mask too large for one frame cannot swallow a pending cumulative cursor" do
       state =
-        grouped_worker(
+        buffered_worker(
           ack_type: :cumulative,
           subscription_type: :exclusive,
-          ack_group_size: 2,
+          ack_buffer_size: 2,
           batch_index_ack_enabled: true
         )
 
@@ -476,7 +476,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "an oversized individual mask waits for the whole entry" do
-      state = grouped_worker(ack_group_size: 1, batch_index_ack_enabled: true)
+      state = buffered_worker(ack_buffer_size: 1, batch_index_ack_enabled: true)
       state = %{state | acks: %{state.acks | max_ack_size: 256}}
       ids = for index <- 0..2047, do: %{batch_id(index) | batch_size: 2048}
       [first | rest] = ids
@@ -488,7 +488,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a NACK flushes the mask without clearing the failed index" do
-      state = grouped_worker(batch_index_ack_enabled: true, redelivery_interval: 60_000)
+      state = buffered_worker(batch_index_ack_enabled: true, redelivery_interval: 60_000)
       state = deliver(%{state | callback_state: %{"b" => :nack}}, ["a", "b", "c"])
       assert [%{message_id: [%{ack_set: [0b010]}]}] = acks()
       {:noreply, _} = Worker.handle_info(:trigger_redelivery, state)
@@ -497,7 +497,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "combines automatic and manual acknowledgements once per distinct entry" do
-      state = grouped_worker(ack_group_size: 3)
+      state = buffered_worker(ack_buffer_size: 3)
       state = deliver_unbatched(state, "one", entry: 1)
       {:reply, :ok, state} = Worker.handle_call({:ack, [message_id(1), message_id(2)]}, :from, state)
       assert [] == acks()
@@ -1074,11 +1074,35 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   defp start_worker(opts) do
-    state = grouped_worker(opts)
+    state = buffered_worker(opts)
     start_supervised!({Task, fn -> :gen_server.enter_loop(Worker, [], state) end})
   end
 
-  defp grouped_worker(opts) do
+  defp send_with_limit(ids, limit, opts) do
+    broker = start_supervised!({BrokerStub, {self(), max_message_size: limit}})
+    state = %{buffered_worker(opts) | broker_pid: broker}
+    {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, state)
+    assert_receive {:broker_cast, {:send_frame, flow}}
+    assert {:ok, %Binary.CommandFlow{}} = Pulsar.Protocol.decode(flow)
+
+    {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+    # The stub forwards all preceding casts before answering the call.
+    ^limit = Pulsar.Broker.get_max_message_size(broker)
+    receive_ack_frames(limit)
+  end
+
+  defp receive_ack_frames(limit) do
+    receive do
+      {:broker_cast, {:send_frame, frame}} ->
+        assert byte_size(frame) <= limit
+        assert {:ok, %Binary.CommandAck{message_id: ids}} = Pulsar.Protocol.decode(frame)
+        [ids | receive_ack_frames(limit)]
+    after
+      0 -> []
+    end
+  end
+
+  defp buffered_worker(opts) do
     opts =
       Options.validate!([topic: @topic, subscription_name: "order-service", callback_module: Callback] ++ opts)
 

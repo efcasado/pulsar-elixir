@@ -102,7 +102,7 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     consumer =
       start_consumer(topic, subscription, [ack: ["msg-1", "msg-2"]],
         batch_index_ack_enabled: true,
-        ack_group_interval_ms: 60_000
+        ack_flush_interval_ms: 60_000
       )
 
     for expected <- @messages do

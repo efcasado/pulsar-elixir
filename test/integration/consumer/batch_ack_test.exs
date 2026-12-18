@@ -49,7 +49,7 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     consumer =
       start_consumer(topic, subscription, [ack: ["msg-1", "msg-3"]],
         batch_index_ack_enabled: true,
-        ack_group_interval_ms: 60_000
+        ack_flush_interval_ms: 60_000
       )
 
     for payload <- @batch, do: assert_receive({:received, ^payload}, 10_000)
@@ -92,7 +92,7 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
         client: @client,
         initial_position: :earliest,
         subscription_type: :shared,
-        ack_group_size: 1,
+        ack_buffer_size: 1,
         batch_index_ack_enabled: true,
         init_args: [forward_to: self(), manual_ack: true]
       )

@@ -35,8 +35,8 @@ defmodule Pulsar.Consumer.Options do
         dead_letter_policy: "diverting a message would take it out of its key's order, which is not supported yet",
         start_message_id: "a message id names a position in one segment only; use :initial_position",
         start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
-        ack_group_size: "stream consumers track acknowledgement receipts",
-        ack_group_interval_ms: "stream consumers track acknowledgement receipts",
+        ack_buffer_size: "stream consumers track acknowledgement receipts",
+        ack_flush_interval_ms: "stream consumers track acknowledgement receipts",
         redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
       )
   }
@@ -192,16 +192,17 @@ defmodule Pulsar.Consumer.Options do
       stops at the previous entry instead and the batch is redelivered whole.
       """
     ],
-    ack_group_size: [
+    ack_buffer_size: [
       type: {:in, 1..10_000},
       default: 100,
       doc: """
-      Distinct entries that trigger a flush on classic and queue workers. Each producer
-      batch counts once. Individual ACKs include at most this many entries per frame.
-      Cumulative ACKs keep only the furthest cursor. Set to `1` for immediate ACKs.
+      Number of distinct entries that triggers a flush on classic and queue workers.
+      A producer batch counts once. Cumulative ACKs keep only the furthest cursor.
+      The worker processes an entire `ack/2` list before checking the threshold.
+      Set to `1` to flush each call immediately.
       """
     ],
-    ack_group_interval_ms: [
+    ack_flush_interval_ms: [
       type: {:in, 1..0xFFFFFFFF},
       default: 100,
       doc: """
@@ -218,7 +219,7 @@ defmodule Pulsar.Consumer.Options do
       the target. Redelivery can then return only the messages still outstanding instead of the
       whole entry. This option is independent of `:ack_type`.
 
-      A group combines updates to the same entry. If a batch's index set might exceed the
+      The buffer combines updates to the same entry. If a batch's index set might exceed the
       broker's size limit, classic and queue workers acknowledge only whole entries for
       that batch.
 

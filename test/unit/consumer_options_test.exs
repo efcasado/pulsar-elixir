@@ -19,21 +19,29 @@ defmodule Pulsar.Consumer.OptionsTest do
       assert opts[:durable] == true
     end
 
-    test "groups individual acknowledgements by default" do
+    test "buffers acknowledgements by default" do
       for opts <- [validate!([]), validate!(topic: "topic://public/default/t", consumer_type: :queue)] do
-        assert opts[:ack_group_size] == 100
-        assert opts[:ack_group_interval_ms] == 100
+        assert opts[:ack_buffer_size] == 100
+        assert opts[:ack_flush_interval_ms] == 100
       end
 
-      assert validate!(ack_group_size: 1)[:ack_group_size] == 1
-      assert validate!(ack_group_size: 10_000)[:ack_group_size] == 10_000
-      assert validate!(ack_group_interval_ms: 5)[:ack_group_interval_ms] == 5
+      assert validate!(ack_buffer_size: 1)[:ack_buffer_size] == 1
+      assert validate!(ack_buffer_size: 10_000)[:ack_buffer_size] == 10_000
+      assert validate!(ack_flush_interval_ms: 5)[:ack_flush_interval_ms] == 5
     end
 
-    test "rejects invalid acknowledgement grouping options" do
-      intervals = [[ack_group_interval_ms: 0], [ack_group_interval_ms: 9_223_372_036_854_775_807]]
+    test "stream consumers reject both ACK buffer options" do
+      for option <- [:ack_buffer_size, :ack_flush_interval_ms] do
+        assert_raise ArgumentError, ~r/stream consumers track acknowledgement receipts/, fn ->
+          validate!([{:topic, "topic://public/default/t"}, {:consumer_type, :stream}, {option, 10}])
+        end
+      end
+    end
 
-      for opts <- [[ack_group_size: 0], [ack_group_size: 10_001]] ++ intervals do
+    test "rejects invalid ACK buffer options" do
+      intervals = [[ack_flush_interval_ms: 0], [ack_flush_interval_ms: 9_223_372_036_854_775_807]]
+
+      for opts <- [[ack_buffer_size: 0], [ack_buffer_size: 10_001]] ++ intervals do
         assert_raise NimbleOptions.ValidationError, fn -> validate!(opts) end
       end
     end

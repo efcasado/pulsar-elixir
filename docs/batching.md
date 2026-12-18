@@ -132,7 +132,7 @@ message batched with it — and lose the ones not yet processed.
 
 By default, the worker counts off each message as you acknowledge it. When all the messages
 in the batch have been acknowledged, the entry joins the worker's
-[ACK group](acknowledgements.html#grouping-acknowledgements).
+[ACK buffer](acknowledgements.html#buffering-acknowledgements).
 
 - **A message left unacked holds the ones batched with it.** A callback that returns
   `{:noreply, state}` and never acks keeps its entry's bookkeeping for the life of the consumer,
@@ -167,7 +167,7 @@ redelivery brings back only the rest:
 > cannot check: Pulsar's shipped `broker.conf` enables it, `standalone.conf` does not.
 
 Each ACK updates the outstanding indexes for its entry. The worker sends one update per
-entry when the group flushes. If every message in the batch has been acknowledged by then,
+entry when the buffer flushes. If every message in the batch has been acknowledged by then,
 the worker sends a whole-entry ACK.
 
 A highly compressed batch can be smaller than the bitset that describes its outstanding

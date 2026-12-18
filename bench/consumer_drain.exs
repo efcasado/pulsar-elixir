@@ -21,8 +21,10 @@
 #   * `PULSAR_BENCH_ACK` - `false` drains without acknowledging, through one consumer on an
 #     exclusive subscription, since the broker stops dispatching to a shared subscription's consumer
 #     at 50,000 unacknowledged messages (default `true`)
-#   * `PULSAR_BENCH_ACK_GROUP_SIZE` - maximum entries per individual ACK. Use 1 for immediate
-#     ACKs or 100 for the default group size. Leave unset on versions without this option.
+#   * `PULSAR_BENCH_ACK_BUFFER_SIZE` - distinct entries that trigger a flush. Use 1 for
+#     immediate ACKs. Leave both ACK buffer options unset to use the client's defaults.
+#   * `PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS` - ACK timer in milliseconds. Use 10 to compare
+#     a shorter interval with the 100 ms default on clients that support buffering.
 #   * `PULSAR_BENCH_CONNECTIONS` - the client's `:connections_per_broker`, from v3.2.0
 #   * `PULSAR_BENCH_PROFILE` - `true` adds a traced drain to each scenario, which reports the share
 #     of it each busy Pulsar process spent running (default `false`)
@@ -129,7 +131,7 @@ defmodule Pulsar.Bench.ConsumerDrain do
       backlog: positive("PULSAR_BENCH_MESSAGES", 100_000),
       runs: positive("PULSAR_BENCH_RUNS", 5),
       permits: positive("PULSAR_BENCH_PERMITS", 1000),
-      ack_group_size: positive("PULSAR_BENCH_ACK_GROUP_SIZE", nil),
+      ack_opts: ack_options(),
       ack?: boolean("PULSAR_BENCH_ACK", true),
       profile?: boolean("PULSAR_BENCH_PROFILE", false),
       admin: System.get_env("PULSAR_ADMIN_URL", "http://127.0.0.1:8080")
@@ -153,9 +155,18 @@ defmodule Pulsar.Bench.ConsumerDrain do
   end
 
   defp ack_mode(%{ack?: false}), do: "not acknowledging"
-  defp ack_mode(%{ack_group_size: nil}), do: "acknowledging each (client default)"
-  defp ack_mode(%{ack_group_size: 1}), do: "immediate ACKs (grouping off)"
-  defp ack_mode(%{ack_group_size: size}), do: "grouped ACKs (up to #{size} entries)"
+  defp ack_mode(%{ack_opts: []}), do: "ACKs with client defaults"
+  defp ack_mode(%{ack_opts: opts}), do: "ACKs with #{inspect(opts)}"
+
+  defp ack_options do
+    Keyword.reject(
+      [
+        ack_buffer_size: positive("PULSAR_BENCH_ACK_BUFFER_SIZE", nil),
+        ack_flush_interval_ms: positive("PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS", nil)
+      ],
+      fn {_key, value} -> is_nil(value) end
+    )
+  end
 
   defp client_opts do
     host = [host: System.get_env("PULSAR_HOST", "pulsar://localhost:6650")]
@@ -259,8 +270,7 @@ defmodule Pulsar.Bench.ConsumerDrain do
               init_args: Map.put(state, :consumer, consumer)
             ]
 
-            opts = if config.ack_group_size, do: Keyword.put(opts, :ack_group_size, config.ack_group_size), else: opts
-            {:ok, root} = Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain, opts)
+            {:ok, root} = Pulsar.Consumer.start(topic, subscription, Pulsar.Bench.Drain, opts ++ config.ack_opts)
 
             root
           end

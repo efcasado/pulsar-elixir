@@ -16,7 +16,7 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     consumer =
       start_consumer(topic, subscription,
         subscription_type: :exclusive,
-        ack_group_interval_ms: 60_000,
+        ack_flush_interval_ms: 60_000,
         init_args: [forward_to: self(), manual_ack: true]
       )
 
@@ -40,7 +40,7 @@ defmodule Pulsar.Integration.Consumer.StopTest do
   } do
     client = Utils.start_isolated_client(:consumer_ack_replay, broker)
     topic = base_topic <> "-replay"
-    start_consumer(topic, "replay-sub", client: client, ack_group_interval_ms: 60_000)
+    start_consumer(topic, "replay-sub", client: client, ack_flush_interval_ms: 60_000)
     {:ok, producer} = Pulsar.Producer.start(topic, client: client)
     :ok = Pulsar.Producer.await_ready(producer)
     assert {:ok, _} = Pulsar.Producer.send(producer, "replay")

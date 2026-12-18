@@ -180,7 +180,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     :ok = Pulsar.Producer.await_ready(producer)
     for payload <- ["m1", "m2"], do: {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
 
-    opts = Keyword.put(subscription_options(:latest, start_timestamp: 0, ack_group_size: 1), :client, client)
+    opts = Keyword.put(subscription_options(:latest, start_timestamp: 0, ack_buffer_size: 1), :client, client)
     {:ok, root} = Pulsar.Consumer.start(topic, "seek-once", @consumer_callback, opts)
 
     :ok = Pulsar.Consumer.await_ready(root)

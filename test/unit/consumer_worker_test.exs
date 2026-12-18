@@ -5,7 +5,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   import ExUnit.CaptureLog
 
   alias Pulsar.Consumer.Ack
-  alias Pulsar.Consumer.AckGroup
+  alias Pulsar.Consumer.AckBuffer
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
@@ -883,8 +883,8 @@ defmodule Pulsar.Consumer.WorkerTest do
       # uncompressed size and the compressed total.
       opts = [uncompressed_size: byte_size(@chunked), total_chunk_msg_size: byte_size(compressed)]
 
-      group = AckGroup.new(ack_type: :individual, ack_group_size: 10, ack_group_interval_ms: 60_000)
-      state = %{reporting_state() | ack_group: group, max_pending_chunked_messages: 10}
+      buffer = AckBuffer.new(ack_buffer_size: 10, ack_flush_interval_ms: 60_000)
+      state = %{reporting_state() | ack_buffer: buffer, max_pending_chunked_messages: 10}
       pending = %Binary.MessageIdData{ledgerId: 1, entryId: 10}
       {:reply, :ok, state} = Worker.handle_call({:ack, [pending]}, :from, state)
       refute_received {:"$gen_cast", {:send_frame, _}}

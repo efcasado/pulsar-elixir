@@ -240,7 +240,7 @@ defmodule Pulsar.Consumer.Ack do
   end
 
   # The broker counts each ID against the entry as it was before the command.
-  # Keep one update per entry, including across calls sharing a pending group.
+  # Keep one update per entry, including across calls sharing an ACK buffer.
   @spec record_individual(t(), [message_id()], entries()) :: {entries(), t()}
   def record_individual(%__MODULE__{ack_type: :individual} = ack, message_ids, pending) do
     Enum.reduce(message_ids, {pending, ack}, &record_index/2)

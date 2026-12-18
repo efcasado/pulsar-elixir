@@ -266,10 +266,11 @@ defmodule Pulsar.Consumer do
   `ack(self(), ...)` is a `GenServer` call a process makes to itself, which exits with
   `:calling_self` and takes the consumer down.
 
-  `:ok` means the worker accepted the IDs. Classic and queue workers group ACKs until
-  they reach `:ack_group_size` or handle the `:ack_group_interval_ms` timer. A producer
-  batch counts as one entry. A list of individual ACKs can span several frames.
-  Set `ack_group_size: 1` for immediate ACKs.
+  `:ok` means the worker accepted the IDs. Classic and queue workers buffer ACKs until
+  they reach `:ack_buffer_size` or handle the `:ack_flush_interval_ms` timer. A producer
+  batch counts as one entry. The worker combines all IDs in the call before checking
+  the threshold. Set `ack_buffer_size: 1` to flush each call immediately. A large list
+  can span several frames if it exceeds the entry or byte limit per frame.
 
   Pass the original message IDs from the delivery. If any ID is malformed, the call returns
   `{:error, :invalid_message_id}` before submitting any of the IDs to the worker. This check

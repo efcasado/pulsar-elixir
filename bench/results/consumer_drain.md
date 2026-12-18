@@ -1,6 +1,7 @@
 # consumer_drain.exs results
 
-The commit that last changed the Results table is the revision measured.
+These results measure [b300975](https://github.com/efcasado/pulsar-elixir/commit/b300975),
+before the consumer buffered ACKs for producer batches.
 [bench/README.md](../README.md#recording-results) says when to update this file.
 
 ## Input
@@ -14,18 +15,18 @@ The commit that last changed the Results table is the revision measured.
 | Flow window | 1,000 permits per consumer. When 500 or fewer are left, the consumer grants 500 more, plus any that a batch drew below zero |
 | Batching | Producer defaults: up to 100 messages or 131,072 bytes of uncompressed payload per entry, flushed every 10 ms. Here every entry holds up to 100 messages |
 
-The longer backlog reduces the share of the drain spent waiting for the last partial group.
+The longer backlog reduces the share of the drain spent waiting for the last ACK flush.
 
 ```sh
 export PULSAR_BENCH_MESSAGES=1000000 PULSAR_BENCH_PROFILE=true
-export PULSAR_BENCH_ACK_GROUP_SIZE=100
 PULSAR_BENCH_CONNECTIONS=1 mix run bench/consumer_drain.exs
 PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drain.exs
 ```
 
-For immediate ACKs, repeat with `PULSAR_BENCH_ACK_GROUP_SIZE=1`. On older releases, leave
-the variable unset. [PR #361](https://github.com/efcasado/pulsar-elixir/pull/361) compares
-both sizes with the revision before grouping.
+On the current branch, compare immediate ACKs with `PULSAR_BENCH_ACK_BUFFER_SIZE=1`
+or a shorter timer with `PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS=10`. Leave both unset
+for the client defaults and for older revisions. [PR #361](https://github.com/efcasado/pulsar-elixir/pull/361)
+compares the revisions on the same backlog.
 
 ## Setup
 

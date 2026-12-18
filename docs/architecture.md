@@ -208,8 +208,8 @@ Producer workers are permanent because they have no worker-level completion call
 Each classic or queue worker owns its pending acknowledgements and flush timer.
 It keeps one update per entry for individual ACKs or the furthest cursor for cumulative ACKs.
 On termination it tries to send pending entries before calling the callback's `terminate/2`.
-Broker loss or a broker-requested close discards the group. A replacement worker starts
-with an empty group and never sends acknowledgements from a previous registration.
+Broker loss or a broker-requested close discards the buffer. A replacement worker starts
+with an empty buffer and never sends acknowledgements from a previous registration.
 
 Stopping is the other half of that, and it happens at one level only. The `stop/2` of
 `Pulsar.Consumer` and `Pulsar.Producer` takes the resource's root out of
