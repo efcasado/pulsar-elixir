@@ -40,6 +40,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
     def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
     def handle_continue(:arm_timeout, answers), do: {:noreply, answers, 500}
 
+    def became_active(answers), do: {:noreply, answers, 500}
+    def became_passive(answers), do: {:noreply, answers, :hibernate}
+    def reached_end_of_topic(answers), do: {:noreply, answers, 500}
+
     def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
     def handle_info(:hibernate, answers), do: {:noreply, answers, :hibernate}
     def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
@@ -120,6 +124,25 @@ defmodule Pulsar.Consumer.BatchAckTest do
         assert_receive {:timeout, _, {:flush_acks, _}} = flush
         assert {:noreply, _, remaining} = Worker.handle_info(flush, state)
         assert remaining in 0..500
+        assert [_] = acks()
+      end
+    end
+
+    test "a flush keeps a timeout or hibernation returned from a notification" do
+      notifications = [
+        {&Worker.handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, &1), 500},
+        {&Worker.handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, &1), :hibernate},
+        {&Worker.handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, &1), 500},
+        {&Worker.handle_continue(:init_callback, %{&1 | init_args: %{}, withheld_activity: :became_active}), 500}
+      ]
+
+      for {notify, timeout} <- notifications do
+        state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+        state = deliver_unbatched(state, "one")
+        assert {:noreply, state, ^timeout} = notify.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _, kept} = Worker.handle_info(flush, state)
+        assert if(timeout == :hibernate, do: kept == :hibernate, else: kept in 0..500)
         assert [_] = acks()
       end
     end
