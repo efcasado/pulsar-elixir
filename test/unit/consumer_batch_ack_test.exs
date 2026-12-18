@@ -9,6 +9,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.Flow
 
@@ -434,15 +435,21 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "splits partial masks that would exceed the broker limit together" do
+      broker = start_supervised!({BrokerStub, {self(), max_message_size: 320}})
       state = grouped_worker(ack_group_size: 2, batch_index_ack_enabled: true)
-      state = %{state | acks: %{state.acks | max_ack_size: 320}}
+      {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, %{state | broker_pid: broker})
+      assert_receive {:broker_cast, {:send_frame, flow}}
+      assert {:ok, %Binary.CommandFlow{}} = Pulsar.Protocol.decode(flow)
+
       ids = for entry <- [1, 2], do: %{batch_id(0) | entryId: entry, batch_size: 1024}
       {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
 
       entries =
-        for ack <- acks() do
-          assert byte_size(Pulsar.Protocol.encode(ack)) <= state.acks.max_ack_size
-          assert [%{entryId: entry, ack_set: [-2 | _]}] = ack.message_id
+        for _ <- 1..2 do
+          assert_receive {:broker_cast, {:send_frame, frame}}
+          assert byte_size(frame) <= 320
+          assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
+          assert %{entryId: entry, ack_set: [-2 | _]} = id
           entry
         end
 
