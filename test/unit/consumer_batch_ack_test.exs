@@ -324,11 +324,13 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert invalid.validation_error == :ChecksumMismatch
     end
 
-    test "a NACK without a redelivery interval leaves the buffer pending" do
-      state = deliver_unbatched(buffered_worker([]), "one", entry: 1)
+    test "a NACK without a redelivery interval leaves the buffer and its timer pending" do
+      state = deliver_unbatched(buffered_worker(ack_flush_interval_ms: 10), "one", entry: 1)
+      timer = state.ack_buffer.timer
       {:reply, :ok, state} = Worker.handle_call({:nack, [message_id(2)]}, :from, state)
       assert [] == acks()
-      :ok = Worker.terminate(:normal, state)
+      assert_receive {:timeout, ^timer, {:flush_acks, _}} = timeout
+      assert {:noreply, _} = Worker.handle_info(timeout, state)
       assert [%{message_id: [id]}] = acks()
       assert id == message_id(1)
     end
@@ -477,6 +479,25 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert Enum.sort([first.entryId, last.entryId]) == [1, 2]
     end
 
+    test "a cumulative mask too large for the broker keeps a pending cursor it does not pass" do
+      state =
+        buffered_worker(
+          ack_type: :cumulative,
+          subscription_type: :exclusive,
+          ack_buffer_size: 2,
+          batch_index_ack_enabled: true
+        )
+
+      state = %{state | acks: %{state.acks | max_ack_size: 1024}}
+      state = deliver_unbatched(state, "one", entry: @entry - 1)
+      first = %{batch_id(0) | batch_size: 8192}
+      {:reply, :ok, state} = Worker.handle_call({:ack, [first]}, :from, state)
+      :ok = Worker.terminate(:normal, state)
+
+      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
+      assert cursor == message_id(@entry - 1)
+    end
+
     test "a cumulative mask too large for the broker advances the cursor to the previous entry" do
       state =
         buffered_worker(
@@ -497,8 +518,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "falls back to the default frame limit when the broker does not answer with one" do
-      for answer <- [nil, {:error, :disconnected}] do
+      for answer <- [nil, {:error, :disconnected}, 0, -1] do
         broker = start_supervised!({BrokerStub, {self(), max_message_size: answer}}, id: make_ref())
+        assert Pulsar.Broker.get_max_message_size(broker) == nil
         state = %{buffered_worker([]) | broker_pid: broker}
         {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, state)
         assert state.acks.max_ack_size == Pulsar.Protocol.default_max_frame_size()
