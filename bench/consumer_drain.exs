@@ -62,16 +62,18 @@ defmodule Pulsar.Bench.Profile do
     # Before ACK buffering, send_ack/3 itself sent one frame per call.
     targets = [{Worker, :send_ack_frame, 3}, {Worker, :send_ack, 3}]
 
-    target =
-      Enum.find(targets, &(:erlang.trace_pattern(&1, true, [:call_count]) == 1)) ||
-        raise "cannot count ACK frames on this client version"
+    case Enum.find(targets, &(:erlang.trace_pattern(&1, true, [:call_count]) == 1)) do
+      nil ->
+        {drain.(), "n/a"}
 
-    try do
-      result = drain.()
-      {:call_count, frames} = :erlang.trace_info(target, :call_count)
-      {result, frames}
-    after
-      :erlang.trace_pattern(target, false, [:call_count])
+      target ->
+        try do
+          result = drain.()
+          {:call_count, frames} = :erlang.trace_info(target, :call_count)
+          {result, frames}
+        after
+          :erlang.trace_pattern(target, false, [:call_count])
+        end
     end
   end
 
