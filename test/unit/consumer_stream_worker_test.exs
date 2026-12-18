@@ -164,6 +164,12 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     assert_received {:terminated, ^reason, :updated}
   end
 
+  test "a callback stop acknowledges its message before the worker stops" do
+    assert {:stop, :normal, _stopped} = StreamWorker.handle_info(delivery("finish"), worker_state())
+    assert_received {:"$gen_cast", {:send_ack_with_receipt, _from, _request_id, frame}}
+    assert {:ok, %Binary.CommandAck{message_id: [%{ledgerId: 1, entryId: 1}]}} = Protocol.decode(frame)
+  end
+
   test "an encoding failure preserves a callback's deliberate stop" do
     assert {:stop, :normal, stopped} = StreamWorker.handle_info(delivery("finish"), worker_state(consumer_id: -1))
     StreamWorker.terminate(:normal, stopped)
