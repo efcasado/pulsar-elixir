@@ -1,7 +1,6 @@
-# How fast consumers drain a backlog: from releasing them, once all are subscribed, to the last
-# message handled by a callback that acknowledges it ("handled"), and until the topic stats show
-# nothing left to acknowledge ("acked"). Each combination of batching and payload size fills a
-# topic of its own, which every run drains through a new subscription from the earliest message.
+# Throughput runs from releasing the subscribed consumers to the last callback. ACK wait runs
+# from that callback until the broker reports zero backlog. Each combination of batching and
+# payload size fills one topic. Every run drains it through a fresh subscription from the start.
 # Each invocation cleans up its own topics. Use the printed prefix to identify any topics
 # left after an interruption or a failed admin request.
 #
@@ -9,8 +8,7 @@
 #
 #     mix run bench/consumer_drain.exs
 #
-# It uses only the public API, so it runs unchanged on every release since v3.0.0. See
-# bench/README.md for comparing a change with its base.
+# The timed runs use the public API. See bench/README.md for comparing revisions.
 #
 # Options, from the environment:
 #
@@ -26,8 +24,8 @@
 #   * `PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS` - ACK timer in milliseconds. Use 10 to compare
 #     a shorter interval with the 100 ms default on clients that support buffering.
 #   * `PULSAR_BENCH_CONNECTIONS` - the client's `:connections_per_broker`, from v3.2.0
-#   * `PULSAR_BENCH_PROFILE` - `true` adds a traced drain to each scenario, which reports the share
-#     of it each busy Pulsar process spent running (default `false`)
+#   * `PULSAR_BENCH_PROFILE` - `true` adds a separate drain to measure process activity and
+#     count ACK frames (default `false`)
 #   * `PULSAR_HOST` - the broker (default `pulsar://localhost:6650`)
 #   * `PULSAR_ADMIN_URL` - its admin API (default `http://127.0.0.1:8080`)
 
@@ -57,6 +55,25 @@ end
 
 defmodule Pulsar.Bench.Profile do
   @moduledoc false
+
+  alias Pulsar.Consumer.Worker
+
+  def count_acks(drain) do
+    # Before ACK buffering, send_ack/3 itself sent one frame per call.
+    targets = [{Worker, :send_ack_frame, 3}, {Worker, :send_ack, 3}]
+
+    target =
+      Enum.find(targets, &(:erlang.trace_pattern(&1, true, [:call_count]) == 1)) ||
+        raise "cannot count ACK frames on this client version"
+
+    try do
+      result = drain.()
+      {:call_count, frames} = :erlang.trace_info(target, :call_count)
+      {result, frames}
+    after
+      :erlang.trace_pattern(target, false, [:call_count])
+    end
+  end
 
   def start do
     tracer = spawn(fn -> trace(%{}, %{}) end)
@@ -148,8 +165,12 @@ defmodule Pulsar.Bench.ConsumerDrain do
     )
 
     IO.puts("Topic prefix: #{config.topic_prefix}")
-    IO.puts("msg/s, median (min-max) of the runs\n")
-    IO.puts(String.pad_trailing("scenario", 36) <> String.pad_leading("handled", 26) <> String.pad_leading("acked", 26))
+    IO.puts("Median (min-max) of the runs\n")
+
+    IO.puts(
+      String.pad_trailing("scenario", 36) <>
+        String.pad_leading("handled msg/s", 28) <> String.pad_leading("ACK wait ms", 26)
+    )
 
     for batched? <- [false, true], payload_size <- [128, 1024], do: bench(config, batched?, payload_size)
   end
@@ -186,16 +207,16 @@ defmodule Pulsar.Bench.ConsumerDrain do
       fill(config, topic, payload_size, batched?)
 
       for consumers <- if(config.ack?, do: [1, 4], else: [1]) do
-        {handled, acked} = Enum.unzip(for _run <- 1..config.runs, do: drain(config, topic, consumers, false).rates)
+        {handled, waits} = Enum.unzip(for _run <- 1..config.runs, do: drain(config, topic, consumers, false).metrics)
 
         IO.puts(
           String.pad_trailing("#{batching}, #{payload_size} B, #{consumers} consumer(s)", 36) <>
-            String.pad_leading(summary(handled), 26) <> String.pad_leading(summary(acked), 26)
+            String.pad_leading(summary(handled), 28) <> String.pad_leading(summary(waits), 26)
         )
 
         if config.profile? do
-          %{profile: profile} = drain(config, topic, consumers, true)
-          IO.puts("  busy: " <> Profile.describe(profile))
+          {%{profile: profile}, frames} = Profile.count_acks(fn -> drain(config, topic, consumers, true) end)
+          IO.puts("  busy: #{Profile.describe(profile)}  ACK frames: #{frames}")
         end
       end
     catch
@@ -302,8 +323,10 @@ defmodule Pulsar.Bench.ConsumerDrain do
               "some were delivered again after a reconnection"
     end
 
-    rate = &(config.backlog * 1_000_000_000 / System.convert_time_unit(&1 - started, :native, :nanosecond))
-    %{rates: {rate.(drained), acked && rate.(acked)}, profile: profile}
+    elapsed = System.convert_time_unit(drained - started, :native, :nanosecond)
+    rate = config.backlog * 1_000_000_000 / elapsed
+    wait = acked && System.convert_time_unit(acked - drained, :native, :microsecond) / 1000
+    %{metrics: {rate, wait}, profile: profile}
   end
 
   defp await_drained(handled, previous \\ 0) do
@@ -317,13 +340,12 @@ defmodule Pulsar.Bench.ConsumerDrain do
   end
 
   defp await_acked(config, topic, subscription, deadline \\ System.monotonic_time(:millisecond) + 60_000) do
-    polled = System.monotonic_time()
     stats = JSON.decode!(admin(config, :get, topic, "/stats?getPreciseBacklog=true"))
     %{"msgBacklog" => left} = stats["subscriptions"][subscription]
 
     cond do
       left == 0 ->
-        polled
+        System.monotonic_time()
 
       System.monotonic_time(:millisecond) > deadline ->
         raise "#{subscription} still had #{left} to acknowledge"
@@ -355,10 +377,10 @@ defmodule Pulsar.Bench.ConsumerDrain do
     end
   end
 
-  defp summary([nil | _rates]), do: "-"
+  defp summary([nil | _]), do: "-"
 
-  defp summary(rates) do
-    sorted = Enum.sort(rates)
+  defp summary(values) do
+    sorted = Enum.sort(values)
     middle = div(length(sorted), 2)
 
     median =

@@ -95,7 +95,17 @@ For cumulative ACKs, the worker keeps only the furthest cursor. Each call contri
 most one target entry toward the threshold. Advancing within that entry counts only once.
 Stream consumers send ACKs immediately and track their receipts.
 
-To shorten the wait for sparse traffic, set `ack_flush_interval_ms` in milliseconds.
+`ack_buffer_size` (1–10,000) sets the flush threshold. Choose it independently of the
+producer's batch size. When batches average 90 messages, 100 complete entries cover
+about 9,000 messages. Reduce the threshold to keep fewer processed messages pending.
+
+The worker combines the entire list passed to `Pulsar.Consumer.ack/2` with pending ACKs
+before checking the threshold. Set `ack_buffer_size` to `1` to flush each call immediately.
+A call with 200 distinct unbatched entries can send one frame at either `1` or the
+default of `100`.
+
+When traffic pauses, a partially filled buffer can wait for the timer even after the
+last callback finishes. To shorten that wait, set `ack_flush_interval_ms` in milliseconds.
 A shorter interval can increase the number of ACK frames.
 
 ```elixir
@@ -103,11 +113,6 @@ Pulsar.Consumer.start("orders", "billing", Billing,
   ack_flush_interval_ms: 10
 )
 ```
-
-`ack_buffer_size` (1–10,000) sets the flush threshold. The worker combines the entire
-list passed to `Pulsar.Consumer.ack/2` with pending ACKs before checking the threshold.
-Set it to `1` to flush each call immediately. A call with 200 distinct unbatched entries
-can send one frame at either `1` or the default of `100`.
 
 Each individual ACK frame carries at most 10,000 entries. The worker splits it further
 if the encoded frame exceeds the broker's size limit. It sends all parts in the same flush.
@@ -117,8 +122,7 @@ to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can 
 A disconnect between frames can leave only some chunks for redelivery.
 
 A slow callback can delay a flush. The timer preserves the callback's idle timeout.
-The broker's `maxUnackedMessagesPerConsumer` counts messages. With batches of 100 messages,
-a buffer of 100 entries can cover 10,000 messages. If the broker reaches its limit before
+The broker's `maxUnackedMessagesPerConsumer` counts messages. If it reaches its limit before
 the buffer fills, dispatch can pause until the timer fires. Reduce the size or interval
 if this limits throughput.
 

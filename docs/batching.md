@@ -132,7 +132,8 @@ message batched with it — and lose the ones not yet processed.
 
 By default, the worker counts off each message as you acknowledge it. When all the messages
 in the batch have been acknowledged, the entry joins the worker's
-[ACK buffer](acknowledgements.html#buffering-acknowledgements).
+[ACK buffer](acknowledgements.html#buffering-acknowledgements). Each batch counts once
+toward `ack_buffer_size`, whether it contains one message or 100.
 
 - **A message left unacked holds the ones batched with it.** A callback that returns
   `{:noreply, state}` and never acks keeps its entry's bookkeeping for the life of the consumer,

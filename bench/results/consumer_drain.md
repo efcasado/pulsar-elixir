@@ -1,10 +1,52 @@
 # consumer_drain.exs results
 
-These results measure [b300975](https://github.com/efcasado/pulsar-elixir/commit/b300975),
-before the consumer buffered ACKs for producer batches.
-[bench/README.md](../README.md#recording-results) says when to update this file.
+Use **handled msg/s** to compare consumers. The [benchmark](../README.md#reading-the-consumer-benchmark)
+reports the wait for zero backlog separately in milliseconds. Profiling adds an ACK frame count.
 
-## Input
+## How producer batches affect ACKs
+
+One shared consumer drained 100,000 messages of 128 B over one connection on
+[09105da](https://github.com/efcasado/pulsar-elixir/commit/09105da). The producer wrote
+1,089 entries, averaging 92 messages each. A temporary runner rotated the settings
+on the same backlog with a fresh subscription for each drain. Throughput and ACK wait
+are medians of seven runs. Parentheses show the slowest and fastest rates. A separate
+trace per setting counted frames.
+
+| Buffer entries | Interval | Handled msg/s | ACK wait ms | ACK frames |
+|---:|---:|---:|---:|---:|
+| 1 | 100 ms | 549,568 (513,279–554,242) | 3 | 1,089 |
+| 10 | 100 ms | 573,429 (544,752–589,837) | 104 | 109 |
+| 92 | 100 ms | 596,815 (587,957–616,775) | 101 | 12 |
+| 100 | 100 ms | 572,183 (533,840–613,713) | 100 | 11 |
+| 100 | 10 ms | 583,223 (554,124–606,631) | 17 | 15 |
+
+With the defaults, ten frames each covered 100 entries. The remaining 89 entries waited
+for the timer. Matching the threshold to the mean producer batch size left 77 entries
+waiting. At the default threshold, shortening the timer to 10 ms reduced the median wait
+for zero backlog from 100 ms to 17 ms and increased the frame count from 11 to 15.
+
+To compare the same settings, use the batched 128 B row with one consumer. Each script
+invocation fills a fresh topic, so the exact batch widths and frame counts will vary.
+
+```sh
+export PULSAR_BENCH_MESSAGES=100000 PULSAR_BENCH_RUNS=7 PULSAR_BENCH_PROFILE=true
+export PULSAR_BENCH_CONNECTIONS=1
+for size in 1 10 92 100; do
+  PULSAR_BENCH_ACK_BUFFER_SIZE=$size mix run bench/consumer_drain.exs
+done
+PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS=10 mix run bench/consumer_drain.exs
+```
+
+See [PR #361](https://github.com/efcasado/pulsar-elixir/pull/361) for the comparison
+with `main` and v3.3.1.
+
+## Historical baseline
+
+The following tables measure [b300975](https://github.com/efcasado/pulsar-elixir/commit/b300975),
+before the consumer buffered ACKs for producer batches. The earlier benchmark reported
+two rates. Its handled column measures the same callback throughput as the current script.
+
+### Input
 
 | Setting | Value |
 |---|---|
@@ -23,12 +65,7 @@ PULSAR_BENCH_CONNECTIONS=1 mix run bench/consumer_drain.exs
 PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drain.exs
 ```
 
-On the current branch, compare immediate ACKs with `PULSAR_BENCH_ACK_BUFFER_SIZE=1`
-or a shorter timer with `PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS=10`. Leave both unset
-for the client defaults and for older revisions. [PR #361](https://github.com/efcasado/pulsar-elixir/pull/361)
-compares the revisions on the same backlog.
-
-## Setup
+### Setup
 
 - MacBook Pro (MacBookPro18,1), Apple M1 Pro with 8 performance and 2 efficiency cores, 32 GB of
   memory, macOS 27.2.1
@@ -37,13 +74,13 @@ compares the revisions on the same backlog.
 - The repository's `docker-compose.yml`: Pulsar 5.0.1, two brokers, one bookie, and Oxia 0.16.13
 - Elixir 1.20.5, Erlang/OTP 29
 
-## Variation
+### Variation
 
 Across two invocations of each command, the largest changes in the handled and acked
 medians were 3.2% for unbatched traffic and 4.9% for batched traffic, relative to the
 first invocation.
 
-## Results
+### Results
 
 Handled is the rate until the callback has handled the last message. Acked is the rate until the
 topic stats show nothing left to acknowledge. Both are the median of the runs, in msg/s, with the
