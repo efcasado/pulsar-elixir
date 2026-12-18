@@ -265,6 +265,18 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
+    test "a cumulative list contributes only its furthest entry toward the threshold" do
+      state = buffered_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 2)
+      ids = Enum.map([1, 3, 2], &message_id/1)
+      {:reply, :ok, state} = Worker.handle_call({:ack, ids}, :from, state)
+      state = deliver_unbatched(state, "same", entry: 3)
+      assert [] == acks()
+
+      deliver_unbatched(state, "next", entry: 4)
+      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
+      assert cursor == message_id(4)
+    end
+
     test "the cumulative buffer sends only the furthest cursor, counting each entry once" do
       state =
         buffered_worker(
