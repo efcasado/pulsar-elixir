@@ -201,6 +201,8 @@ Together they produce four useful combinations:
 | `:cumulative` | `false` | Everything through the target entry; a partial batch stops at the preceding safe entry |
 | `:cumulative` | `true` | Everything through the target message, including its position within a batch |
 
+[Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled) covers a batch too large to acknowledge by index.
+
 `ack_type: :individual` is the default and works with every subscription type. Cumulative
 acknowledgement requires an `:exclusive` or `:failover` subscription, because `:shared` and
 `:key_shared` subscriptions have no single cursor to move. Invalid combinations are refused when

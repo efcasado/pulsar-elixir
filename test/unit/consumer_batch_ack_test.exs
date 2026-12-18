@@ -32,6 +32,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     def handle_call(:arm_timeout, _from, answers), do: {:reply, :armed, answers, 500}
+    def handle_call(:rotate, _from, answers), do: {:stop, :rotate, :ok, answers}
+
+    def handle_cast(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
 
     def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
     def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
@@ -110,11 +114,12 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert_receive {:timeout, _, {:flush_acks, _}} = late
       state = deliver_unbatched(state, "two", entry: 2)
       assert [_] = acks()
-      state = deliver_unbatched(state, "three", entry: 3)
 
       assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
       assert {:noreply, state, 0} = Worker.handle_info(late, state)
       assert {:reply, true, state} = Worker.handle_call(:ready?, :from, state)
+      assert {:noreply, ^state} = Worker.handle_info(late, state)
+      state = deliver_unbatched(state, "three", entry: 3)
       assert {:noreply, ^state} = Worker.handle_info(late, state)
       refute_received {:callback_info, _}
       assert [] == acks()
@@ -216,6 +221,15 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
+    test "an unbatched cumulative list contributes only its furthest entry toward the threshold" do
+      state = buffered_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 2)
+      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map([1, 3, 2], &message_id/1)}, :from, state)
+      assert [] == acks()
+      deliver_unbatched(state, "next", entry: 4)
+      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
+      assert cursor == message_id(4)
+    end
+
     test "the cumulative buffer sends only the furthest cursor, counting each target entry once" do
       state =
         buffered_worker(
@@ -297,15 +311,26 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a callback stop flushes pending entries before callback termination, even as a broker reason" do
-      state = %{buffered_worker([]) | ready: true}
-      state = deliver_unbatched(state, "one")
-      assert {:stop, :broker_crashed, ^state} = Worker.handle_info({:stop, :broker_crashed}, state)
-      :ok = Worker.terminate(:broker_crashed, state)
-      assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
-      assert {:"$gen_cast", {:send_frame, frame}} = event
-      assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
-      assert id == message_id()
-      assert_received {:terminated, :broker_crashed}
+      for callback <- [:call, :cast, :info, :continue] do
+        state = %{buffered_worker([]) | ready: true}
+        state = deliver_unbatched(state, "one")
+
+        {result, reason} =
+          case callback do
+            :call -> {Worker.handle_call(:rotate, :from, state), :rotate}
+            :cast -> {Worker.handle_cast(:rotate, state), :rotate}
+            :info -> {Worker.handle_info({:stop, :broker_crashed}, state), :broker_crashed}
+            :continue -> {Worker.handle_continue({:callback, :rotate}, state), :rotate}
+          end
+
+        assert result in [{:stop, reason, state}, {:stop, reason, :ok, state}]
+        :ok = Worker.terminate(reason, state)
+        assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
+        assert {:"$gen_cast", {:send_frame, frame}} = event
+        assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
+        assert id == message_id()
+        assert_received {:terminated, ^reason}
+      end
     end
 
     test "a broker close, crash or disconnect discards pending acknowledgements" do

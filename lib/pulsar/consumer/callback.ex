@@ -161,7 +161,8 @@ defmodule Pulsar.Consumer.Callback do
   Stopping partway through a broker batch follows the normal batch acknowledgement rules. Without
   `:batch_index_ack_enabled`, the processed prefix remains outstanding with the unread suffix and
   may be redelivered to another worker later. With batch-index acknowledgements enabled, each
-  processed message is acknowledged before the worker stops.
+  processed message is acknowledged before the worker stops, unless the batch is too large to
+  acknowledge by index: see [Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled).
 
   `handle_invalid_message/2` accepts the same results. Its `{:ok, ...}` and `{:stop, ...}`
   results acknowledge the invalid message, including Pulsar's wire validation error when one
