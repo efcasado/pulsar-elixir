@@ -58,6 +58,9 @@ defmodule Pulsar.ConsumerTest do
         Map.put(@message_id, :__pb_extensions__, %{invalid: true}),
         %{@message_id | __unknown_fields__: [:invalid]},
         %{@message_id | __unknown_fields__: [{2, 0, 99}]},
+        %{@message_id | __unknown_fields__: [{0, 0, 1}]},
+        %{@message_id | __unknown_fields__: [{-1, 0, 1}]},
+        %{@message_id | __unknown_fields__: [{0x2000_0000, 0, 1}]},
         %{@message_id | first_chunk_message_id: %{@message_id | __unknown_fields__: [{1, 0, 9}]}},
         %{@message_id | ack_set: [0x8000_0000_0000_0000]},
         Map.delete(@message_id, :ack_set)
@@ -90,7 +93,7 @@ defmodule Pulsar.ConsumerTest do
       batch = %{@message_id | batch_index: 0, batch_size: 1}
       mask = %{@message_id | batch_index: 63, batch_size: 64, ack_set: [-1]}
       chunks = [@message_id, %{@message_id | entryId: 2, first_chunk_message_id: @message_id}]
-      extended = %{@message_id | __unknown_fields__: [{99, 0, 1}]}
+      extended = %{@message_id | __unknown_fields__: [{99, 0, 1}, {0x1FFF_FFFF, 0, 1}]}
 
       for {op, call} <- [ack: &Consumer.ack/2, nack: &Consumer.nack/2], ids <- [[], batch, mask, chunks, extended] do
         task = Task.async(fn -> call.(worker, ids) end)

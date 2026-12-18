@@ -95,10 +95,11 @@ defmodule Pulsar.Consumer.Ack do
   defp encodable?(%{ack_set: [], first_chunk_message_id: nil, __unknown_fields__: []} = id)
        when not is_map_key(id, :__pb_extensions__), do: true
 
-  # An unknown field with a declared number would override that field when decoded.
+  # An unknown field needs a valid number no declared field uses, or the broker cannot
+  # decode the ID as sent or reads a different one.
   defp encodable?(id) do
     Binary.MessageIdData.encode(id)
-    not Enum.any?(id.__unknown_fields__, fn {number, _, _} -> number in @id_fields end)
+    Enum.all?(id.__unknown_fields__, fn {number, _, _} -> number in 1..0x1FFFFFFF and number not in @id_fields end)
   rescue
     _ -> false
   end
