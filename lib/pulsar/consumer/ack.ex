@@ -143,8 +143,8 @@ defmodule Pulsar.Consumer.Ack do
       iex> {entry.entryId, entry.batch_index}
       {42, -1}
 
-  With `:batch_index_ack_enabled` the tracker returns an ID even for a partial batch. Its bitset
-  names the outstanding messages.
+  With `:batch_index_ack_enabled` the tracker can return an ID for a partial batch. Its bitset
+  names the outstanding messages. It returns none when that bitset might not fit `max_ack_size`.
 
       iex> alias Pulsar.Consumer.Ack
       iex> alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData

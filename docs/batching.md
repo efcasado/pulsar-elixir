@@ -171,7 +171,8 @@ redelivery brings back only the rest:
 
 On a classic or queue worker, each ACK updates the outstanding indexes for its entry in the
 ACK buffer. The worker sends one update per entry when the buffer flushes. If every message in
-the batch has been acknowledged by then, the worker sends a whole-entry ACK.
+the batch has been acknowledged by then, the worker sends a whole-entry ACK. An ACK that goes out
+at once, such as one for a callback stop, can follow an update for the same entry.
 
 A highly compressed batch can be smaller than the bitset that describes its outstanding
 indexes. If that bitset could exceed the broker's size limit, classic and queue workers

@@ -86,6 +86,11 @@ Classic and queue workers buffer automatic and manual acknowledgements to reduce
 commands and socket writes. Each worker flushes at 100 distinct entries or when it handles
 a timer set for 100 ms after the first pending ACK. Later ACKs leave that timer running.
 
+Some ACKs flush the buffer and then go out at once: those for a callback stop, an invalid
+message or a dead-lettered message, and a manual list with a chunk's first-chunk ID or an ACK
+set without a batch index. With `:redelivery_interval`, a NACK and its redelivery request also
+flush the buffer first.
+
 A producer batch counts as one entry. With individual ACKs, the entry enters the buffer
 when all its messages have been acknowledged. With [batch-index ACKs](#batch-index-acks),
 it can enter sooner. Each ACK updates the same set of outstanding indexes until the worker
