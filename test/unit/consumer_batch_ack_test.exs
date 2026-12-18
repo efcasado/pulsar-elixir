@@ -35,9 +35,13 @@ defmodule Pulsar.Consumer.BatchAckTest do
     def handle_call(:rotate, _from, answers), do: {:stop, :rotate, :ok, answers}
 
     def handle_cast(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_cast(:arm_timeout, answers), do: {:noreply, answers, 500}
+    def handle_cast(:ignore, answers), do: {:noreply, answers}
     def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_continue(:arm_timeout, answers), do: {:noreply, answers, 500}
 
     def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
+    def handle_info(:hibernate, answers), do: {:noreply, answers, :hibernate}
     def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
 
     def handle_info(message, answers) do
@@ -108,6 +112,38 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [_] = acks()
     end
 
+    test "a flush keeps a timeout armed by a cast or a continuation" do
+      for arm <- [&Worker.handle_cast(:arm_timeout, &1), &Worker.handle_continue({:callback, :arm_timeout}, &1)] do
+        state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+        state = deliver_unbatched(state, "one")
+        assert {:noreply, state, 500} = arm.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _, remaining} = Worker.handle_info(flush, state)
+        assert remaining in 0..500
+        assert [_] = acks()
+      end
+    end
+
+    test "a flush keeps a callback's hibernation" do
+      state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+      state = deliver_unbatched(state, "one")
+      assert {:noreply, state, :hibernate} = Worker.handle_info(:hibernate, state)
+      assert_receive {:timeout, _, {:flush_acks, _}} = flush
+      assert {:noreply, _, :hibernate} = Worker.handle_info(flush, state)
+      assert [_] = acks()
+    end
+
+    test "a delivery or a cast ends a callback's timeout before the next flush" do
+      for clear <- [&deliver_unbatched(&1, "two", entry: 2), &elem(Worker.handle_cast(:ignore, &1), 1)] do
+        state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 3) | ready: true}
+        state = deliver_unbatched(state, "one", entry: 1)
+        assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
+        state = clear.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _} = Worker.handle_info(flush, state)
+      end
+    end
+
     test "a late timeout keeps an idle timeout and reaches neither the callback nor the next buffer" do
       state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 2) | ready: true}
       state = deliver_unbatched(state, "one", entry: 1)
@@ -154,9 +190,11 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
       timer = state.ack_buffer.timer
       assert_receive {:timeout, ^timer, _} = timeout
-      assert {:noreply, _} = Worker.handle_info(timeout, state)
+      assert {:noreply, state} = Worker.handle_info(timeout, state)
       assert [tail] = acks()
       assert tail.message_id == [message_id(101)]
+      :ok = Worker.terminate(:normal, state)
+      assert [] == acks()
     end
 
     test "a new delivery keeps the original timer and a foreign timeout goes to the callback" do

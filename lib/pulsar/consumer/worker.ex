@@ -33,7 +33,7 @@ defmodule Pulsar.Consumer.Worker do
     :callback_module,
     :init_args,
     :callback_state,
-    :idle_deadline,
+    :callback_timeout,
     :broker_pid,
     :broker_monitor,
     :subscribe_timer,
@@ -81,7 +81,7 @@ defmodule Pulsar.Consumer.Worker do
           callback_module: module(),
           init_args: term(),
           callback_state: term(),
-          idle_deadline: integer() | nil,
+          callback_timeout: integer() | :hibernate | nil,
           broker_pid: pid(),
           broker_monitor: reference(),
           subscribe_timer: reference() | nil,
@@ -268,19 +268,20 @@ defmodule Pulsar.Consumer.Worker do
   def handle_continue({:callback, term}, state), do: callback_result(Dispatch.continue(term, state))
 
   # A private flush, even one already in transit when canceled, must not count as
-  # activity for a callback's idle timeout. Any other message cancels it as usual.
+  # activity for a callback's timeout or hibernation. Any other message cancels them.
   @impl true
   def handle_info({:timeout, timer, {:flush_acks, tag}}, %{ack_buffer: %AckBuffer{tag: tag} = buffer} = state) do
     state = send_buffered(state, AckBuffer.expire(buffer, timer))
 
-    case state.idle_deadline do
+    case state.callback_timeout do
       nil -> {:noreply, state}
+      :hibernate -> {:noreply, state, :hibernate}
       deadline -> {:noreply, state, max(deadline - System.monotonic_time(:millisecond), 0)}
     end
   end
 
-  def handle_info(message, %{idle_deadline: deadline} = state) when is_integer(deadline),
-    do: handle_info(message, %{state | idle_deadline: nil})
+  def handle_info(message, %{callback_timeout: timeout} = state) when timeout != nil,
+    do: handle_info(message, %{state | callback_timeout: nil})
 
   # The broker disconnects a consumer before moving its cursor, so a refused seek can leave this
   # behind once the worker has already let go of its subscription.
@@ -604,16 +605,19 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  defp callback_result({:reply, reply, state, timeout}) when is_integer(timeout),
+  # A flush repeats the callback's last timeout: the time left of it, or :hibernate.
+  defp callback_result({:reply, reply, state, timeout}) when is_integer(timeout) or timeout == :hibernate,
     do: {:reply, reply, remember_timeout(state, timeout), timeout}
 
-  defp callback_result({:noreply, state, timeout}) when is_integer(timeout),
+  defp callback_result({:noreply, state, timeout}) when is_integer(timeout) or timeout == :hibernate,
     do: {:noreply, remember_timeout(state, timeout), timeout}
 
   defp callback_result(result), do: result
 
+  defp remember_timeout(state, :hibernate), do: %{state | callback_timeout: :hibernate}
+
   defp remember_timeout(state, timeout) do
-    %{state | idle_deadline: System.monotonic_time(:millisecond) + timeout}
+    %{state | callback_timeout: System.monotonic_time(:millisecond) + timeout}
   end
 
   # A subscribe that timed out may still complete. The broker then names the active consumer before
@@ -631,8 +635,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   @impl true
-  def handle_call(request, from, %{idle_deadline: deadline} = state) when is_integer(deadline),
-    do: handle_call(request, from, %{state | idle_deadline: nil})
+  def handle_call(request, from, %{callback_timeout: timeout} = state) when timeout != nil,
+    do: handle_call(request, from, %{state | callback_timeout: nil})
 
   def handle_call(:ready?, _from, state), do: {:reply, state.ready, state}
 
@@ -671,7 +675,7 @@ defmodule Pulsar.Consumer.Worker do
   def handle_call(request, from, state), do: callback_result(Dispatch.handle_call(request, from, state))
 
   @impl true
-  def handle_cast(request, state), do: callback_result(Dispatch.handle_cast(request, %{state | idle_deadline: nil}))
+  def handle_cast(request, state), do: callback_result(Dispatch.handle_cast(request, %{state | callback_timeout: nil}))
 
   ## Private Functions
 
