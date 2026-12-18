@@ -302,6 +302,8 @@ defmodule Pulsar.Consumer do
   A cumulative ack can stop part-way through a batch when `:batch_index_ack_enabled` is true:
   its ack set covers the prefix through the target and retains the suffix for redelivery. With
   the flag off, the cursor moves only to the previous entry and the batch is redelivered whole.
+  [Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled) covers batches
+  whose index set could exceed the broker's size limit.
 
   It is only available on `:exclusive` and `:failover` subscriptions. A stream consumer
   acknowledges this way within the worker that delivered the message, unless it shares the

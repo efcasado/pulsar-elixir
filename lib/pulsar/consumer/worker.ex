@@ -240,7 +240,7 @@ defmodule Pulsar.Consumer.Worker do
     case result do
       {:ok, _state} ->
         broker_monitor = Process.monitor(state.broker_pid)
-        limit = Pulsar.Broker.get_max_message_size(state.broker_pid) || Pulsar.Protocol.default_max_frame_size()
+        max_ack_size = Pulsar.Broker.get_max_message_size(state.broker_pid) || Pulsar.Protocol.default_max_frame_size()
         schedule_redelivery(state.redelivery_interval)
         schedule_chunk_cleanup(state.chunk_cleanup_interval)
 
@@ -248,7 +248,7 @@ defmodule Pulsar.Consumer.Worker do
          %{
            state
            | broker_monitor: broker_monitor,
-             acks: %{state.acks | max_ack_size: limit},
+             acks: %{state.acks | max_ack_size: max_ack_size},
              flow_outstanding_permits: state.flow_initial
          }, {:continue, :init_callback}}
 
@@ -513,9 +513,10 @@ defmodule Pulsar.Consumer.Worker do
   # its tally is deliberately kept: acking the message later still completes it.
   defp track_nacked(%__MODULE__{redelivery_interval: nil} = state, nacked_ids) do
     Logger.debug("NACKed #{length(nacked_ids)} message(s), but no redelivery_interval configured")
-    flush_acks(state)
+    state
   end
 
+  # Forgetting an entry's tally would let a later ACK replace its buffered mask.
   defp track_nacked(%__MODULE__{} = state, nacked_ids) do
     %{flush_acks(state) | acks: Ack.record_nack(state.acks, nacked_ids)}
   end
@@ -613,8 +614,6 @@ defmodule Pulsar.Consumer.Worker do
     do: {:noreply, remember_timeout(state, timeout), timeout}
 
   defp callback_result(result), do: result
-
-  defp remember_timeout(%{ack_buffer: nil} = state, _timeout), do: state
 
   defp remember_timeout(state, timeout) do
     %{state | idle_deadline: System.monotonic_time(:millisecond) + timeout}

@@ -197,6 +197,9 @@ defmodule Pulsar.Broker do
 
   @doc """
   Sends a command to the broker without expecting a response.
+
+  With a `limit`, a command whose encoded frame exceeds that many bytes is not sent and
+  returns `{:error, :message_too_large}`.
   """
   @spec send_command(GenServer.server(), struct(), pos_integer() | nil) :: :ok | {:error, term()}
   def send_command(broker, command, limit \\ nil) do
@@ -263,11 +266,16 @@ defmodule Pulsar.Broker do
   @doc """
   Gets the largest message this broker accepts, as advertised in `CommandConnected`.
 
-  `nil` until the handshake completes, and again after a reconnection until the new
-  connection has handshaken.
+  `nil` until the handshake completes, while disconnected, and after a reconnection until
+  the new connection has handshaken.
   """
   @spec get_max_message_size(GenServer.server()) :: pos_integer() | nil
-  def get_max_message_size(broker), do: :gen_statem.call(broker, :get_max_message_size)
+  def get_max_message_size(broker) do
+    case :gen_statem.call(broker, :get_max_message_size) do
+      size when is_integer(size) and size > 0 -> size
+      _not_connected -> nil
+    end
+  end
 
   ## gen_statem Callbacks
 

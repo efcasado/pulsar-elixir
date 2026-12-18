@@ -204,7 +204,7 @@ Together they produce four useful combinations:
 | `:individual` | `false` | Named messages; a batch is sent as one entry after all its messages are acknowledged |
 | `:individual` | `true` | Named messages, tracked individually within their batch |
 | `:cumulative` | `false` | Everything through the target entry; a partial batch stops at the preceding safe entry |
-| `:cumulative` | `true` | Everything through the target message, including its position within a batch |
+| `:cumulative` | `true` | Everything through the target message, including its position within a batch, if its index set fits the broker's size limit |
 
 `ack_type: :individual` is the default and works with every subscription type. Cumulative
 acknowledgement requires an `:exclusive` or `:failover` subscription, because `:shared` and

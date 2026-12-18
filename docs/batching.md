@@ -130,10 +130,12 @@ An ack names the entry a message arrived in. There is no way to say "message 3 o
 unless the broker is configured for it, so acking one message of a batch would acknowledge every
 message batched with it — and lose the ones not yet processed.
 
-By default, the worker counts off each message as you acknowledge it. When all the messages
-in the batch have been acknowledged, the entry joins the worker's
-[ACK buffer](acknowledgements.html#buffering-acknowledgements). Each batch counts once
+By default, the worker counts off each message as you acknowledge it and acknowledges the
+entry once all of its messages have been. A classic or queue worker puts the completed entry in
+its [ACK buffer](acknowledgements.html#buffering-acknowledgements), where each batch counts once
 toward `ack_buffer_size`, whether it contains one message or 100.
+
+Counting off has these consequences:
 
 - **A message left unacked holds the ones batched with it.** A callback that returns
   `{:noreply, state}` and never acks keeps its entry's bookkeeping for the life of the consumer,
@@ -167,9 +169,9 @@ redelivery brings back only the rest:
 > batched alongside the acked one. Nothing in the protocol reports the setting, so the client
 > cannot check: Pulsar's shipped `broker.conf` enables it, `standalone.conf` does not.
 
-Each ACK updates the outstanding indexes for its entry. The worker sends one update per
-entry when the buffer flushes. If every message in the batch has been acknowledged by then,
-the worker sends a whole-entry ACK.
+On a classic or queue worker, each ACK updates the outstanding indexes for its entry in the
+ACK buffer. The worker sends one update per entry when the buffer flushes. If every message in
+the batch has been acknowledged by then, the worker sends a whole-entry ACK.
 
 A highly compressed batch can be smaller than the bitset that describes its outstanding
 indexes. If that bitset could exceed the broker's size limit, classic and queue workers
@@ -194,7 +196,8 @@ that ack can identify a position within a batch.
 When a cumulative ack targets part of a batch:
 
 - With batch-index acknowledgement enabled, the ack set clears the prefix through the target.
-  Redelivery returns only the suffix that is still outstanding.
+  Redelivery returns only the suffix that is still outstanding. On a classic or queue worker, a
+  batch whose index set could exceed the broker's size limit follows the rule below instead.
 - With it disabled, the cursor stops at the previous entry. The current batch remains outstanding
   in full, avoiding acknowledgement of messages after the target.
 
