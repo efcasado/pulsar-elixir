@@ -443,7 +443,7 @@ defmodule Pulsar.Consumer.Worker do
     state =
       Enum.reduce(messages, state, fn %Pulsar.Message{} = message, acc_state ->
         :ok = DeadLetter.publish(acc_state.dead_letter, message, origin_topic(acc_state))
-        ack_message_ids(acc_state, List.wrap(message.message_id), :immediate, Decoder.wire_validation_error(message))
+        ack_now(acc_state, List.wrap(message.message_id), Decoder.wire_validation_error(message))
       end)
 
     :telemetry.execute(
@@ -521,19 +521,22 @@ defmodule Pulsar.Consumer.Worker do
     %{flush_acks(state) | acks: Ack.record_nack(state.acks, nacked_ids)}
   end
 
-  defp record_skipped_ids(state, []), do: state
   defp record_skipped_ids(%__MODULE__{acks: %Ack{ack_type: :cumulative}} = state, _skipped_ids), do: state
-  defp record_skipped_ids(%__MODULE__{} = state, skipped_ids), do: ack_message_ids(state, skipped_ids, :immediate)
+  defp record_skipped_ids(%__MODULE__{} = state, skipped_ids), do: buffer_acks(state, skipped_ids)
 
-  defp ack_message_ids(state, message_ids, mode, validation_error \\ nil) do
-    if mode == :buffer and AckBuffer.eligible?(state.ack_buffer, message_ids) do
+  defp buffer_acks(state, message_ids) do
+    if AckBuffer.eligible?(message_ids) do
       {acks, result} = AckBuffer.add(state.ack_buffer, state.acks, message_ids)
       send_buffered(%{state | acks: acks}, result)
     else
-      {to_send, acks} = Ack.record_ack(state.acks, message_ids)
-      state = %{state | acks: acks}
-      if to_send == [], do: state, else: send_ack(flush_acks(state), to_send, validation_error)
+      ack_now(state, message_ids)
     end
+  end
+
+  defp ack_now(state, message_ids, validation_error \\ nil) do
+    {to_send, acks} = Ack.record_ack(state.acks, message_ids)
+    state = %{state | acks: acks}
+    if to_send == [], do: state, else: send_ack(flush_acks(state), to_send, validation_error)
   end
 
   defp flush_acks(state), do: send_buffered(state, AckBuffer.take(state.ack_buffer))
@@ -544,13 +547,9 @@ defmodule Pulsar.Consumer.Worker do
   @max_ack_frame_entries 10_000
 
   defp send_ack(state, message_ids, validation_error) do
-    if length(message_ids) > @max_ack_frame_entries do
-      message_ids
-      |> Stream.chunk_every(@max_ack_frame_entries)
-      |> Enum.each(&send_ack_frame(state, &1, validation_error))
-    else
-      send_ack_frame(state, message_ids, validation_error)
-    end
+    message_ids
+    |> Enum.chunk_every(@max_ack_frame_entries)
+    |> Enum.each(&send_ack_frame(state, &1, validation_error))
 
     state
   end
@@ -579,11 +578,9 @@ defmodule Pulsar.Consumer.Worker do
     case result do
       {:ok, new_callback_state} ->
         state =
-          if Pulsar.Message.valid?(message) and is_struct(message.message_id, Binary.MessageIdData) do
-            ack_message_ids(state, message_ids_list, :buffer)
-          else
-            ack_message_ids(state, message_ids_list, :immediate, Decoder.wire_validation_error(message))
-          end
+          if Pulsar.Message.valid?(message),
+            do: buffer_acks(state, message_ids_list),
+            else: ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
 
         {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
 
@@ -602,7 +599,7 @@ defmodule Pulsar.Consumer.Worker do
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
-        state = ack_message_ids(state, message_ids_list, :immediate, Decoder.wire_validation_error(message))
+        state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
         {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, nacked_ids}}
     end
   end
@@ -656,7 +653,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_call({:ack, message_ids}, _from, state) when is_list(message_ids) do
-    {:reply, :ok, ack_message_ids(state, message_ids, :buffer)}
+    {:reply, :ok, buffer_acks(state, message_ids)}
   end
 
   def handle_call({:nack, message_ids}, _from, state) when is_list(message_ids) do

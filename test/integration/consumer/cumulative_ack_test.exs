@@ -39,8 +39,7 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     # msg-1 and msg-2 were only ever deferred, but the ack of msg-3 moved the cursor past them.
     _consumer = start_consumer(topic, subscription, ack: :all)
     for payload <- ["msg-4", "msg-5"], do: assert_receive({:received, ^payload}, 10_000)
-    refute_receive {:received, "msg-1"}, 2_000
-    refute_receive {:received, "msg-2"}, 2_000
+    refute_receive {:received, _}, 2_000
   end
 
   test "leaves the messages after the cursor to be redelivered", %{topic: base_topic} do
@@ -119,8 +118,7 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
       assert payload == expected
     end
 
-    refute_receive {:received, "msg-1"}, 2_000
-    refute_receive {:received, "msg-2"}, 2_000
+    refute_receive {:received, _}, 2_000
   end
 
   test "refuses a subscription the broker would reject the acknowledgement on", %{topic: topic} do

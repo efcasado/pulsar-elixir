@@ -19,13 +19,13 @@ defmodule Pulsar.Consumer.AckBuffer do
     %__MODULE__{size: opts[:ack_buffer_size], interval: opts[:ack_flush_interval_ms], tag: make_ref()}
   end
 
-  @spec eligible?(t() | nil, [Ack.message_id()]) :: boolean()
-  def eligible?(nil, _), do: false
-  def eligible?(_buffer, ids), do: Enum.all?(ids, &bufferable?/1)
+  @spec eligible?([Ack.message_id()]) :: boolean()
+  def eligible?(ids), do: Enum.all?(ids, &bufferable?/1)
 
-  # Only the tracker can combine masks. An unindexed mask has no index to count off.
+  # Only the tracker can combine masks, and an unindexed mask has no index to count off.
+  # Delivery validation does not reach a nested first chunk ID.
   defp bufferable?(%Binary.MessageIdData{first_chunk_message_id: nil} = id) do
-    is_integer(id.ledgerId) and is_integer(id.entryId) and (id.ack_set == [] or id.batch_index >= 0)
+    id.ack_set == [] or id.batch_index >= 0
   end
 
   defp bufferable?(_), do: false
@@ -63,7 +63,7 @@ defmodule Pulsar.Consumer.AckBuffer do
   end
 
   @spec expire(t(), reference()) :: {[Ack.message_id()], t()}
-  def expire(%{timer: timer} = buffer, timer), do: drain(buffer)
+  def expire(%{timer: timer} = buffer, timer), do: take(buffer)
   def expire(buffer, _stale), do: {[], buffer}
 
   @spec take(t() | nil) :: {[Ack.message_id()], t() | nil}
@@ -71,10 +71,7 @@ defmodule Pulsar.Consumer.AckBuffer do
 
   def take(buffer) do
     if buffer.timer, do: Process.cancel_timer(buffer.timer)
-    drain(buffer)
-  end
 
-  defp drain(buffer) do
     ids =
       case buffer.pending do
         {_count, target} -> [target]

@@ -55,7 +55,7 @@ defmodule Pulsar.Consumer.Ack do
 
   @spec valid_message_ids?(term()) :: boolean()
   def valid_message_ids?(ids) do
-    all_valid?(ids) and (Enum.all?(ids, &(&1.batch_index == -1)) or consistent_batches?(ids, %{}))
+    all_valid?(ids) and consistent_batches?(ids, %{})
   end
 
   defp all_valid?([]), do: true
@@ -411,17 +411,12 @@ defmodule Pulsar.Consumer.Ack do
       {key, index, size} ->
         acked = acked_with(ack, key, index)
 
-        cond do
-          # Only real acks and messages the broker will not deliver again reach the width, so
-          # there is nothing left in the entry for this to acknowledge unread.
-          acked == every_message(size) ->
-            {entry_id(message_id), %{ack | acked: Map.delete(ack.acked, key)}}
-
-          index_ack?(ack, size) ->
-            {batch_index_ack_id(message_id, acked, size), %{ack | acked: Map.put(ack.acked, key, acked)}}
-
-          true ->
-            {nil, %{ack | acked: Map.put(ack.acked, key, acked)}}
+        # Only real acks and messages the broker will not deliver again reach the width, so
+        # there is nothing left in the entry for this to acknowledge unread.
+        if acked == every_message(size) do
+          {entry_id(message_id), %{ack | acked: Map.delete(ack.acked, key)}}
+        else
+          {batch_index_ack_id(ack, message_id, acked, size), %{ack | acked: Map.put(ack.acked, key, acked)}}
         end
     end
   end
@@ -434,18 +429,15 @@ defmodule Pulsar.Consumer.Ack do
 
   defp batch_entry(_message_id), do: nil
 
+  defp batch_index_ack_id(ack, message_id, acked, size) do
+    if index_ack?(ack, size), do: ack_set_id(message_id, bnot(acked) &&& every_message(size), size)
+  end
+
   # A compressed batch can be smaller than its mask. An int64 needs up to ten
   # bytes plus its tag. Reserve 128 bytes for the frame, command and entry fields.
-  # Use whole-entry rules for the entire batch if its mask might not fit.
   defp index_ack?(%{batch_index_ack_enabled: false}, _size), do: false
   defp index_ack?(%{max_ack_size: nil}, _size), do: true
   defp index_ack?(ack, size), do: word_count(size) * 11 + 128 <= ack.max_ack_size
-
-  # `batch_size` is what the broker sizes its own bitset from.
-  defp batch_index_ack_id(message_id, acked, size) do
-    outstanding = bnot(acked) &&& every_message(size)
-    ack_set_id(message_id, outstanding, size)
-  end
 
   # A cumulative batch-index ack clears the whole prefix through `index`, while retaining any
   # messages the broker already reported as acknowledged on a redelivered entry.
@@ -456,6 +448,7 @@ defmodule Pulsar.Consumer.Ack do
     ack_set_id(message_id, outstanding, size)
   end
 
+  # `batch_size` is what the broker sizes its own bitset from.
   defp ack_set_id(message_id, outstanding, size) do
     %{message_id | batch_index: -1, batch_size: size, ack_set: encode_bitset(outstanding, size)}
   end

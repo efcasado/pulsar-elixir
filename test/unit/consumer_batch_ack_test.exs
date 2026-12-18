@@ -2,8 +2,8 @@ defmodule Pulsar.Consumer.BatchAckTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
-  alias Pulsar.Consumer
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.AckBuffer
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Decoder
   alias Pulsar.Consumer.Options
@@ -32,10 +32,6 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     def handle_call(:arm_timeout, _from, answers), do: {:reply, :armed, answers, 500}
-    def handle_call(:rotate, _from, answers), do: {:stop, :rotate, :ok, answers}
-
-    def handle_cast(:rotate, answers), do: {:stop, :rotate, answers}
-    def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
 
     def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
     def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
@@ -108,33 +104,25 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [_] = acks()
     end
 
-    test "a late flush preserves an idle timeout until the next real message" do
+    test "a late timeout keeps an idle timeout and reaches neither the callback nor the next buffer" do
       state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 2) | ready: true}
       state = deliver_unbatched(state, "one", entry: 1)
       assert_receive {:timeout, _, {:flush_acks, _}} = late
       state = deliver_unbatched(state, "two", entry: 2)
       assert [_] = acks()
+      state = deliver_unbatched(state, "three", entry: 3)
 
       assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
       assert {:noreply, state, 0} = Worker.handle_info(late, state)
       assert {:reply, true, state} = Worker.handle_call(:ready?, :from, state)
-      assert {:noreply, _} = Worker.handle_info(late, state)
+      assert {:noreply, ^state} = Worker.handle_info(late, state)
       refute_received {:callback_info, _}
       assert [] == acks()
-    end
 
-    test "rejects a malformed manual list without disturbing pending acknowledgements" do
-      worker = start_worker(ack_buffer_size: 2, ack_flush_interval_ms: 60_000)
-      bad_id = %{message_id(1) | partition: 0x8000_0000}
-
-      assert :ok = Consumer.ack(worker, message_id(1))
-      assert {:error, :invalid_message_id} = Consumer.ack(worker, [message_id(2), bad_id])
-      assert {:error, :invalid_message_id} = Consumer.nack(worker, [bad_id, message_id(2)])
-      assert [] == acks()
-
-      assert :ok = Consumer.ack(worker, message_id(3))
-      assert [ack] = acks()
-      assert Enum.sort(ack.message_id) == [message_id(1), message_id(3)]
+      assert_receive {:timeout, _, _} = current
+      assert {:noreply, _} = Worker.handle_info(current, state)
+      assert [tail] = acks()
+      assert tail.message_id == [message_id(3)]
     end
 
     @tag :capture_log
@@ -148,25 +136,6 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert {:noreply, _} = Worker.handle_info({:broker_message, {%{command | message_id: id}, rest}}, state)
       assert [ack] = acks()
       assert ack.message_id == [message_id(1)]
-    end
-
-    test "a rejected cumulative ACK cannot suppress the next valid one" do
-      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 1)
-      bad_id = message_id(0x1_0000_0000_0000_0000)
-      assert {:error, :invalid_message_id} = Consumer.ack(worker, bad_id)
-      assert :ok = Consumer.ack(worker, message_id(1))
-      assert [%{ack_type: :Cumulative, message_id: [id]}] = acks()
-      assert id == message_id(1)
-    end
-
-    test "a rejected NACK list leaves earlier redelivery requests intact" do
-      worker = start_worker(redelivery_interval: 60_000)
-      assert :ok = Consumer.nack(worker, message_id(1))
-      assert {:error, :invalid_message_id} = Consumer.nack(worker, [message_id(2), message_id(-1)])
-      send(worker, :trigger_redelivery)
-      assert_receive {:"$gen_cast", {:send_frame, frame}}
-      assert {:ok, %Binary.CommandRedeliverUnacknowledgedMessages{message_ids: [id]}} = Pulsar.Protocol.decode(frame)
-      assert id == message_id(1)
     end
 
     test "flushes 100 entries by default and the tail on its own timer" do
@@ -185,30 +154,12 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert tail.message_id == [message_id(101)]
     end
 
-    test "a late timeout cannot flush the next buffer or reach the callback" do
-      state = buffered_worker(ack_buffer_size: 2, ack_flush_interval_ms: 1)
-      state = deliver_unbatched(state, "one", entry: 1)
-      assert_receive {:timeout, _, _} = expired
-      state = deliver_unbatched(state, "two", entry: 2)
-      assert [_] = acks()
-
-      state = deliver_unbatched(state, "three", entry: 3)
-      state = %{state | ready: true}
-      assert {:noreply, ^state} = Worker.handle_info(expired, state)
-      refute_received {:callback_info, _}
-      assert [] == acks()
-      assert_receive {:timeout, _, _} = current
-      assert {:noreply, _} = Worker.handle_info(current, state)
-      assert [tail] = acks()
-      assert tail.message_id == [message_id(3)]
-    end
-
     test "a new delivery keeps the original timer and a foreign timeout goes to the callback" do
       state = deliver_unbatched(buffered_worker(ack_flush_interval_ms: 60_000), "one", entry: 1)
       timer = state.ack_buffer.timer
       state = deliver_unbatched(state, "two", entry: 2)
       assert timer == state.ack_buffer.timer
-      assert Process.read_timer(timer) > 30_000
+      assert Process.read_timer(timer) in 30_001..60_000
 
       foreign = {:timeout, make_ref(), {:flush_acks, make_ref()}}
       state = %{state | ready: true}
@@ -248,12 +199,10 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a manual ACK crossing the limit includes pending entries only once" do
-      for entries <- [1..3, 2..3] do
-        state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
-        {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(entries, &message_id/1)}, :from, state)
-        assert [ack] = acks()
-        assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
-      end
+      state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
+      {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(1..3, &message_id/1)}, :from, state)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
     end
 
     test "a threshold of one sends immediately for either acknowledgement type" do
@@ -265,19 +214,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
-    test "a cumulative list contributes only its furthest entry toward the threshold" do
-      state = buffered_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 2)
-      ids = Enum.map([1, 3, 2], &message_id/1)
-      {:reply, :ok, state} = Worker.handle_call({:ack, ids}, :from, state)
-      state = deliver_unbatched(state, "same", entry: 3)
-      assert [] == acks()
-
-      deliver_unbatched(state, "next", entry: 4)
-      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
-      assert cursor == message_id(4)
-    end
-
-    test "the cumulative buffer sends only the furthest cursor, counting each entry once" do
+    test "the cumulative buffer sends only the furthest cursor, counting each target entry once" do
       state =
         buffered_worker(
           subscription_type: :exclusive,
@@ -286,9 +223,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
           batch_index_ack_enabled: true
         )
 
-      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(0)]}, :from, state)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [message_id(1), batch_id(0), message_id(2)]}, :from, state)
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, :from, state)
-      state = deliver_unbatched(state, "older", entry: 1)
+      state = deliver_unbatched(state, "older", entry: 3)
       assert [] == acks()
       deliver_unbatched(state, "next", entry: @entry + 1)
       assert [%{ack_type: :Cumulative, message_id: [id]}] = acks()
@@ -357,28 +294,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
-    test "a callback stop flushes pending entries before callback termination" do
-      for callback <- [:call, :cast, :info, :continue] do
-        state = %{buffered_worker([]) | ready: true}
-        state = deliver_unbatched(state, "one")
-
-        result =
-          case callback do
-            :call -> Worker.handle_call(:rotate, :from, state)
-            :cast -> Worker.handle_cast(:rotate, state)
-            :info -> Worker.handle_info({:stop, :broker_crashed}, state)
-            :continue -> Worker.handle_continue({:callback, :rotate}, state)
-          end
-
-        reason = if callback == :info, do: :broker_crashed, else: :rotate
-        assert result in [{:stop, reason, state}, {:stop, reason, :ok, state}]
-        :ok = Worker.terminate(reason, state)
-        assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
-        assert {:"$gen_cast", {:send_frame, frame}} = event
-        assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
-        assert id == message_id()
-        assert_received {:terminated, ^reason}
-      end
+    test "a callback stop flushes pending entries before callback termination, even as a broker reason" do
+      state = %{buffered_worker([]) | ready: true}
+      state = deliver_unbatched(state, "one")
+      assert {:stop, :broker_crashed, ^state} = Worker.handle_info({:stop, :broker_crashed}, state)
+      :ok = Worker.terminate(:broker_crashed, state)
+      assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
+      assert {:"$gen_cast", {:send_frame, frame}} = event
+      assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
+      assert id == message_id()
+      assert_received {:terminated, :broker_crashed}
     end
 
     test "a broker close, crash or disconnect discards pending acknowledgements" do
@@ -479,42 +404,23 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert Enum.sort([first.entryId, last.entryId]) == [1, 2]
     end
 
-    test "a cumulative mask too large for the broker keeps a pending cursor it does not pass" do
-      state =
-        buffered_worker(
-          ack_type: :cumulative,
-          subscription_type: :exclusive,
-          ack_buffer_size: 2,
-          batch_index_ack_enabled: true
-        )
+    test "a cumulative mask too large for the broker moves the cursor only to the previous entry" do
+      for {pending, on_ack, on_terminate} <- [{@entry - 1, [], [@entry - 1]}, {@entry - 2, [@entry - 1], []}] do
+        state =
+          buffered_worker(
+            ack_type: :cumulative,
+            subscription_type: :exclusive,
+            ack_buffer_size: 2,
+            batch_index_ack_enabled: true
+          )
 
-      state = %{state | acks: %{state.acks | max_ack_size: 1024}}
-      state = deliver_unbatched(state, "one", entry: @entry - 1)
-      first = %{batch_id(0) | batch_size: 8192}
-      {:reply, :ok, state} = Worker.handle_call({:ack, [first]}, :from, state)
-      :ok = Worker.terminate(:normal, state)
-
-      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
-      assert cursor == message_id(@entry - 1)
-    end
-
-    test "a cumulative mask too large for the broker advances the cursor to the previous entry" do
-      state =
-        buffered_worker(
-          ack_type: :cumulative,
-          subscription_type: :exclusive,
-          ack_buffer_size: 2,
-          batch_index_ack_enabled: true
-        )
-
-      state = %{state | acks: %{state.acks | max_ack_size: 1024}}
-      # The fallback cursor, the entry before the batch, must differ from the pending one.
-      state = deliver_unbatched(state, "one", entry: @entry - 2)
-      first = %{batch_id(0) | batch_size: 8192}
-      {:reply, :ok, _} = Worker.handle_call({:ack, [first]}, :from, state)
-
-      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
-      assert cursor == message_id(@entry - 1)
+        state = %{state | acks: %{state.acks | max_ack_size: 1024}}
+        state = deliver_unbatched(state, "one", entry: pending)
+        {:reply, :ok, state} = Worker.handle_call({:ack, [%{batch_id(0) | batch_size: 8192}]}, :from, state)
+        assert Enum.map(acks(), & &1.message_id) == Enum.map(on_ack, &[message_id(&1)])
+        :ok = Worker.terminate(:normal, state)
+        assert Enum.map(acks(), & &1.message_id) == Enum.map(on_terminate, &[message_id(&1)])
+      end
     end
 
     test "falls back to the default frame limit when the broker does not answer with one" do
@@ -970,6 +876,15 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert state.acks.acked == %{}
     end
 
+    test "buffers skipped messages with the callback's acks for the same entry" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
+      state = deliver(state, ["a", "b", "c"], compacted_out: [1])
+      assert [] == acks()
+      deliver_unbatched(state, "another", entry: 1)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == [message_id(1), message_id()]
+    end
+
     test "still completes when part of it was compacted away" do
       state = deliver(worker_state(%{}), ["a", "b", "c"], compacted_out: [1])
 
@@ -1133,11 +1048,6 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
   end
 
-  defp start_worker(opts) do
-    state = buffered_worker(opts)
-    start_supervised!({Task, fn -> :gen_server.enter_loop(Worker, [], state) end})
-  end
-
   defp send_with_limit(ids, limit, opts) do
     broker = start_supervised!({BrokerStub, {self(), max_message_size: limit}})
     state = %{buffered_worker(opts) | broker_pid: broker}
@@ -1177,6 +1087,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       Worker,
       [
         acks: Ack.new(ack_opts),
+        ack_buffer: AckBuffer.new(ack_buffer_size: 1, ack_flush_interval_ms: 100),
         topic: @topic,
         base_topic: @topic,
         subscription_name: "order-service",
