@@ -101,8 +101,6 @@ about 9,000 messages. Reduce the threshold to keep fewer processed messages pend
 
 The worker combines the entire list passed to `Pulsar.Consumer.ack/2` with pending ACKs
 before checking the threshold. Set `ack_buffer_size` to `1` to flush each call immediately.
-A call with 200 distinct unbatched entries can send one frame at either `1` or the
-default of `100`.
 
 When traffic pauses, a partially filled buffer can wait for the timer even after the
 last callback finishes. To shorten that wait, set `ack_flush_interval_ms` in milliseconds.
@@ -114,12 +112,9 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 )
 ```
 
-Each individual ACK frame carries at most 10,000 entries. The worker splits it further
-if the encoded frame exceeds the broker's size limit. It sends all parts in the same flush.
-
-Automatic acknowledgements of assembled chunks go out immediately. When you pass chunk IDs
-to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can buffer them.
-A disconnect between frames can leave only some chunks for redelivery.
+Each chunk of a chunked message counts as one entry. Each individual ACK frame carries at
+most 10,000 entries. The worker splits it further if the encoded frame exceeds the broker's
+size limit. It sends all parts in the same flush.
 
 A slow callback can delay a flush. The timer preserves the callback's idle timeout.
 The broker's `maxUnackedMessagesPerConsumer` counts messages. If it reaches its limit before
@@ -127,8 +122,8 @@ the buffer fills, dispatch can pause until the timer fires. Reduce the size or i
 if this limits throughput.
 
 The worker tries to flush before the callback's `terminate/2`. A crash can lose or repeat
-an ACK. A disconnect or broker-requested close discards pending entries, so the broker can
-redeliver messages you already processed.
+an ACK. When the worker handles a disconnect or a broker-requested close, it discards pending
+entries, so the broker can redeliver messages you already processed.
 
 ## Manual Acknowledgement
 
@@ -205,9 +200,6 @@ Together they produce four useful combinations:
 | `:individual` | `true` | Named messages, tracked individually within their batch |
 | `:cumulative` | `false` | Everything through the target entry; a partial batch stops at the preceding safe entry |
 | `:cumulative` | `true` | Everything through the target message, including its position within a batch |
-
-On a classic or queue worker, a batch whose index set could exceed the broker's size limit
-follows the rows with batch-index ACKs off.
 
 `ack_type: :individual` is the default and works with every subscription type. Cumulative
 acknowledgement requires an `:exclusive` or `:failover` subscription, because `:shared` and

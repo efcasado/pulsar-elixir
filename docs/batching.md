@@ -196,8 +196,7 @@ that ack can identify a position within a batch.
 When a cumulative ack targets part of a batch:
 
 - With batch-index acknowledgement enabled, the ack set clears the prefix through the target.
-  Redelivery returns only the suffix that is still outstanding. On a classic or queue worker, a
-  batch whose index set could exceed the broker's size limit follows the rule below instead.
+  Redelivery returns only the suffix that is still outstanding.
 - With it disabled, the cursor stops at the previous entry. The current batch remains outstanding
   in full, avoiding acknowledgement of messages after the target.
 

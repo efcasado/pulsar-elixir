@@ -266,11 +266,9 @@ defmodule Pulsar.Consumer do
   `ack(self(), ...)` is a `GenServer` call a process makes to itself, which exits with
   `:calling_self` and takes the consumer down.
 
-  `:ok` means the worker accepted the IDs. Classic and queue workers buffer ACKs until
-  they reach `:ack_buffer_size` or handle the `:ack_flush_interval_ms` timer. A producer
-  batch counts as one entry. The worker combines all IDs in the call before checking
-  the threshold. Set `ack_buffer_size: 1` to flush each call immediately. A large list
-  can span several frames if it exceeds the entry or byte limit per frame.
+  `:ok` means the worker accepted the IDs. Classic and queue workers buffer them, as
+  `:ack_buffer_size` and `:ack_flush_interval_ms` describe, so the broker may not have them yet.
+  See [buffering acknowledgements](acknowledgements.html#buffering-acknowledgements).
 
   Pass the original message IDs from the delivery. If any ID is malformed, the call returns
   `{:error, :invalid_message_id}` before submitting any of the IDs to the worker. This check
@@ -302,8 +300,6 @@ defmodule Pulsar.Consumer do
   A cumulative ack can stop part-way through a batch when `:batch_index_ack_enabled` is true:
   its ack set covers the prefix through the target and retains the suffix for redelivery. With
   the flag off, the cursor moves only to the previous entry and the batch is redelivered whole.
-  [Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled) covers batches
-  whose index set could exceed the broker's size limit.
 
   It is only available on `:exclusive` and `:failover` subscriptions. A stream consumer
   acknowledges this way within the worker that delivered the message, unless it shares the
@@ -320,7 +316,6 @@ defmodule Pulsar.Consumer do
   Negatively acknowledges one or more messages, asking the broker to redeliver them.
 
   Takes the pid of the worker that delivered them, with the same error results as `ack/2`.
-  A malformed ID rejects the entire list with `{:error, :invalid_message_id}`.
 
   Redelivered messages that exceed `:max_redelivery` go to the dead letter topic when
   `:dead_letter_policy` is configured, whether they were acknowledged manually or not.

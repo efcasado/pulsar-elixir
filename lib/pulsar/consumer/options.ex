@@ -189,8 +189,7 @@ defmodule Pulsar.Consumer.Options do
       Cumulative acknowledgement and batch-index acknowledgement are independent. When a
       cumulative ack stops part-way through a batch, `:batch_index_ack_enabled: true` lets it
       move into the entry and retain the later messages for redelivery. With the flag off, it
-      stops at the previous entry instead and the batch is redelivered whole. Classic and queue
-      workers also stop there when the batch's index set could exceed the broker's size limit.
+      stops at the previous entry instead and the batch is redelivered whole.
       """
     ],
     ack_buffer_size: [
