@@ -199,10 +199,12 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a manual ACK crossing the limit includes pending entries only once" do
-      state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
-      {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(1..3, &message_id/1)}, :from, state)
-      assert [ack] = acks()
-      assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
+      for entries <- [1..3, 2..3] do
+        state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
+        {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(entries, &message_id/1)}, :from, state)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
+      end
     end
 
     test "a threshold of one sends immediately for either acknowledgement type" do
@@ -417,9 +419,9 @@ defmodule Pulsar.Consumer.BatchAckTest do
         state = %{state | acks: %{state.acks | max_ack_size: 1024}}
         state = deliver_unbatched(state, "one", entry: pending)
         {:reply, :ok, state} = Worker.handle_call({:ack, [%{batch_id(0) | batch_size: 8192}]}, :from, state)
-        assert Enum.map(acks(), & &1.message_id) == Enum.map(on_ack, &[message_id(&1)])
+        assert Enum.map(acks(), &{&1.ack_type, &1.message_id}) == Enum.map(on_ack, &{:Cumulative, [message_id(&1)]})
         :ok = Worker.terminate(:normal, state)
-        assert Enum.map(acks(), & &1.message_id) == Enum.map(on_terminate, &[message_id(&1)])
+        assert Enum.map(acks(), &{&1.ack_type, &1.message_id}) == Enum.map(on_terminate, &{:Cumulative, [message_id(&1)]})
       end
     end
 

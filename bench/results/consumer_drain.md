@@ -11,7 +11,7 @@ The commit that last changed the Results table is the revision measured.
 | Backlog | 1,000,000 messages per topic, filled before the drain is timed |
 | Runs | 5 per row, then 1 profiled run for the busy and ACK frames columns |
 | Subscription | Shared, from the earliest message, new for every run |
-| Acknowledgement | Automatic, with the client's defaults: each worker flushes at 100 distinct entries or 100 ms after its first pending ACK |
+| Acknowledgement | Automatic, with the client's defaults: each worker flushes at 100 distinct entries, or when it handles a timer set 100 ms after its first pending ACK |
 | Flow window | 1,000 permits per consumer. When 500 or fewer are left, the consumer grants 500 more, plus any that a batch drew below zero |
 | Batching | Producer defaults: up to 100 messages or 131,072 bytes of uncompressed payload per entry, flushed every 10 ms. Here every entry holds up to 100 messages |
 

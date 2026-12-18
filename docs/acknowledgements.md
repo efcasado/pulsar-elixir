@@ -112,7 +112,7 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 )
 ```
 
-Each chunk of a chunked message counts as one entry. Each individual ACK frame carries at
+With individual ACKs, each chunk of a chunked message counts as one entry. Each individual ACK frame carries at
 most 10,000 entries. The worker splits it further if the encoded frame exceeds the broker's
 size limit. It sends all parts in the same flush.
 

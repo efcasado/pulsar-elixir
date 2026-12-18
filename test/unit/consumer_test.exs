@@ -44,6 +44,7 @@ defmodule Pulsar.ConsumerTest do
         :invalid,
         %{@message_id | entryId: nil},
         %{@message_id | ledgerId: -1},
+        %{@message_id | entryId: -1},
         %{@message_id | entryId: 0x1_0000_0000_0000_0000},
         %{@message_id | partition: 0x8000_0000},
         %{@message_id | batch_index: 0},
