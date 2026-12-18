@@ -240,6 +240,7 @@ defmodule Pulsar.Consumer.Worker do
     case result do
       {:ok, _state} ->
         broker_monitor = Process.monitor(state.broker_pid)
+        limit = Pulsar.Broker.get_max_message_size(state.broker_pid) || Pulsar.Protocol.default_max_frame_size()
         schedule_redelivery(state.redelivery_interval)
         schedule_chunk_cleanup(state.chunk_cleanup_interval)
 
@@ -247,6 +248,7 @@ defmodule Pulsar.Consumer.Worker do
          %{
            state
            | broker_monitor: broker_monitor,
+             acks: %{state.acks | max_ack_size: limit},
              flow_outstanding_permits: state.flow_initial
          }, {:continue, :init_callback}}
 
@@ -523,18 +525,13 @@ defmodule Pulsar.Consumer.Worker do
   defp record_skipped_ids(%__MODULE__{} = state, skipped_ids), do: ack_message_ids(state, skipped_ids, :immediate)
 
   defp ack_message_ids(state, message_ids, mode, validation_error \\ nil) do
-    {to_send, acks} = Ack.record_ack(state.acks, message_ids)
-    state = %{state | acks: acks}
-
-    cond do
-      to_send == [] ->
-        state
-
-      mode == :group and AckGroup.eligible?(state.ack_group, message_ids) ->
-        send_group(state, AckGroup.add(state.ack_group, to_send))
-
-      true ->
-        send_ack(flush_acks(state), to_send, validation_error)
+    if mode == :group and AckGroup.eligible?(state.ack_group, message_ids) do
+      {acks, result} = AckGroup.add(state.ack_group, state.acks, message_ids)
+      send_group(%{state | acks: acks}, result)
+    else
+      {to_send, acks} = Ack.record_ack(state.acks, message_ids)
+      state = %{state | acks: acks}
+      if to_send == [], do: state, else: send_ack(flush_acks(state), to_send, validation_error)
     end
   end
 
@@ -560,8 +557,17 @@ defmodule Pulsar.Consumer.Worker do
   defp send_ack_frame(state, message_ids, validation_error) do
     command = Subscription.ack_command(state, message_ids, validation_error)
 
-    with {:error, reason} <- Pulsar.Broker.send_command(state.broker_pid, command) do
-      Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
+    case Pulsar.Broker.send_command(state.broker_pid, command, state.acks.max_ack_size) do
+      :ok ->
+        :ok
+
+      {:error, :message_too_large} when length(message_ids) > 1 ->
+        {left, right} = Enum.split(message_ids, div(length(message_ids), 2))
+        send_ack_frame(state, left, validation_error)
+        send_ack_frame(state, right, validation_error)
+
+      {:error, reason} ->
+        Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
     end
   end
 

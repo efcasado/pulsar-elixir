@@ -130,17 +130,9 @@ An ack names the entry a message arrived in. There is no way to say "message 3 o
 unless the broker is configured for it, so acking one message of a batch would acknowledge every
 message batched with it — and lose the ones not yet processed.
 
-Instead, acking a batched message **counts it off**. The entry is acknowledged once every message
-in it has been acked:
-
-```elixir
-def handle_message(%Pulsar.Message{} = message, state) do
-  # Counted off. The entry is acked when its last message is.
-  {:ok, state}
-end
-```
-
-Three consequences:
+By default, the worker counts off each message as you acknowledge it. When all the messages
+in the batch have been acknowledged, the entry joins the worker's
+[ACK group](acknowledgements.html#grouping-acknowledgements).
 
 - **A message left unacked holds the ones batched with it.** A callback that returns
   `{:noreply, state}` and never acks keeps its entry's bookkeeping for the life of the consumer,
@@ -174,8 +166,14 @@ redelivery brings back only the rest:
 > batched alongside the acked one. Nothing in the protocol reports the setting, so the client
 > cannot check: Pulsar's shipped `broker.conf` enables it, `standalone.conf` does not.
 
-For individual acknowledgements it costs one ack command per message rather than one per entry,
-so it only pays for itself when messages in a batch meet different fates.
+Each ACK updates the outstanding indexes for its entry. The worker sends one update per
+entry when the group flushes. If every message in the batch has been acknowledged by then,
+the worker sends a whole-entry ACK.
+
+A highly compressed batch can be smaller than the bitset that describes its outstanding
+indexes. If that bitset could exceed the broker's size limit, classic and queue workers
+use whole-entry rules for that batch. An individual ACK waits for completion. A cumulative
+ACK can advance through the preceding entry. The batch can be redelivered in full.
 
 ### Cumulative acknowledgements and batches
 

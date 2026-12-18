@@ -99,7 +99,11 @@ defmodule Pulsar.Integration.Consumer.CumulativeAckTest do
     subscription = "batch-index-sub"
     :ok = produce_one_batch(topic, "batch-index")
 
-    consumer = start_consumer(topic, subscription, [ack: ["msg-2"]], batch_index_ack_enabled: true)
+    consumer =
+      start_consumer(topic, subscription, [ack: ["msg-1", "msg-2"]],
+        batch_index_ack_enabled: true,
+        ack_group_interval_ms: 60_000
+      )
 
     for expected <- @messages do
       assert_receive {:received, payload}, 10_000

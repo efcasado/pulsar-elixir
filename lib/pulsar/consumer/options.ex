@@ -196,10 +196,9 @@ defmodule Pulsar.Consumer.Options do
       type: {:in, 1..10_000},
       default: 100,
       doc: """
-      Maximum distinct entries per individual ACK frame. Classic and queue workers group
-      automatic and manual acknowledgements for unbatched messages until the group fills or
-      its timer expires. Set to `1` to send each entry immediately. Cumulative ACKs are
-      always immediate.
+      Distinct entries that trigger a flush on classic and queue workers. Each producer
+      batch counts once. Individual ACKs include at most this many entries per frame.
+      Cumulative ACKs keep only the furthest cursor. Set to `1` for immediate ACKs.
       """
     ],
     ack_group_interval_ms: [
@@ -219,8 +218,9 @@ defmodule Pulsar.Consumer.Options do
       the target. Redelivery can then return only the messages still outstanding instead of the
       whole entry. This option is independent of `:ack_type`.
 
-      For individual acknowledgement it can cost one ack command per message rather than one
-      per entry.
+      A group combines updates to the same entry. If a batch's index set might exceed the
+      broker's size limit, classic and queue workers acknowledge only whole entries for
+      that batch.
 
       **Requires `acknowledgmentAtBatchIndexLevelEnabled=true` on the broker.** Without it the
       broker ignores the set and acknowledges the whole entry, losing the messages batched

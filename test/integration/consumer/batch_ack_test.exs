@@ -46,14 +46,18 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
     subscription = "index-sub"
     :ok = produce_one_batch(topic, "index")
 
-    consumer = start_consumer(topic, subscription, [ack: ["msg-1"]], batch_index_ack_enabled: true)
+    consumer =
+      start_consumer(topic, subscription, [ack: ["msg-1", "msg-3"]],
+        batch_index_ack_enabled: true,
+        ack_group_interval_ms: 60_000
+      )
+
     for payload <- @batch, do: assert_receive({:received, ^payload}, 10_000)
     :ok = Pulsar.Consumer.stop(consumer, client: @client)
 
-    # The broker was told which message the ack was for, so it does not come back.
     _consumer = start_consumer(topic, subscription, [ack: :all], batch_index_ack_enabled: true)
-    for payload <- tl(@batch), do: assert_receive({:received, ^payload}, 10_000)
-    refute_receive {:received, "msg-1"}, 2_000
+    for payload <- ["msg-2", "msg-4", "msg-5"], do: assert_receive({:received, ^payload}, 10_000)
+    refute_receive {:received, _}, 2_000
   end
 
   test "a redelivered entry costs only the messages that were not acked", %{topic: base_topic} do
@@ -88,6 +92,7 @@ defmodule Pulsar.Integration.Consumer.BatchAckTest do
         client: @client,
         initial_position: :earliest,
         subscription_type: :shared,
+        ack_group_size: 1,
         batch_index_ack_enabled: true,
         init_args: [forward_to: self(), manual_ack: true]
       )

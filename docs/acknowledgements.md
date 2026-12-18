@@ -80,12 +80,20 @@ which the configured interval requests from the broker.
 > `Pulsar.Consumer.nack/2` report a NACK but no timer asks the broker to redeliver it. The message
 > remains unacknowledged and normally returns only after the consumer reconnects or restarts.
 
-## Grouping individual acknowledgements
+## Grouping acknowledgements
 
-By default, each classic or queue worker sends individual acknowledgements for unbatched
-messages together. This saves a command and a socket write for each additional entry in the
-group. The worker flushes at 100 distinct entries or when it handles a timer set for 100 ms
-after the first entry. Later acknowledgements do not reset the timer.
+Classic and queue workers group automatic and manual acknowledgements to reduce broker
+commands and socket writes. Each worker flushes at 100 distinct entries or when it handles
+a timer set for 100 ms after the first pending ACK. Later ACKs leave that timer running.
+
+A producer batch counts as one entry. With individual ACKs, the entry joins the group
+when all its messages have been acknowledged. With [batch-index ACKs](#batch-index-acks),
+it can join sooner. Each ACK updates the same set of outstanding indexes until the worker
+sends it or the whole entry is complete.
+
+For cumulative ACKs, the worker keeps only the furthest cursor. Each call contributes at
+most one target entry to the group size. Advancing within that entry counts only once.
+Stream consumers send ACKs immediately and track their receipts.
 
 For example, to send smaller groups more often, pass both limits to the consumer:
 
@@ -96,10 +104,11 @@ Pulsar.Consumer.start("orders", "billing", Billing,
 )
 ```
 
-`ack_group_size` sets the maximum number of distinct entries per individual ACK frame
-(1–10,000). The encoded size can vary. When a manual call fills or exceeds the limit,
-the worker sends the entire group, including any partial final frame. Set `ack_group_size: 1`
-for immediate ACKs. This sends one frame per entry even for a list of IDs.
+`ack_group_size` (1–10,000) also limits the entries per individual ACK frame. When a
+manual call fills the group, the worker sends the entire group, including any partial final
+frame. It splits a frame further if the encoded ACK exceeds the broker's size limit.
+Set `ack_group_size: 1` for immediate ACKs. With individual ACKs this sends one frame per
+entry even for a list of IDs.
 
 If you usually pass `Pulsar.Consumer.ack/2` a list of IDs for 200 distinct unbatched
 entries, try `ack_group_size: 200`. A worker with an empty group can then send the list
@@ -107,13 +116,13 @@ in one frame. The default of 100 takes two.
 
 Automatic acknowledgements of assembled chunks go out immediately. When you pass chunk IDs
 to `Pulsar.Consumer.ack/2`, the worker sees an ordinary list of entries and can group them.
-A disconnect between frames can leave only some chunks for redelivery. Producer batches
-follow their own [entry rules](#batches-and-chunks), even for a batch of one. Cumulative
-acknowledgements and stream consumers bypass grouping.
+A disconnect between frames can leave only some chunks for redelivery.
 
-A slow callback can delay a flush. The timer preserves the callback's idle timeout. If the
-broker's `maxUnackedMessagesPerConsumer` is at or below the group size, dispatch can pause
-until the timer fires. Reduce the size or interval if this limits throughput.
+A slow callback can delay a flush. The timer preserves the callback's idle timeout.
+The broker's `maxUnackedMessagesPerConsumer` counts messages. With batches of 100 messages,
+a group of 100 entries can cover 10,000 messages. If the broker reaches its limit before
+the group fills, dispatch can pause until the timer fires. Reduce the size or interval
+if this limits throughput.
 
 The worker tries to flush before the callback's `terminate/2`. A crash can lose or repeat
 an ACK. A disconnect or broker-requested close discards pending entries, so the broker can

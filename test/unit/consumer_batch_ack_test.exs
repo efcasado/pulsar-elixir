@@ -150,7 +150,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
 
     test "a rejected cumulative ACK cannot suppress the next valid one" do
-      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative)
+      worker = start_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_group_size: 1)
       bad_id = message_id(0x1_0000_0000_0000_0000)
       assert {:error, :invalid_message_id} = Consumer.ack(worker, bad_id)
       assert :ok = Consumer.ack(worker, message_id(1))
@@ -247,14 +247,49 @@ defmodule Pulsar.Consumer.BatchAckTest do
       end
     end
 
-    test "groups of one and cumulative acknowledgements send immediately" do
-      cumulative = [subscription_type: :exclusive, ack_type: :cumulative]
-
-      for opts <- [[ack_group_size: 1], cumulative] do
-        deliver_unbatched(grouped_worker(opts), "one")
+    test "groups of one send immediately for either acknowledgement type" do
+      for type <- [:individual, :cumulative] do
+        state = grouped_worker(ack_group_size: 1, subscription_type: :exclusive, ack_type: type)
+        deliver_unbatched(state, "one")
         assert [ack] = acks()
         assert ack.message_id == [message_id()]
       end
+    end
+
+    test "a cumulative group sends only the furthest cursor, counting each entry once" do
+      state =
+        grouped_worker(
+          subscription_type: :exclusive,
+          ack_type: :cumulative,
+          ack_group_size: 2,
+          batch_index_ack_enabled: true
+        )
+
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(0)]}, :from, state)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, :from, state)
+      state = deliver_unbatched(state, "older", entry: 1)
+      assert [] == acks()
+      deliver_unbatched(state, "next", entry: @entry + 1)
+      assert [%{ack_type: :Cumulative, message_id: [id]}] = acks()
+      assert id == message_id(@entry + 1)
+    end
+
+    test "the last cumulative mask replaces earlier prefixes on the original timer" do
+      state =
+        grouped_worker(
+          subscription_type: :exclusive,
+          ack_type: :cumulative,
+          ack_group_interval_ms: 10,
+          batch_index_ack_enabled: true
+        )
+
+      state = deliver_unbatched(state, "first", entry: 1)
+      timer = state.ack_group.timer
+      state = deliver(%{state | callback_state: %{"c" => :defer}}, ["a", "b", "c"])
+      assert [] == acks()
+      assert_receive {:timeout, ^timer, {:flush_acks, _}} = timeout
+      assert {:noreply, _} = Worker.handle_info(timeout, state)
+      assert [%{ack_type: :Cumulative, message_id: [%{entryId: @entry, ack_set: [0b100]}]}] = acks()
     end
 
     test "an invalid delivery never puts a validation error on earlier acknowledgements" do
@@ -364,22 +399,94 @@ defmodule Pulsar.Consumer.BatchAckTest do
                [{1, []}, {@entry, [0b010]}]
     end
 
-    test "manual batch acknowledgements send partial masks and completed entries immediately" do
-      state = grouped_worker(batch_index_ack_enabled: true)
+    test "a manual ACK updates the buffered mask for the same entry" do
+      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 2)
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(0)]}, :from, state)
-      assert [%{message_id: [%{ack_set: [0b110]}]}] = acks()
-      {:reply, :ok, _} = Worker.handle_call({:ack, [batch_id(1), batch_id(2)]}, :from, state)
-      assert [complete] = acks()
-      assert complete.message_id == [message_id()]
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(2)]}, :from, state)
+      assert [] == acks()
+      deliver_unbatched(state, "another", entry: 1)
+      assert [ack] = acks()
+
+      assert Enum.sort_by(ack.message_id, & &1.entryId) ==
+               [message_id(1), %{message_id() | batch_size: 3, ack_set: [0b010]}]
     end
 
-    test "a completed producer batch goes out immediately after older acknowledgements" do
-      state = grouped_worker(ack_group_interval_ms: 60_000)
-      state = deliver_unbatched(state, "one", entry: 1)
-      deliver(state, ["a", "b"])
-      assert [first, batch] = acks()
-      assert first.message_id == [message_id(1)]
-      assert batch.message_id == [message_id()]
+    test "a completed producer batch counts as one entry alongside an unbatched message" do
+      for payloads <- [["a"], ["a", "b", "c"]], indexed <- [false, true] do
+        state = grouped_worker(ack_group_size: 2, batch_index_ack_enabled: indexed)
+        state = deliver(state, payloads)
+        assert [] == acks()
+        deliver_unbatched(state, "another", entry: 1)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == [message_id(1), message_id()]
+      end
+    end
+
+    test "a duplicate index in a large call cannot reopen a buffered whole entry" do
+      state = grouped_worker(batch_index_ack_enabled: true, ack_group_size: 2)
+      state = deliver(state, ["a", "b", "c"])
+      assert [] == acks()
+      ids = [batch_id(1), message_id(1), message_id(2)]
+      {:reply, :ok, state} = Worker.handle_call({:ack, ids}, :from, state)
+      assert [first, last] = acks()
+      assert Enum.sort(first.message_id ++ last.message_id) == [message_id(1), message_id(2), message_id()]
+      assert state.acks.acked == %{}
+    end
+
+    test "splits partial masks that would exceed the broker limit together" do
+      state = grouped_worker(ack_group_size: 2, batch_index_ack_enabled: true)
+      state = %{state | acks: %{state.acks | max_ack_size: 320}}
+      ids = for entry <- [1, 2], do: %{batch_id(0) | entryId: entry, batch_size: 1024}
+      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+
+      entries =
+        for ack <- acks() do
+          assert byte_size(Pulsar.Protocol.encode(ack)) <= state.acks.max_ack_size
+          assert [%{entryId: entry, ack_set: [-2 | _]}] = ack.message_id
+          entry
+        end
+
+      assert Enum.sort(entries) == [1, 2]
+    end
+
+    test "a mask too large for one frame cannot swallow a pending cumulative cursor" do
+      state =
+        grouped_worker(
+          ack_type: :cumulative,
+          subscription_type: :exclusive,
+          ack_group_size: 2,
+          batch_index_ack_enabled: true
+        )
+
+      state = %{state | acks: %{state.acks | max_ack_size: 1024}}
+      state = deliver_unbatched(state, "one", entry: @entry - 1)
+      first = %{batch_id(0) | batch_size: 8192}
+      {:reply, :ok, state} = Worker.handle_call({:ack, [first]}, :from, state)
+      :ok = Worker.terminate(:normal, state)
+
+      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
+      assert cursor == message_id(@entry - 1)
+    end
+
+    test "an oversized individual mask waits for the whole entry" do
+      state = grouped_worker(ack_group_size: 1, batch_index_ack_enabled: true)
+      state = %{state | acks: %{state.acks | max_ack_size: 256}}
+      ids = for index <- 0..2047, do: %{batch_id(index) | batch_size: 2048}
+      [first | rest] = ids
+      {:reply, :ok, state} = Worker.handle_call({:ack, [first]}, :from, state)
+      assert [] == acks()
+      {:reply, :ok, _} = Worker.handle_call({:ack, rest}, :from, state)
+      assert [%{message_id: [entry]}] = acks()
+      assert entry == message_id()
+    end
+
+    test "a NACK flushes the mask without clearing the failed index" do
+      state = grouped_worker(batch_index_ack_enabled: true, redelivery_interval: 60_000)
+      state = deliver(%{state | callback_state: %{"b" => :nack}}, ["a", "b", "c"])
+      assert [%{message_id: [%{ack_set: [0b010]}]}] = acks()
+      {:noreply, _} = Worker.handle_info(:trigger_redelivery, state)
+      assert [%Binary.CommandRedeliverUnacknowledgedMessages{message_ids: [id]}] = receive_commands()
+      assert id == message_id()
     end
 
     test "combines automatic and manual acknowledgements once per distinct entry" do

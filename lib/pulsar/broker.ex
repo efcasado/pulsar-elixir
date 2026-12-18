@@ -198,9 +198,15 @@ defmodule Pulsar.Broker do
   @doc """
   Sends a command to the broker without expecting a response.
   """
-  @spec send_command(GenServer.server(), struct()) :: :ok | {:error, term()}
-  def send_command(broker, command) do
-    with {:ok, frame} <- encode(command), do: :gen_statem.cast(broker, {:send_frame, frame})
+  @spec send_command(GenServer.server(), struct(), pos_integer() | nil) :: :ok | {:error, term()}
+  def send_command(broker, command, limit \\ nil) do
+    with {:ok, frame} <- encode(command) do
+      if limit && byte_size(frame) > limit do
+        {:error, :message_too_large}
+      else
+        :gen_statem.cast(broker, {:send_frame, frame})
+      end
+    end
   end
 
   @doc """

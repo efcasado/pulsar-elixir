@@ -146,8 +146,8 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
-  By default classic and queue workers group individual acknowledgements for unbatched messages. See
-  [grouping individual acknowledgements](acknowledgements.html#grouping-individual-acknowledgements)
+  By default classic and queue workers group acknowledgements. See
+  [grouping acknowledgements](acknowledgements.html#grouping-acknowledgements)
   for the flush interval and how to opt out.
 
   On a stream consumer, `{:error, reason, new_state}` exits the worker so the broker can replay

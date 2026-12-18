@@ -22,10 +22,12 @@ defmodule Pulsar.Consumer.Ack do
   defstruct acked: %{},
             nacked: MapSet.new(),
             batch_index_ack_enabled: false,
+            max_ack_size: nil,
             ack_type: :individual,
             cumulative_cursor: nil
 
   @type entry_key :: {non_neg_integer(), non_neg_integer()}
+  @type entries :: %{optional(entry_key()) => message_id()}
 
   @typedoc "Messages of an entry, one bit per batch index."
   @type bitset :: non_neg_integer()
@@ -43,6 +45,7 @@ defmodule Pulsar.Consumer.Ack do
           acked: %{optional(entry_key()) => bitset()},
           nacked: MapSet.t(message_id()),
           batch_index_ack_enabled: boolean(),
+          max_ack_size: pos_integer() | nil,
           ack_type: :individual | :cumulative,
           cumulative_cursor: cursor_position() | nil
         }
@@ -137,8 +140,8 @@ defmodule Pulsar.Consumer.Ack do
       iex> {entry.entryId, entry.batch_index}
       {42, -1}
 
-  With `:batch_index_ack_enabled` an ack goes out at once instead, carrying the entry's still
-  outstanding messages as a bitset:
+  With `:batch_index_ack_enabled` the tracker returns an ID even for a partial batch. Its bitset
+  names the outstanding messages.
 
       iex> alias Pulsar.Consumer.Ack
       iex> alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
@@ -232,10 +235,15 @@ defmodule Pulsar.Consumer.Ack do
   end
 
   def record_ack(%__MODULE__{} = ack, message_ids) do
-    # The broker counts each id in a command against the entry as it was before the command, so an
-    # entry goes out once per call, carrying every message the call acked.
-    {to_send, new_ack} = Enum.reduce(message_ids, {%{}, ack}, &count_off_in_call/2)
+    {to_send, new_ack} = record_individual(ack, message_ids, %{})
     {Map.values(to_send), new_ack}
+  end
+
+  # The broker counts each ID against the entry as it was before the command.
+  # Keep one update per entry, including across calls sharing a pending group.
+  @spec record_individual(t(), [message_id()], entries()) :: {entries(), t()}
+  def record_individual(%__MODULE__{ack_type: :individual} = ack, message_ids, pending) do
+    Enum.reduce(message_ids, {pending, ack}, &record_index/2)
   end
 
   @doc """
@@ -310,7 +318,7 @@ defmodule Pulsar.Consumer.Ack do
   ## Private
 
   # How far a cumulative ack of `message_id` can move the cursor, and the id that says so.
-  defp cumulative_target(message_id, %{batch_index_ack_enabled: batch_index_ack_enabled}) do
+  defp cumulative_target(message_id, ack) do
     case batch_entry(message_id) do
       # Not batched, or the last message of its batch: the entry is covered in full.
       nil ->
@@ -319,11 +327,12 @@ defmodule Pulsar.Consumer.Ack do
       {_key, index, size} when index == size - 1 ->
         {whole_entry_cursor(message_id), entry_id(message_id)}
 
-      {_key, index, size} when batch_index_ack_enabled ->
-        {cursor_position(message_id), cumulative_batch_index_ack_id(message_id, index, size)}
-
-      {_key, _index, _size} ->
-        previous_entry_target(message_id)
+      {_key, index, size} ->
+        if index_ack?(ack, size) do
+          {cursor_position(message_id), cumulative_batch_index_ack_id(message_id, index, size)}
+        else
+          previous_entry_target(message_id)
+        end
     end
   end
 
@@ -379,9 +388,8 @@ defmodule Pulsar.Consumer.Ack do
     %{ack | acked: Map.drop(ack.acked, keys)}
   end
 
-  # Once a call completes an entry, its later ids repeat earlier acks and would start its tally
-  # again.
-  defp count_off_in_call(message_id, {to_send, ack}) do
+  # A duplicate index after completion would start the entry's tally again.
+  defp record_index(message_id, {to_send, ack}) do
     key = entry_key(message_id)
 
     with false <- match?(%{^key => %Binary.MessageIdData{ack_set: []}}, to_send),
@@ -407,7 +415,7 @@ defmodule Pulsar.Consumer.Ack do
           acked == every_message(size) ->
             {entry_id(message_id), %{ack | acked: Map.delete(ack.acked, key)}}
 
-          ack.batch_index_ack_enabled ->
+          index_ack?(ack, size) ->
             {batch_index_ack_id(message_id, acked, size), %{ack | acked: Map.put(ack.acked, key, acked)}}
 
           true ->
@@ -423,6 +431,13 @@ defmodule Pulsar.Consumer.Ack do
   end
 
   defp batch_entry(_message_id), do: nil
+
+  # A compressed batch can be smaller than its mask. An int64 needs up to ten
+  # bytes plus its tag. Reserve 128 bytes for the frame, command and entry fields.
+  # Use whole-entry rules for the entire batch if its mask might not fit.
+  defp index_ack?(%{batch_index_ack_enabled: false}, _size), do: false
+  defp index_ack?(%{max_ack_size: nil}, _size), do: true
+  defp index_ack?(ack, size), do: word_count(size) * 11 + 128 <= ack.max_ack_size
 
   # `batch_size` is what the broker sizes its own bitset from.
   defp batch_index_ack_id(message_id, acked, size) do
