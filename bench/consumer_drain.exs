@@ -1,6 +1,5 @@
-# Throughput runs from releasing the subscribed consumers to the last callback. ACK wait runs
-# from that callback until the broker reports zero backlog. Each combination of batching and
-# payload size fills one topic. Every run drains it through a fresh subscription from the start.
+# Reports callback throughput and the wait for the last ACKs, as bench/README.md describes.
+# Each combination of batching and payload size fills one topic. Every run drains it through a fresh subscription from the start.
 # Each invocation cleans up its own topics. Use the printed prefix to identify any topics
 # left after an interruption or a failed admin request.
 #

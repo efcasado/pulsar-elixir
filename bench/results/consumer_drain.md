@@ -11,7 +11,7 @@ The commit that last changed the Results table is the revision measured.
 | Backlog | 1,000,000 messages per topic, filled before the drain is timed |
 | Runs | 5 per row, then 1 profiled run for the busy and ACK frames columns |
 | Subscription | Shared, from the earliest message, new for every run |
-| Acknowledgement | Automatic, with the client's defaults. Each worker flushes its ACKs at 100 distinct entries, where a producer batch counts once, or when it handles a timer set 100 ms after the first ACK it buffers |
+| Acknowledgement | Automatic, with the client's defaults: each worker flushes at 100 distinct entries or 100 ms after its first pending ACK |
 | Flow window | 1,000 permits per consumer. When 500 or fewer are left, the consumer grants 500 more, plus any that a batch drew below zero |
 | Batching | Producer defaults: up to 100 messages or 131,072 bytes of uncompressed payload per entry, flushed every 10 ms. Here every entry holds up to 100 messages |
 
@@ -39,15 +39,9 @@ one waits for the rest of its timer. Runs of the same row can land on either sid
 
 ## Results
 
-Handled is the rate from releasing the consumers until a callback has handled the last message.
-ACK wait runs from that callback until the topic stats show nothing left to acknowledge. Both are
-the median of the runs, with the lowest and highest in parentheses.
-
-Busy is the share of the profiled run, through the last message handled, that each Pulsar process
-spent running, for those at 1% or more. Broker is `Pulsar.Broker`, a connection, and Worker is
-`Pulsar.Consumer.Worker`, a consumer's worker, with one figure per process. ACK frames counts the
-frames the workers sent in that run, so it can show full buffers next to waits from timed runs
-that ended on a timer.
+Timed columns show the median of the runs, with the lowest and highest in parentheses. Busy and
+ACK frames come from the profiled run. Broker is `Pulsar.Broker` and Worker is
+`Pulsar.Consumer.Worker`.
 
 | Batching | Payload | Consumers | Connections per broker | Handled msg/s | ACK wait ms | Busy | ACK frames |
 |---|--:|--:|--:|--:|--:|---|--:|
@@ -68,9 +62,6 @@ that ended on a timer.
 | Yes | 1,024 B | 4 | 1 | 198,266 (188,298–205,962) | 86 (70–91) | Broker 7%, Worker 7/7/7/7% | 201 |
 | Yes | 1,024 B | 4 | 4 | 202,913 (193,393–209,433) | 92 (53–105) | Worker 8/8/8/8%, Broker 2/2/2/2% | 194 |
 
-- Without batching, the workers send about one frame per 100 messages.
 - With batching, most drains took about 110 frames, so each frame covered about 9,200 messages.
   Each of four consumers of 1,024 B messages handles about 50,000 messages/s and needs about
   190 ms to fill its buffer, so the timer flushes it first and the frame count roughly doubles.
-- A batched drain ends with a partial buffer, which waits for the rest of its timer. Batched
-  rows waited 74–108 ms.

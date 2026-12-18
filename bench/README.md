@@ -16,14 +16,13 @@ includes the work of acknowledging earlier messages and any pauses in broker dis
 **ACK wait ms** runs from that callback until the first stats response showing zero backlog.
 It includes the last buffer flush, any outstanding broker work and the admin request. After a
 nonzero response the benchmark waits 10 ms before polling again. This measures the extra time
-to finish a drain. Individual ACKs can spend different amounts of time in the buffer.
-The benchmark reports the median and range of each metric across runs.
+to finish a drain. The benchmark reports the median and range of each metric across runs.
 
-Set `PULSAR_BENCH_PROFILE=true` to run a separate drain per scenario. The busy percentages
-cover the time through the last callback. The ACK frame count includes the final flush.
-It counts calls to the worker's frame sender in the benchmark VM. The benchmark assumes
-each frame fits the broker's size limit. An oversized frame that needs splitting also
-counts the initial attempt.
+Set `PULSAR_BENCH_PROFILE=true` to run a separate drain per scenario. Its busy percentages
+are the share of the time through the last callback that each Pulsar process spent running,
+for those at 1% or more, one figure per process. Its ACK frame count includes the final flush.
+It counts calls to the worker's frame sender, so a frame split to fit the broker's size limit
+also counts the initial attempt.
 
 To compare the defaults with a shorter timer or immediate flushing, run the following
 on a client that supports ACK buffering.
@@ -34,10 +33,6 @@ mix run bench/consumer_drain.exs
 PULSAR_BENCH_ACK_FLUSH_INTERVAL_MS=10 mix run bench/consumer_drain.exs
 PULSAR_BENCH_ACK_BUFFER_SIZE=1 mix run bench/consumer_drain.exs
 ```
-
-`PULSAR_BENCH_ACK=false` skips ACKs and shows a dash for the wait. It also switches
-to a single exclusive consumer. Use size 1 to measure immediate ACKs on the same
-shared subscription settings.
 
 ## Comparing a change with its base
 
