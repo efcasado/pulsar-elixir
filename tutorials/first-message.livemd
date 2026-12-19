@@ -1,0 +1,200 @@
+# Your first message with pulsar-elixir
+
+```elixir
+Mix.install([{:pulsar, "3.3.0", hex: :pulsar_elixir}])
+Logger.configure(level: :warning)
+```
+
+## Before you start
+
+You’ll choose a topic name, publish a message, and read it back from a real Apache Pulsar broker. Each exercise has one `:todo` to replace. Evaluate the cells in order and use the hints and API links whenever you get stuck.
+
+1. Install [Livebook](https://livebook.dev/#install) directly on the machine that runs
+   [Docker](https://docs.docker.com/get-docker/) and open this notebook there. Its runtime
+   connects to the broker over the host loopback address (`127.0.0.1`). Use Elixir 1.19 or
+   newer and Erlang/OTP 28 or newer. Install [CMake](https://cmake.org/download/) and a
+   C/C++ toolchain to build the client’s native dependencies during setup.
+2. Start a disposable broker in a terminal and leave it running. Wait for the log line that says `messaging service is ready`.
+3. Evaluate the setup cell at the top of the notebook to install the client, then start Exercise 1.
+
+```sh
+docker run --rm -it --name pulsar-livebook -p 127.0.0.1:6650:6650 apachepulsar/pulsar:5.0.1 bin/pulsar standalone --advertised-address 127.0.0.1
+```
+
+If port `6650` is already in use by a local Pulsar broker, use that broker and leave it running when you finish. For broker setup and readiness logs, see [Apache Pulsar’s Docker guide](https://pulsar.apache.org/docs/5.0.x/getting-started-docker/).
+
+## Exercise 1 · Choose a topic
+
+A **topic** is a named stream of messages. In `persistent://public/default/orders`, `public` is the tenant, `default` is the namespace, and `orders` is the topic name. A standalone broker already has the `public/default` namespace.
+
+Replace `:todo` with a short name of your choice in double quotes. Use lowercase letters, digits, and hyphens. The cell adds a suffix so you get a fresh topic on each run, then starts a client and waits for its producer to be ready.
+
+**Hint.** Think of something an app might publish, such as `"weather-updates"`. See [Pulsar topics](https://pulsar.apache.org/docs/5.0.x/concepts-messaging/#topics) and [starting an Elixir client](https://pulsar-elixir.hexdocs.pm/3.3.0/Pulsar.Client.html#start_link/1).
+
+```elixir
+topic_name = :todo
+
+unless is_binary(topic_name) and Regex.match?(~r/\A[a-z0-9-]+\z/, topic_name) do
+  raise ArgumentError, "Replace :todo with a topic name in double quotes, such as \"my-events\"."
+end
+
+suffix = Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+topic = "persistent://public/default/#{topic_name}-#{suffix}"
+client = :pulsar_livebook
+
+:ok = Pulsar.Client.stop(client)
+{:ok, _pid} = Pulsar.Client.start_link(name: client, host: "pulsar://127.0.0.1:6650")
+{:ok, producer} = Pulsar.Producer.start(topic, client: client, batch_enabled: false)
+
+case Pulsar.Producer.await_ready(producer, timeout: 15_000) do
+  :ok ->
+    IO.puts("Producer ready on #{topic}")
+
+  {:error, reason} ->
+    raise "Producer failed to get ready (#{inspect(reason)}). Check the broker logs and port 6650."
+end
+```
+
+## Exercise 2 · Publish a message
+
+A **producer** publishes to a topic. The **payload** is the data it sends. Elixir strings are binaries, so you can send a short string directly. Replace `:todo` with any non-empty string in double quotes.
+
+**Hint.** The message can be as simple as `"Temperature is 21 C"`. Look up what comes back from [`Pulsar.Producer.send/3`](https://pulsar-elixir.hexdocs.pm/3.3.0/Pulsar.Producer.html#send/3) when a send succeeds.
+
+```elixir
+payload = :todo
+
+unless is_binary(payload) and byte_size(payload) > 0 do
+  raise ArgumentError, "Replace :todo with some text in double quotes."
+end
+
+case Pulsar.Producer.send(producer, payload) do
+  {:ok, message_id} ->
+    IO.inspect(message_id, label: "Published message ID")
+
+  {:error, reason} ->
+    raise "Publish failed (#{inspect(reason)}). Check the broker and reevaluate Exercise 1."
+end
+```
+
+## Exercise 3 · Read the message back
+
+The **reader** exposes the topic as an Elixir stream. It can start at `:earliest` (the oldest available message) or `:latest` (wait for new messages). You published before opening the reader. Replace `:todo` with the position that lets you read the message that’s already there.
+
+**Hint.** See the `:start_position` option in [`Pulsar.Reader.stream/2`](https://pulsar-elixir.hexdocs.pm/3.3.0/Pulsar.Reader.html#stream/2). [`Enum.take/2`](https://hexdocs.pm/elixir/Enum.html#take/2) stops the stream after one message.
+
+```elixir
+start_position = :todo
+
+unless start_position in [:earliest, :latest] do
+  raise ArgumentError, "Replace :todo with either :earliest or :latest."
+end
+
+messages =
+  topic
+  |> Pulsar.Reader.stream(client: client, start_position: start_position, timeout: 5_000)
+  |> Enum.take(1)
+
+case messages do
+  [%Pulsar.Message{payload: ^payload}] ->
+    IO.puts("Round trip complete. Received #{inspect(payload)}.")
+
+  [%Pulsar.Message{payload: other}] ->
+    raise "Read #{inspect(other)} first. Rerun Exercises 1 and 2 to publish on a fresh topic."
+
+  [{:error, reason}] ->
+    raise "Reader failed (#{inspect(reason)}). Check the broker and reevaluate Exercise 1."
+
+  [] ->
+    raise "No message arrived. Which start position includes messages published before the reader opened?"
+end
+```
+
+**Explain in one sentence.** Why did the reader’s start position matter here?
+
+Your answer: …
+
+## Optional challenge · Retry once
+
+A **subscription** tracks delivery for a group of consumers. An ACK marks work complete for that subscription. A NACK marks a failed delivery. With `redelivery_interval` set, the client periodically asks the broker to redeliver those messages.
+
+Replace `:todo` in `first_attempt/1` with the callback return value that reports a failure. Use `:try_again` for the reason and pass `state` through. The second delivery is acknowledged by the supplied `{:ok, state}` branch.
+
+**Hint.** See the return values for [`handle_message/2`](https://pulsar-elixir.hexdocs.pm/3.3.0/Pulsar.Consumer.Callback.html#c:handle_message/2) and the [acknowledgement and redelivery guide](https://pulsar-elixir.hexdocs.pm/3.3.0/acknowledgements.html).
+
+```elixir
+defmodule PulsarTutorial.RetryOnce do
+  use Pulsar.Consumer.Callback
+
+  def first_attempt(state) do
+    _ = state
+    :todo
+  end
+
+  def init([observer, ref], _context), do: {:ok, {observer, ref}}
+
+  def handle_message(message, {observer, ref} = state) do
+    count = Pulsar.Message.redelivery_count(message)
+    send(observer, {ref, message.message_id, message.payload, count})
+
+    if count == 0, do: first_attempt(state), else: {:ok, state}
+  end
+end
+```
+
+Evaluate the check below. It opens a fresh subscription, waits for the consumer to be ready, and then publishes a new message. Look for the same message ID on both deliveries and a higher count on the second.
+
+```elixir
+unless PulsarTutorial.RetryOnce.first_attempt(:sample_state) ==
+         {:error, :try_again, :sample_state} do
+  raise "Revisit the callback docs. Which tuple reports a failure with a reason and the current state?"
+end
+
+ref = make_ref()
+subscription = "retry-#{Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)}"
+retry_payload = "retry: #{payload}"
+
+{:ok, consumer} =
+  Pulsar.Consumer.start(topic, subscription, PulsarTutorial.RetryOnce,
+    client: client,
+    durable: false,
+    initial_position: :latest,
+    init_args: [self(), ref],
+    redelivery_interval: 500
+  )
+
+try do
+  :ok = Pulsar.Consumer.await_ready(consumer, timeout: 15_000)
+  {:ok, _message_id} = Pulsar.Producer.send(producer, retry_payload)
+
+  received_id =
+    receive do
+      {^ref, id, ^retry_payload, 0} ->
+        IO.puts("First delivery (redelivery count 0)")
+        id
+    after
+      5_000 -> raise "No first delivery arrived. Check the broker logs."
+    end
+
+  receive do
+    {^ref, ^received_id, ^retry_payload, count} when count > 0 ->
+      IO.puts("Same message redelivered (redelivery count #{count}).")
+  after
+    5_000 -> raise "No redelivery arrived. Check the callback result and the redelivery interval."
+  end
+after
+  Pulsar.Consumer.stop(consumer)
+end
+```
+
+**Explain in one sentence.** What could happen if you completed a side effect and the consumer lost its connection before the broker received the ACK?
+
+Your answer: …
+
+## Clean up
+
+Evaluate this cell to stop the client and its producer. If you started the disposable broker for this notebook, press `Ctrl+C` in its terminal. To repeat the lab, start the broker and reevaluate from Exercise 1 for a fresh topic.
+
+```elixir
+Pulsar.Client.stop(client)
+```
