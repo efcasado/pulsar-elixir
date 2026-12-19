@@ -205,6 +205,12 @@ Consumer workers are `restart: :transient`: a callback can finish its worker wit
 workers remains `:permanent`, so abnormal worker failures are restarted and can be passed upward.
 Producer workers are permanent because they have no worker-level completion callback.
 
+Each classic or queue worker owns its pending acknowledgements and flush timer.
+On termination it tries to send pending entries before calling the callback's `terminate/2`.
+When it handles broker loss or a broker-requested close, it discards them instead. A
+replacement worker starts with an empty buffer and never sends acknowledgements from a
+previous registration.
+
 Stopping is the other half of that, and it happens at one level only. The `stop/2` of
 `Pulsar.Consumer` and `Pulsar.Producer` takes the resource's root out of
 whatever supervises it, which no restart type undoes, and OTP terminates everything below it. A

@@ -1396,7 +1396,7 @@ defmodule Pulsar.Producer.Worker do
                  # A producer the broker still had is answered without its epoch.
                  topic_epoch: response.topic_epoch || state.topic_epoch,
                  schema_version: response.schema_version,
-                 broker_max_message_size: broker_max_message_size(broker_pid),
+                 broker_max_message_size: Pulsar.Broker.get_max_message_size(broker_pid),
                  sequence_id: max(state.sequence_id, response.last_sequence_id),
                  persisted_sequence_id: response.last_sequence_id
              }}
@@ -1440,13 +1440,6 @@ defmodule Pulsar.Producer.Worker do
       producer_id: state.producer_id,
       producer_name: state.producer_name
     }
-  end
-
-  defp broker_max_message_size(broker_pid) do
-    case Pulsar.Broker.get_max_message_size(broker_pid) do
-      size when is_integer(size) and size > 0 -> size
-      _ -> nil
-    end
   end
 
   defp create_producer(broker_pid, state) do

@@ -35,6 +35,8 @@ defmodule Pulsar.Consumer.Options do
         dead_letter_policy: "diverting a message would take it out of its key's order, which is not supported yet",
         start_message_id: "a message id names a position in one segment only; use :initial_position",
         start_timestamp: "seeking a segment cursor on attachment can rewind a live stream subscription",
+        ack_buffer_size: "stream consumers track acknowledgement receipts",
+        ack_flush_interval_ms: "stream consumers track acknowledgement receipts",
         redelivery_interval: "negative acknowledgement can reorder deliveries on an ordered stream"
       )
   }
@@ -190,6 +192,24 @@ defmodule Pulsar.Consumer.Options do
       stops at the previous entry instead and the batch is redelivered whole.
       """
     ],
+    ack_buffer_size: [
+      type: {:in, 1..10_000},
+      default: 100,
+      doc: """
+      Number of distinct entries that triggers a flush on classic and queue workers.
+      A producer batch counts once. Cumulative ACKs keep only the furthest cursor.
+      The worker processes an entire `ack/2` list before checking the threshold.
+      Set to `1` to flush each call immediately.
+      """
+    ],
+    ack_flush_interval_ms: [
+      type: {:in, 1..0xFFFFFFFF},
+      default: 100,
+      doc: """
+      Milliseconds from the first pending acknowledgement until the worker is asked to flush.
+      A busy worker can take longer. Increasing the interval can increase redelivery after a crash.
+      """
+    ],
     batch_index_ack_enabled: [
       type: :boolean,
       default: false,
@@ -199,8 +219,9 @@ defmodule Pulsar.Consumer.Options do
       the target. Redelivery can then return only the messages still outstanding instead of the
       whole entry. This option is independent of `:ack_type`.
 
-      For individual acknowledgement it can cost one ack command per message rather than one
-      per entry.
+      The buffer combines updates to the same entry. If a batch's index set might exceed the
+      broker's size limit, classic and queue workers acknowledge only whole entries for
+      that batch.
 
       **Requires `acknowledgmentAtBatchIndexLevelEnabled=true` on the broker.** Without it the
       broker ignores the set and acknowledges the whole entry, losing the messages batched

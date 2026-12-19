@@ -71,7 +71,7 @@ end
 :ok = Pulsar.Consumer.await_ready(consumer)
 ```
 
-Here a successful charge is acknowledged immediately. A failed charge is marked for redelivery,
+Here a successful charge is acknowledged automatically. A failed charge is marked for redelivery,
 which the configured interval requests from the broker.
 
 > #### A NACK does not schedule itself {: .warning}
@@ -79,6 +79,56 @@ which the configured interval requests from the broker.
 > `:redelivery_interval` is absent by default. Without it, `{:error, ...}` and
 > `Pulsar.Consumer.nack/2` report a NACK but no timer asks the broker to redeliver it. The message
 > remains unacknowledged and normally returns only after the consumer reconnects or restarts.
+
+## Buffering acknowledgements
+
+Classic and queue workers buffer automatic and manual acknowledgements to reduce broker
+commands and socket writes. Each worker flushes at 100 distinct entries or when it handles
+a timer set for 100 ms after the first pending ACK. Later ACKs leave that timer running.
+
+Some ACKs flush the buffer and then go out at once: those for a callback stop, an invalid
+message or a dead-lettered message, and a manual list with a chunk's first-chunk ID or an ACK
+set without a batch index. With `:redelivery_interval`, a NACK and its redelivery request also
+flush the buffer first.
+
+A producer batch counts as one entry. With individual ACKs, the entry enters the buffer
+when all its messages have been acknowledged. With [batch-index ACKs](#batch-index-acks),
+it can enter sooner. Each ACK updates the same set of outstanding indexes until the worker
+sends it or the whole entry is complete.
+
+For cumulative ACKs, the worker keeps only the furthest cursor. Each call contributes at
+most one target entry toward the threshold. Advancing within that entry counts only once.
+Stream consumers send ACKs immediately and track their receipts.
+
+`ack_buffer_size` (1–10,000) sets the flush threshold. Choose it independently of the
+producer's batch size. When batches average 90 messages, 100 complete entries cover
+about 9,000 messages. Reduce the threshold to keep fewer processed messages pending.
+
+The worker combines the entire list passed to `Pulsar.Consumer.ack/2` with pending ACKs
+before checking the threshold. Set `ack_buffer_size` to `1` to flush each call immediately.
+
+When traffic pauses, a partially filled buffer can wait for the timer even after the
+last callback finishes. To shorten that wait, set `ack_flush_interval_ms` in milliseconds.
+A shorter interval can increase the number of ACK frames.
+
+```elixir
+Pulsar.Consumer.start("orders", "billing", Billing,
+  ack_flush_interval_ms: 10
+)
+```
+
+With individual ACKs, each chunk of a chunked message counts as one entry. Each individual ACK frame carries at
+most 10,000 entries. The worker splits it further if the encoded frame exceeds the broker's
+size limit. It sends all parts in the same flush.
+
+A slow callback can delay a flush. The timer preserves the callback's idle timeout.
+The broker's `maxUnackedMessagesPerConsumer` counts messages. If it reaches its limit before
+the buffer fills, dispatch can pause until the timer fires. Reduce the size or interval
+if this limits throughput.
+
+The worker tries to flush before the callback's `terminate/2`. A crash can lose or repeat
+an ACK. When the worker handles a disconnect or a broker-requested close, it discards pending
+entries, so the broker can redeliver messages you already processed.
 
 ## Manual Acknowledgement
 
@@ -90,6 +140,14 @@ that work:
 
 The process doing the work calls `Pulsar.Consumer.ack/2` or `Pulsar.Consumer.nack/2` when it knows
 the outcome, whatever the consumer's type.
+
+An `:ok` from `ack/2` means the worker accepted the IDs. It may still be waiting to send
+the ACKs to the broker.
+
+Pass the original IDs unchanged to the worker that delivered them. Both functions return
+`{:error, :invalid_message_id}` for plain maps or malformed IDs, such as a batch index
+outside its batch. The worker receives none of the IDs in a rejected list. Earlier calls
+remain in effect.
 
 A stream consumer (`consumer_type: :stream`) acknowledges cumulatively: an ACK also covers every
 earlier delivery on the same worker. Work that finishes out of order, as in the example below, can
@@ -147,6 +205,8 @@ Together they produce four useful combinations:
 | `:individual` | `true` | Named messages, tracked individually within their batch |
 | `:cumulative` | `false` | Everything through the target entry; a partial batch stops at the preceding safe entry |
 | `:cumulative` | `true` | Everything through the target message, including its position within a batch |
+
+[Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled) covers a batch too large to acknowledge by index.
 
 `ack_type: :individual` is the default and works with every subscription type. Cumulative
 acknowledgement requires an `:exclusive` or `:failover` subscription, because `:shared` and

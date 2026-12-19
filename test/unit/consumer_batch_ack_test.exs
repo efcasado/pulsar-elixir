@@ -3,10 +3,13 @@ defmodule Pulsar.Consumer.BatchAckTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.AckBuffer
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Decoder
+  alias Pulsar.Consumer.Options
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.Flow
 
@@ -26,6 +29,33 @@ defmodule Pulsar.Consumer.BatchAckTest do
         :nack -> {:error, :rejected, answers}
         {:stop, reason} -> {:stop, reason, answers}
       end
+    end
+
+    def handle_call(:arm_timeout, _from, answers), do: {:reply, :armed, answers, 500}
+    def handle_call(:rotate, _from, answers), do: {:stop, :rotate, :ok, answers}
+
+    def handle_cast(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_cast(:arm_timeout, answers), do: {:noreply, answers, 500}
+    def handle_cast(:ignore, answers), do: {:noreply, answers}
+    def handle_continue(:rotate, answers), do: {:stop, :rotate, answers}
+    def handle_continue(:arm_timeout, answers), do: {:noreply, answers, 500}
+
+    def became_active(answers), do: {:noreply, answers, 500}
+    def became_passive(answers), do: {:noreply, answers, :hibernate}
+    def reached_end_of_topic(answers), do: {:noreply, answers, 500}
+
+    def handle_info(:arm_timeout, answers), do: {:noreply, answers, 0}
+    def handle_info(:hibernate, answers), do: {:noreply, answers, :hibernate}
+    def handle_info({:stop, reason}, answers), do: {:stop, reason, answers}
+
+    def handle_info(message, answers) do
+      send(self(), {:callback_info, message})
+      {:noreply, answers}
+    end
+
+    def terminate(reason, _answers) do
+      send(self(), {:terminated, reason})
+      :ok
     end
 
     def handle_invalid_message(message, answers) do
@@ -68,6 +98,461 @@ defmodule Pulsar.Consumer.BatchAckTest do
   @topic "persistent://public/default/orders"
   @ledger 7
   @entry 42
+
+  describe "buffering acknowledgements" do
+    test "a flush preserves the remaining idle timeout returned by a callback" do
+      state = %{buffered_worker(ack_flush_interval_ms: 20) | ready: true}
+      state = deliver_unbatched(state, "one")
+      before_arm = System.monotonic_time(:millisecond)
+      assert {:reply, :armed, state, 500} = Worker.handle_call(:arm_timeout, :from, state)
+      after_arm = System.monotonic_time(:millisecond)
+
+      assert_receive {:timeout, _, {:flush_acks, _}} = flush
+      before_flush = System.monotonic_time(:millisecond)
+      assert {:noreply, _, remaining} = Worker.handle_info(flush, state)
+      after_flush = System.monotonic_time(:millisecond)
+      assert remaining >= max(0, 500 - (after_flush - before_arm))
+      assert remaining <= max(0, 500 - (before_flush - after_arm))
+      assert [_] = acks()
+    end
+
+    test "a flush keeps a timeout armed by a cast or a continuation" do
+      for arm <- [&Worker.handle_cast(:arm_timeout, &1), &Worker.handle_continue({:callback, :arm_timeout}, &1)] do
+        state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+        state = deliver_unbatched(state, "one")
+        assert {:noreply, state, 500} = arm.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _, remaining} = Worker.handle_info(flush, state)
+        assert remaining in 0..500
+        assert [_] = acks()
+      end
+    end
+
+    test "a flush keeps a timeout or hibernation returned from a notification" do
+      notifications = [
+        {&Worker.handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, &1), 500},
+        {&Worker.handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, &1), :hibernate},
+        {&Worker.handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, &1), 500},
+        {&Worker.handle_continue(:init_callback, %{&1 | init_args: %{}, withheld_activity: :became_active}), 500}
+      ]
+
+      for {notify, timeout} <- notifications do
+        state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+        state = deliver_unbatched(state, "one")
+        assert {:noreply, state, ^timeout} = notify.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _, kept} = Worker.handle_info(flush, state)
+        assert if(timeout == :hibernate, do: kept == :hibernate, else: kept in 0..500)
+        assert [_] = acks()
+      end
+    end
+
+    test "a flush keeps a callback's hibernation" do
+      state = %{buffered_worker(ack_flush_interval_ms: 1) | ready: true}
+      state = deliver_unbatched(state, "one")
+      assert {:noreply, state, :hibernate} = Worker.handle_info(:hibernate, state)
+      assert_receive {:timeout, _, {:flush_acks, _}} = flush
+      assert {:noreply, _, :hibernate} = Worker.handle_info(flush, state)
+      assert [_] = acks()
+    end
+
+    test "a delivery or a cast ends a callback's timeout before the next flush" do
+      for clear <- [&deliver_unbatched(&1, "two", entry: 2), &elem(Worker.handle_cast(:ignore, &1), 1)] do
+        state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 3) | ready: true}
+        state = deliver_unbatched(state, "one", entry: 1)
+        assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
+        state = clear.(state)
+        assert_receive {:timeout, _, {:flush_acks, _}} = flush
+        assert {:noreply, _} = Worker.handle_info(flush, state)
+      end
+    end
+
+    test "a late timeout keeps an idle timeout and reaches neither the callback nor the next buffer" do
+      state = %{buffered_worker(ack_flush_interval_ms: 1, ack_buffer_size: 2) | ready: true}
+      state = deliver_unbatched(state, "one", entry: 1)
+      assert_receive {:timeout, _, {:flush_acks, _}} = late
+      state = deliver_unbatched(state, "two", entry: 2)
+      assert [_] = acks()
+
+      assert {:noreply, state, 0} = Worker.handle_info(:arm_timeout, state)
+      assert {:noreply, state, 0} = Worker.handle_info(late, state)
+      assert {:reply, true, state} = Worker.handle_call(:ready?, :from, state)
+      assert {:noreply, ^state} = Worker.handle_info(late, state)
+      state = deliver_unbatched(state, "three", entry: 3)
+      assert {:noreply, ^state} = Worker.handle_info(late, state)
+      refute_received {:callback_info, _}
+      assert [] == acks()
+
+      assert_receive {:timeout, _, _} = current
+      assert {:noreply, _} = Worker.handle_info(current, state)
+      assert [tail] = acks()
+      assert tail.message_id == [message_id(3)]
+    end
+
+    @tag :capture_log
+    test "an incomplete chunk id from the broker cannot discard a pending ACK" do
+      state = buffered_worker(ack_buffer_size: 2, ack_flush_interval_ms: 60_000)
+      state = deliver_unbatched(state, "one", entry: 1)
+      command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(2)}
+      {_, rest} = Delivery.message(command, %Binary.MessageMetadata{num_messages_in_batch: 0}, "two")
+      id = %{message_id(2) | first_chunk_message_id: Binary.MessageIdData.decode(<<>>)}
+
+      assert {:noreply, _} = Worker.handle_info({:broker_message, {%{command | message_id: id}, rest}}, state)
+      assert [ack] = acks()
+      assert ack.message_id == [message_id(1)]
+    end
+
+    test "flushes 100 entries by default and the tail on its own timer" do
+      state = Enum.reduce(1..99, buffered_worker([]), fn n, state -> deliver_unbatched(state, "ok", entry: n) end)
+      assert [] == acks()
+      state = deliver_unbatched(state, "ok", entry: 100)
+      assert [ack] = acks()
+      assert Enum.sort(Enum.map(ack.message_id, & &1.entryId)) == Enum.to_list(1..100)
+
+      state = deliver_unbatched(state, "tail", entry: 101)
+      assert [] == acks()
+      timer = state.ack_buffer.timer
+      assert_receive {:timeout, ^timer, _} = timeout
+      assert {:noreply, state} = Worker.handle_info(timeout, state)
+      assert [tail] = acks()
+      assert tail.message_id == [message_id(101)]
+      :ok = Worker.terminate(:normal, state)
+      assert [] == acks()
+    end
+
+    test "a new delivery keeps the original timer and a foreign timeout goes to the callback" do
+      state = deliver_unbatched(buffered_worker(ack_flush_interval_ms: 60_000), "one", entry: 1)
+      timer = state.ack_buffer.timer
+      state = deliver_unbatched(state, "two", entry: 2)
+      assert timer == state.ack_buffer.timer
+      assert Process.read_timer(timer) in 30_001..60_000
+
+      foreign = {:timeout, make_ref(), {:flush_acks, make_ref()}}
+      state = %{state | ready: true}
+      assert {:noreply, ^state} = Worker.handle_info(foreign, state)
+      assert_received {:callback_info, ^foreign}
+      assert [] == acks()
+    end
+
+    test "a manual list flushes as one frame even at a threshold of one" do
+      ids = Enum.map(1..200, &message_id/1)
+
+      for size <- [1, 100, 200] do
+        state = buffered_worker(ack_buffer_size: size)
+        {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == ids
+      end
+    end
+
+    test "a flush splits at 10,000 entries and sends the tail immediately" do
+      state = buffered_worker(ack_buffer_size: 100)
+      ids = Enum.map(1..10_001, &message_id/1)
+      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+      assert [first, last] = acks()
+      assert length(first.message_id) == 10_000
+      assert length(last.message_id) == 1
+      assert Enum.sort(first.message_id ++ last.message_id) == ids
+    end
+
+    test "two manual calls crossing the threshold flush together" do
+      state = buffered_worker(ack_buffer_size: 3, ack_flush_interval_ms: 60_000)
+      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map(1..2, &message_id/1)}, :from, state)
+      assert [] == acks()
+      {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(3..4, &message_id/1)}, :from, state)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.map(1..4, &message_id/1)
+    end
+
+    test "a manual ACK crossing the limit includes pending entries only once" do
+      for entries <- [1..3, 2..3] do
+        state = deliver_unbatched(buffered_worker(ack_buffer_size: 2), "one", entry: 1)
+        {:reply, :ok, _} = Worker.handle_call({:ack, Enum.map(entries, &message_id/1)}, :from, state)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
+      end
+    end
+
+    test "a threshold of one sends immediately for either acknowledgement type" do
+      for type <- [:individual, :cumulative] do
+        state = buffered_worker(ack_buffer_size: 1, subscription_type: :exclusive, ack_type: type)
+        deliver_unbatched(state, "one")
+        assert [ack] = acks()
+        assert ack.message_id == [message_id()]
+      end
+    end
+
+    test "an unbatched cumulative list contributes only its furthest entry toward the threshold" do
+      state = buffered_worker(subscription_type: :exclusive, ack_type: :cumulative, ack_buffer_size: 2)
+      {:reply, :ok, state} = Worker.handle_call({:ack, Enum.map([1, 3, 2], &message_id/1)}, :from, state)
+      assert [] == acks()
+      deliver_unbatched(state, "next", entry: 4)
+      assert [%{ack_type: :Cumulative, message_id: [cursor]}] = acks()
+      assert cursor == message_id(4)
+    end
+
+    test "the cumulative buffer sends only the furthest cursor, counting each target entry once" do
+      state =
+        buffered_worker(
+          subscription_type: :exclusive,
+          ack_type: :cumulative,
+          ack_buffer_size: 2,
+          batch_index_ack_enabled: true
+        )
+
+      {:reply, :ok, state} = Worker.handle_call({:ack, [message_id(1), batch_id(0), message_id(2)]}, :from, state)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, :from, state)
+      state = deliver_unbatched(state, "older", entry: 3)
+      assert [] == acks()
+      deliver_unbatched(state, "next", entry: @entry + 1)
+      assert [%{ack_type: :Cumulative, message_id: [id]}] = acks()
+      assert id == message_id(@entry + 1)
+    end
+
+    test "the last cumulative mask replaces earlier prefixes on the original timer" do
+      state =
+        buffered_worker(
+          subscription_type: :exclusive,
+          ack_type: :cumulative,
+          ack_flush_interval_ms: 10,
+          batch_index_ack_enabled: true
+        )
+
+      state = deliver_unbatched(state, "first", entry: 1)
+      timer = state.ack_buffer.timer
+      state = deliver(%{state | callback_state: %{"c" => :defer}}, ["a", "b", "c"])
+      assert [] == acks()
+      assert_receive {:timeout, ^timer, {:flush_acks, _}} = timeout
+      assert {:noreply, _} = Worker.handle_info(timeout, state)
+      assert [%{ack_type: :Cumulative, message_id: [%{entryId: @entry, ack_set: [0b100]}]}] = acks()
+    end
+
+    test "an invalid delivery never puts a validation error on earlier acknowledgements" do
+      state = deliver_unbatched(buffered_worker([]), "one", entry: 1)
+      command = %Binary.CommandMessage{consumer_id: state.consumer_id, message_id: message_id(2)}
+      assert {:noreply, _} = Worker.handle_info({:broker_message, Delivery.corrupt(command, "invalid")}, state)
+      assert [first, invalid] = acks()
+      assert first.message_id == [message_id(1)]
+      assert first.validation_error == nil
+      assert invalid.message_id == [message_id(2)]
+      assert invalid.validation_error == :ChecksumMismatch
+    end
+
+    test "a NACK without a redelivery interval leaves the buffer and its timer pending" do
+      state = deliver_unbatched(buffered_worker(ack_flush_interval_ms: 10), "one", entry: 1)
+      timer = state.ack_buffer.timer
+      {:reply, :ok, state} = Worker.handle_call({:nack, [message_id(2)]}, :from, state)
+      assert [] == acks()
+      assert_receive {:timeout, ^timer, {:flush_acks, _}} = timeout
+      assert {:noreply, _} = Worker.handle_info(timeout, state)
+      assert [%{message_id: [id]}] = acks()
+      assert id == message_id(1)
+    end
+
+    test "flushes before a NACK and before requesting its redelivery" do
+      state = deliver_unbatched(buffered_worker(redelivery_interval: 60_000), "one", entry: 1)
+      {:reply, :ok, state} = Worker.handle_call({:nack, [message_id(2)]}, :from, state)
+      assert [first] = acks()
+      assert first.message_id == [message_id(1)]
+      state = deliver_unbatched(state, "three", entry: 3)
+      {:noreply, _} = Worker.handle_info(:trigger_redelivery, state)
+      commands = receive_commands()
+      assert [%Binary.CommandAck{} = last, %Binary.CommandRedeliverUnacknowledgedMessages{} = retry] = commands
+      assert last.message_id == [message_id(3)]
+      assert retry.message_ids == [message_id(2)]
+    end
+
+    test "shutdown and crashes flush earlier successes" do
+      for reason <- [:normal, :shutdown, {:shutdown, :finished}, :boom] do
+        state = deliver_unbatched(buffered_worker([]), "one")
+        :ok = Worker.terminate(reason, state)
+        assert [ack] = acks()
+        assert ack.message_id == [message_id()]
+      end
+    end
+
+    test "a callback stop flushes pending entries before callback termination, even as a broker reason" do
+      for callback <- [:call, :cast, :info, :continue] do
+        state = %{buffered_worker([]) | ready: true}
+        state = deliver_unbatched(state, "one")
+
+        {result, reason} =
+          case callback do
+            :call -> {Worker.handle_call(:rotate, :from, state), :rotate}
+            :cast -> {Worker.handle_cast(:rotate, state), :rotate}
+            :info -> {Worker.handle_info({:stop, :broker_crashed}, state), :broker_crashed}
+            :continue -> {Worker.handle_continue({:callback, :rotate}, state), :rotate}
+          end
+
+        assert result in [{:stop, reason, state}, {:stop, reason, :ok, state}]
+        :ok = Worker.terminate(reason, state)
+        assert_received event when elem(event, 0) in [:"$gen_cast", :terminated]
+        assert {:"$gen_cast", {:send_frame, frame}} = event
+        assert {:ok, %Binary.CommandAck{message_id: [id]}} = Pulsar.Protocol.decode(frame)
+        assert id == message_id()
+        assert_received {:terminated, ^reason}
+      end
+    end
+
+    test "a broker close, crash or disconnect discards pending acknowledgements" do
+      monitor = make_ref()
+
+      events = [
+        {{:broker_message, %Binary.CommandCloseConsumer{}}, :broker_close_requested},
+        {{:DOWN, monitor, :process, self(), :boom}, :broker_crashed},
+        {{:EXIT, self(), :broker_disconnected}, :broker_disconnected}
+      ]
+
+      for {event, reason} <- events do
+        state = %{buffered_worker([]) | broker_monitor: monitor}
+        state = deliver_unbatched(state, "one")
+        assert {:stop, ^reason, stopped} = Worker.handle_info(event, state)
+        :ok = Worker.terminate(reason, stopped)
+        assert [] == acks()
+      end
+    end
+
+    test "a delivery stop sends pending entries before its own ACK" do
+      state = %{buffered_worker([]) | callback_state: %{"last" => {:stop, :rotate}}}
+      state = deliver_unbatched(state, "one", entry: 1)
+      assert {:stop, :rotate, stopped} = Worker.handle_info(unbatched_delivery("last", []), state)
+      assert [first, last] = acks()
+      :ok = Worker.terminate(:rotate, stopped)
+      assert [] == acks()
+      assert first.message_id == [message_id(1)]
+      assert last.message_id == [message_id()]
+    end
+
+    test "a successful dead letter publish flushes pending entries before its own ACK" do
+      state = %{buffered_worker([]) | dead_letter: diverting_state().dead_letter}
+      state = deliver_unbatched(state, "one", entry: 1)
+      deliver_unbatched(state, "rejected", redelivery_count: 1)
+      assert diverted_payloads() == ["rejected"]
+      assert [first, diverted] = acks()
+      assert first.message_id == [message_id(1)]
+      assert diverted.message_id == [message_id()]
+    end
+
+    test "immediate ACKs combine batch indexes and other entries in one call" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 1)
+      ids = [batch_id(0), message_id(1), batch_id(2)]
+      {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+      assert [ack] = acks()
+
+      assert Enum.sort(for id <- ack.message_id, do: {id.entryId, id.ack_set}) ==
+               [{1, []}, {@entry, [0b010]}]
+    end
+
+    test "a manual ACK updates the buffered mask for the same entry" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(0)]}, :from, state)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(2)]}, :from, state)
+      assert [] == acks()
+      deliver_unbatched(state, "another", entry: 1)
+      assert [ack] = acks()
+
+      assert Enum.sort_by(ack.message_id, & &1.entryId) ==
+               [message_id(1), %{message_id() | batch_size: 3, ack_set: [0b010]}]
+    end
+
+    test "a completed producer batch counts as one entry alongside an unbatched message" do
+      for payloads <- [["a"], ["a", "b", "c"]], indexed <- [false, true] do
+        state = buffered_worker(ack_buffer_size: 2, batch_index_ack_enabled: indexed)
+        state = deliver(state, payloads)
+        assert [] == acks()
+        deliver_unbatched(state, "another", entry: 1)
+        assert [ack] = acks()
+        assert Enum.sort(ack.message_id) == [message_id(1), message_id()]
+      end
+    end
+
+    test "a duplicate index in a large call cannot reopen a buffered whole entry" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
+      state = deliver(state, ["a", "b", "c"])
+      assert [] == acks()
+      ids = [batch_id(1), message_id(1), message_id(2)]
+      {:reply, :ok, state} = Worker.handle_call({:ack, ids}, :from, state)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == [message_id(1), message_id(2), message_id()]
+      assert state.acks.acked == %{}
+    end
+
+    test "a manual list splits at the broker byte limit even with immediate flushing" do
+      ids = Enum.map(1..200, &message_id/1)
+      frames = send_with_limit(ids, 320, ack_buffer_size: 1)
+      assert length(frames) > 1
+      assert Enum.sort(List.flatten(frames)) == ids
+    end
+
+    test "splits partial masks that would exceed the broker limit together" do
+      ids = for entry <- [1, 2], do: %{batch_id(0) | entryId: entry, batch_size: 1024}
+      assert [[first], [last]] = send_with_limit(ids, 320, ack_buffer_size: 2, batch_index_ack_enabled: true)
+      assert [-2 | _] = first.ack_set
+      assert [-2 | _] = last.ack_set
+      assert Enum.sort([first.entryId, last.entryId]) == [1, 2]
+    end
+
+    test "a cumulative mask too large for the broker moves the cursor only to the previous entry" do
+      for {pending, on_ack, on_terminate} <- [{@entry - 1, [], [@entry - 1]}, {@entry - 2, [@entry - 1], []}] do
+        state =
+          buffered_worker(
+            ack_type: :cumulative,
+            subscription_type: :exclusive,
+            ack_buffer_size: 2,
+            batch_index_ack_enabled: true
+          )
+
+        state = %{state | acks: %{state.acks | max_ack_size: 1024}}
+        state = deliver_unbatched(state, "one", entry: pending)
+        {:reply, :ok, state} = Worker.handle_call({:ack, [%{batch_id(0) | batch_size: 8192}]}, :from, state)
+        assert Enum.map(acks(), &{&1.ack_type, &1.message_id}) == Enum.map(on_ack, &{:Cumulative, [message_id(&1)]})
+        :ok = Worker.terminate(:normal, state)
+        assert Enum.map(acks(), &{&1.ack_type, &1.message_id}) == Enum.map(on_terminate, &{:Cumulative, [message_id(&1)]})
+      end
+    end
+
+    test "falls back to the default frame limit when the broker does not answer with one" do
+      for answer <- [nil, {:error, :disconnected}, 0, -1] do
+        broker = start_supervised!({BrokerStub, {self(), max_message_size: answer}}, id: make_ref())
+        assert Pulsar.Broker.get_max_message_size(broker) == nil
+        state = %{buffered_worker([]) | broker_pid: broker}
+        {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, state)
+        assert state.acks.max_ack_size == Pulsar.Protocol.default_max_frame_size()
+      end
+    end
+
+    test "an oversized individual mask waits for the whole entry" do
+      state = buffered_worker(ack_buffer_size: 1, batch_index_ack_enabled: true)
+      state = %{state | acks: %{state.acks | max_ack_size: 256}}
+      ids = for index <- 0..2047, do: %{batch_id(index) | batch_size: 2048}
+      [first | rest] = ids
+      {:reply, :ok, state} = Worker.handle_call({:ack, [first]}, :from, state)
+      assert [] == acks()
+      {:reply, :ok, _} = Worker.handle_call({:ack, rest}, :from, state)
+      assert [%{message_id: [entry]}] = acks()
+      assert entry == message_id()
+    end
+
+    test "a NACK flushes the mask without clearing the failed index" do
+      state = buffered_worker(batch_index_ack_enabled: true, redelivery_interval: 60_000)
+      state = deliver(%{state | callback_state: %{"b" => :nack}}, ["a", "b", "c"])
+      assert [%{message_id: [%{ack_set: [0b010]}]}] = acks()
+      {:noreply, _} = Worker.handle_info(:trigger_redelivery, state)
+      assert [%Binary.CommandRedeliverUnacknowledgedMessages{message_ids: [id]}] = receive_commands()
+      assert id == message_id()
+    end
+
+    test "combines automatic and manual acknowledgements once per distinct entry" do
+      state = buffered_worker(ack_buffer_size: 3)
+      state = deliver_unbatched(state, "one", entry: 1)
+      {:reply, :ok, state} = Worker.handle_call({:ack, [message_id(1), message_id(2)]}, :from, state)
+      assert [] == acks()
+
+      deliver_unbatched(state, "three", entry: 3)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == Enum.map(1..3, &message_id/1)
+    end
+  end
 
   describe "acking a batched message" do
     test "a normal callback stop records its message and halts the rest of the batch" do
@@ -351,6 +836,14 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   describe "batch index acking" do
+    test "uses a batch's index set only while it fits the broker limit" do
+      # 2,048 messages need 32 words: 32 * 11 + 128 bytes.
+      id = %{batch_id(0) | batch_size: 2048}
+      acks = &%{Ack.new(batch_index_ack_enabled: true) | max_ack_size: &1}
+      assert {[%{ack_set: [_ | _]}], _} = Ack.record_ack(acks.(480), [id])
+      assert {[], _} = Ack.record_ack(acks.(479), [id])
+    end
+
     test "sends partial acknowledgements before a callback stops within a batch" do
       state = worker_state(%{"b" => {:stop, :normal}}, batch_index_ack_enabled: true)
 
@@ -469,6 +962,15 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert {second.ack_set, second.batch_size} == {[0b100], 3}
       assert third.batch_index == -1
       assert state.acks.acked == %{}
+    end
+
+    test "buffers skipped messages with the callback's acks for the same entry" do
+      state = buffered_worker(batch_index_ack_enabled: true, ack_buffer_size: 2)
+      state = deliver(state, ["a", "b", "c"], compacted_out: [1])
+      assert [] == acks()
+      deliver_unbatched(state, "another", entry: 1)
+      assert [ack] = acks()
+      assert Enum.sort(ack.message_id) == [message_id(1), message_id()]
     end
 
     test "still completes when part of it was compacted away" do
@@ -634,6 +1136,38 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
   end
 
+  defp send_with_limit(ids, limit, opts) do
+    broker = start_supervised!({BrokerStub, {self(), max_message_size: limit}})
+    state = %{buffered_worker(opts) | broker_pid: broker}
+    {:noreply, state, _} = Worker.handle_continue(:send_initial_flow, state)
+    assert_receive {:broker_cast, {:send_frame, flow}}
+    assert {:ok, %Binary.CommandFlow{}} = Pulsar.Protocol.decode(flow)
+
+    {:reply, :ok, _} = Worker.handle_call({:ack, ids}, :from, state)
+    # The stub forwards all preceding casts before answering the call.
+    ^limit = Pulsar.Broker.get_max_message_size(broker)
+    receive_ack_frames(limit)
+  end
+
+  defp receive_ack_frames(limit) do
+    receive do
+      {:broker_cast, {:send_frame, frame}} ->
+        assert byte_size(frame) <= limit
+        assert {:ok, %Binary.CommandAck{message_id: ids}} = Pulsar.Protocol.decode(frame)
+        [ids | receive_ack_frames(limit)]
+    after
+      0 -> []
+    end
+  end
+
+  defp buffered_worker(opts) do
+    opts =
+      Options.validate!([topic: @topic, subscription_name: "order-service", callback_module: Callback] ++ opts)
+
+    {:ok, state, _} = Worker.init(opts)
+    %{state | broker_pid: self(), callback_state: %{}, flow_policy: {Flow, :report, [self()]}}
+  end
+
   defp worker_state(answers, opts \\ []) do
     {ack_opts, opts} = Keyword.split(opts, [:batch_index_ack_enabled, :ack_type])
 
@@ -641,6 +1175,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       Worker,
       [
         acks: Ack.new(ack_opts),
+        ack_buffer: AckBuffer.new(ack_buffer_size: 1, ack_flush_interval_ms: 100),
         topic: @topic,
         base_topic: @topic,
         subscription_name: "order-service",
@@ -689,8 +1224,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   defp deliver_unbatched(state, payload, opts \\ []) do
-    entry = Keyword.get(opts, :entry, @entry)
-    command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(entry), redelivery_count: 0}
+    {:noreply, new_state} = Worker.handle_info(unbatched_delivery(payload, opts), state)
+    new_state
+  end
+
+  defp unbatched_delivery(payload, opts) do
+    command = %Binary.CommandMessage{
+      consumer_id: 1,
+      message_id: message_id(Keyword.get(opts, :entry, @entry)),
+      redelivery_count: Keyword.get(opts, :redelivery_count, 0)
+    }
 
     # No batch framing, so unwrapping falls back to the payload as it stands.
     metadata = %Binary.MessageMetadata{
@@ -701,8 +1244,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       num_messages_in_batch: 0
     }
 
-    {:noreply, new_state} = Worker.handle_info({:broker_message, Delivery.message(command, metadata, payload)}, state)
-    new_state
+    {:broker_message, Delivery.message(command, metadata, payload)}
   end
 
   defp message_id(entry \\ @entry) do

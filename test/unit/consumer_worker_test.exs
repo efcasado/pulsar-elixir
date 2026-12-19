@@ -5,6 +5,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   import ExUnit.CaptureLog
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.AckBuffer
   alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
@@ -95,7 +96,8 @@ defmodule Pulsar.Consumer.WorkerTest do
       subscription_type: :shared,
       consumer_name: "orders-order-service-partition-2-1",
       callback_module: Callback,
-      init_args: :args
+      init_args: :args,
+      ack_buffer: AckBuffer.new(ack_buffer_size: 1, ack_flush_interval_ms: 100)
     )
   end
 
@@ -387,7 +389,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert {:noreply, ^retrying} = Worker.handle_info({:EXIT, other, :broker_disconnected}, retrying)
       assert {:noreply, ^subscribed} = Worker.handle_info({:EXIT, other, :broker_disconnected}, subscribed)
 
-      assert {:stop, :broker_disconnected, ^subscribed} =
+      assert {:stop, :broker_disconnected, %{subscribed | ack_buffer: nil}} ==
                Worker.handle_info({:EXIT, broker, :broker_disconnected}, subscribed)
     end
   end
@@ -873,7 +875,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert Pulsar.Message.num_broker_messages(invalid) == 2
     end
 
-    test "are delivered as usual when the producer compressed the whole message" do
+    test "deliver a message compressed as a whole and buffer its chunk ACKs like other entries" do
       compressed = :zlib.compress(@chunked)
       half = div(byte_size(compressed), 2)
       <<first::binary-size(^half), second::binary>> = compressed
@@ -882,12 +884,19 @@ defmodule Pulsar.Consumer.WorkerTest do
       # uncompressed size and the compressed total.
       opts = [uncompressed_size: byte_size(@chunked), total_chunk_msg_size: byte_size(compressed)]
 
-      {:noreply, _state} = deliver_chunks([{first, opts}, {second, opts}])
+      buffer = AckBuffer.new(ack_buffer_size: 3, ack_flush_interval_ms: 60_000)
+      state = %{reporting_state() | ack_buffer: buffer, max_pending_chunked_messages: 10}
+      pending = %Binary.MessageIdData{ledgerId: 1, entryId: 10}
+      {:reply, :ok, state} = Worker.handle_call({:ack, [pending]}, :from, state)
+      refute_received {:"$gen_cast", {:send_frame, _}}
+      {:noreply, _state} = deliver_chunks([{first, opts}, {second, opts}], state)
 
       assert_received {:handled, message}
       refute_received {:invalid, _message}
 
       assert message.payload == @chunked
+      assert Enum.sort(Enum.map(sent_ack().message_id, & &1.entryId)) == [1, 2, 10]
+      refute_received {:"$gen_cast", {:send_frame, _}}
     end
 
     test "acknowledge the assembled message with the configured cumulative type" do

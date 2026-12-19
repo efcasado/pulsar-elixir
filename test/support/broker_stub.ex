@@ -18,6 +18,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
 
     * `:refuse` - the zero-based positions of the publishes it refuses
     * `:create` - the refusal it answers a producer's create with, which a test that registers sets
+    * `:max_message_size` - the byte limit advertised by the broker
     * `:requests` - the answer to each other kind of request, by its command module
   """
   def start_link({notify_pid, opts}), do: GenServer.start_link(__MODULE__, {notify_pid, opts})
@@ -46,6 +47,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
        refuse: Keyword.get(opts, :refuse, []),
        create: Keyword.get(opts, :create),
        requests: Keyword.get(opts, :requests, %{}),
+       max_message_size: Keyword.get(opts, :max_message_size),
        attempts: 0,
        receipts: []
      }}
@@ -65,6 +67,8 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   @impl true
+  def handle_call(:get_max_message_size, _from, state), do: {:reply, state.max_message_size, state}
+
   def handle_call({:send_request, _request_id, frame}, from, state) do
     {:ok, command} = Protocol.decode(frame)
     answer(command, from, state)

@@ -146,6 +146,10 @@ defmodule Pulsar.Consumer.Callback do
   - `{:stop, reason, new_state}` - Message processed successfully, acknowledge it, then finish
     this worker with `reason`
 
+  By default classic and queue workers buffer acknowledgements. See
+  [buffering acknowledgements](acknowledgements.html#buffering-acknowledgements)
+  for the flush interval and how to opt out.
+
   On a stream consumer, `{:error, reason, new_state}` exits the worker so the broker can replay
   the unacknowledged delivery when the segment reattaches. Manual acknowledgement uses
   `Pulsar.Consumer.ack/2` and `Pulsar.Consumer.nack/2`, as for any consumer.
@@ -157,7 +161,8 @@ defmodule Pulsar.Consumer.Callback do
   Stopping partway through a broker batch follows the normal batch acknowledgement rules. Without
   `:batch_index_ack_enabled`, the processed prefix remains outstanding with the unread suffix and
   may be redelivered to another worker later. With batch-index acknowledgements enabled, each
-  processed message is acknowledged before the worker stops.
+  processed message is acknowledged before the worker stops, unless the batch is too large to
+  acknowledge by index: see [Batching](batching.html#narrowing-redelivery-with-batch_index_ack_enabled).
 
   `handle_invalid_message/2` accepts the same results. Its `{:ok, ...}` and `{:stop, ...}`
   results acknowledge the invalid message, including Pulsar's wire validation error when one

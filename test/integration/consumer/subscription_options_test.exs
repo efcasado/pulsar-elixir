@@ -1,6 +1,8 @@
 defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
   use Pulsar.Test.Case, async: true
 
+  alias Pulsar.Consumer.Worker
+
   @consumer_callback Pulsar.Test.Support.DummyConsumer
   @messages [
     {"key1", "Message 1 for key1"},
@@ -171,21 +173,22 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     refute_receive {:consumer, ^timestamp_consumer3, _message}
   end
 
-  test ":start_timestamp is sought once, not again by a worker that restarts", %{topic: base_topic} do
+  test ":start_timestamp is sought once, not again by a worker that restarts", %{topic: base_topic, broker: broker} do
+    client = Utils.start_isolated_client(:consumer_seek_once, broker)
     topic = base_topic <> "-seek-once"
-    {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "seek-once-producer")
+    {:ok, producer} = Pulsar.Producer.start(topic, client: client, name: "seek-once-producer")
     :ok = Pulsar.Producer.await_ready(producer)
     for payload <- ["m1", "m2"], do: {:ok, _message_id} = Pulsar.Producer.send(producer, payload)
 
-    {:ok, root} =
-      Pulsar.Consumer.start(topic, "seek-once", @consumer_callback, subscription_options(:latest, start_timestamp: 0))
+    opts = Keyword.put(subscription_options(:latest, start_timestamp: 0, ack_buffer_size: 1), :client, client)
+    {:ok, root} = Pulsar.Consumer.start(topic, "seek-once", @consumer_callback, opts)
 
     :ok = Pulsar.Consumer.await_ready(root)
     [worker] = Topology.workers(root)
 
     assert [%{payload: "m1"}, %{payload: "m2"}] = receive_messages(worker, 2)
-    # Its acknowledgements reach the connection before the close its exit causes.
-    _state = :sys.get_state(worker)
+    # Wait for both immediate ACKs to reach the connection before killing the worker.
+    assert Worker.ready?(worker, 5_000)
 
     ref = Process.monitor(worker)
     Process.exit(worker, :kill)

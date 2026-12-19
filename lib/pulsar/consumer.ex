@@ -112,6 +112,7 @@ defmodule Pulsar.Consumer do
   """
 
   alias Pulsar.Client
+  alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Flow
   alias Pulsar.Consumer.Options
@@ -265,6 +266,14 @@ defmodule Pulsar.Consumer do
   `ack(self(), ...)` is a `GenServer` call a process makes to itself, which exits with
   `:calling_self` and takes the consumer down.
 
+  `:ok` means the worker accepted the IDs. Classic and queue workers buffer them, as
+  `:ack_buffer_size` and `:ack_flush_interval_ms` describe, so the broker may not have them yet.
+  See [buffering acknowledgements](acknowledgements.html#buffering-acknowledgements).
+
+  Pass the original message IDs from the delivery. If any ID is malformed, the call returns
+  `{:error, :invalid_message_id}` before submitting any of the IDs to the worker. This check
+  cannot tell whether an otherwise valid ID belongs to this worker.
+
   Returns `{:error, :noproc}` if the delivery worker has already exited. If the call
   times out or the worker exits before replying, returns `{:error, reason}`.
 
@@ -300,9 +309,7 @@ defmodule Pulsar.Consumer do
   """
   @spec ack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
   def ack(consumer, message_ids) when is_pid(consumer) do
-    Worker.ack(consumer, message_ids)
-  catch
-    :exit, {reason, {GenServer, :call, _call}} when consumer != self() -> {:error, reason}
+    acknowledge(consumer, :ack, message_ids)
   end
 
   @doc """
@@ -319,7 +326,17 @@ defmodule Pulsar.Consumer do
   """
   @spec nack(pid(), MessageIdData.t() | [MessageIdData.t()]) :: :ok | {:error, term()}
   def nack(consumer, message_ids) when is_pid(consumer) do
-    Worker.nack(consumer, message_ids)
+    acknowledge(consumer, :nack, message_ids)
+  end
+
+  defp acknowledge(consumer, operation, ids) do
+    ids = if is_list(ids), do: ids, else: [ids]
+
+    if Ack.valid_message_ids?(ids) do
+      GenServer.call(consumer, {operation, ids})
+    else
+      {:error, :invalid_message_id}
+    end
   catch
     :exit, {reason, {GenServer, :call, _call}} when consumer != self() -> {:error, reason}
   end

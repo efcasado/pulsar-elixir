@@ -4,6 +4,7 @@ defmodule Pulsar.Consumer.Worker do
   use GenServer
 
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.AckBuffer
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Consumer.DeadLetter
   alias Pulsar.Consumer.Decoder
@@ -32,6 +33,7 @@ defmodule Pulsar.Consumer.Worker do
     :callback_module,
     :init_args,
     :callback_state,
+    :callback_timeout,
     :broker_pid,
     :broker_monitor,
     :subscribe_timer,
@@ -52,6 +54,7 @@ defmodule Pulsar.Consumer.Worker do
     # Set once the start position has been sought; see Pulsar.Topology.Root.
     :seek_latch,
     :acks,
+    :ack_buffer,
     :redelivery_interval,
     :dead_letter,
     {:chunked_message_contexts, %{}},
@@ -78,6 +81,7 @@ defmodule Pulsar.Consumer.Worker do
           callback_module: module(),
           init_args: term(),
           callback_state: term(),
+          callback_timeout: integer() | :hibernate | nil,
           broker_pid: pid(),
           broker_monitor: reference(),
           subscribe_timer: reference() | nil,
@@ -94,6 +98,7 @@ defmodule Pulsar.Consumer.Worker do
           start_timestamp: non_neg_integer(),
           seek_latch: :atomics.atomics_ref() | nil,
           acks: Ack.t(),
+          ack_buffer: AckBuffer.t() | nil,
           redelivery_interval: non_neg_integer() | nil,
           dead_letter: DeadLetter.t() | nil,
           chunked_message_contexts: %{optional(String.t()) => ChunkedMessageContext.t()},
@@ -145,32 +150,6 @@ defmodule Pulsar.Consumer.Worker do
     GenServer.call(consumer, {:send_flow, permits})
   end
 
-  @doc """
-  Acknowledges one or more messages, batching a list into a single ACK command.
-  Backs `Pulsar.Consumer.ack/2`.
-  """
-  @spec ack(pid(), Binary.MessageIdData.t() | [Binary.MessageIdData.t()]) :: :ok | {:error, term()}
-  def ack(consumer, message_ids) when is_list(message_ids) do
-    GenServer.call(consumer, {:ack, message_ids})
-  end
-
-  def ack(consumer, message_id) do
-    ack(consumer, [message_id])
-  end
-
-  @doc """
-  Negatively acknowledges one or more messages, tracking them for redelivery when
-  `:redelivery_interval` is set. Backs `Pulsar.Consumer.nack/2`.
-  """
-  @spec nack(pid(), Binary.MessageIdData.t() | [Binary.MessageIdData.t()]) :: :ok | {:error, term()}
-  def nack(consumer, message_ids) when is_list(message_ids) do
-    GenServer.call(consumer, {:nack, message_ids})
-  end
-
-  def nack(consumer, message_id) do
-    nack(consumer, [message_id])
-  end
-
   ## GenServer Callbacks
 
   @impl true
@@ -180,6 +159,8 @@ defmodule Pulsar.Consumer.Worker do
     Process.flag(:trap_exit, true)
 
     state = Subscription.init(__MODULE__, opts)
+
+    state = %{state | ack_buffer: AckBuffer.new(opts)}
 
     Logger.debug("Starting consumer for topic #{state.topic}")
 
@@ -259,6 +240,7 @@ defmodule Pulsar.Consumer.Worker do
     case result do
       {:ok, _state} ->
         broker_monitor = Process.monitor(state.broker_pid)
+        max_ack_size = Pulsar.Broker.get_max_message_size(state.broker_pid) || Pulsar.Protocol.default_max_frame_size()
         schedule_redelivery(state.redelivery_interval)
         schedule_chunk_cleanup(state.chunk_cleanup_interval)
 
@@ -266,6 +248,7 @@ defmodule Pulsar.Consumer.Worker do
          %{
            state
            | broker_monitor: broker_monitor,
+             acks: %{state.acks | max_ack_size: max_ack_size},
              flow_outstanding_permits: state.flow_initial
          }, {:continue, :init_callback}}
 
@@ -277,12 +260,28 @@ defmodule Pulsar.Consumer.Worker do
   def handle_continue(:init_callback, state) do
     case Dispatch.init(%{state | init_args: nil}, state.init_args) do
       {:ok, %__MODULE__{withheld_activity: nil} = state} -> {:noreply, state}
-      {:ok, state} -> Dispatch.notify(%{state | withheld_activity: nil}, state.withheld_activity)
+      {:ok, state} -> callback_result(Dispatch.notify(%{state | withheld_activity: nil}, state.withheld_activity))
       {:error, reason} -> {:stop, reason, state}
     end
   end
 
-  def handle_continue({:callback, term}, state), do: Dispatch.continue(term, state)
+  def handle_continue({:callback, term}, state), do: callback_result(Dispatch.continue(term, state))
+
+  # A private flush, even one already in transit when canceled, must not count as
+  # activity for a callback's timeout or hibernation. Any other message cancels them.
+  @impl true
+  def handle_info({:timeout, timer, {:flush_acks, tag}}, %{ack_buffer: %AckBuffer{tag: tag} = buffer} = state) do
+    state = send_buffered(state, AckBuffer.expire(buffer, timer))
+
+    case state.callback_timeout do
+      nil -> {:noreply, state}
+      :hibernate -> {:noreply, state, :hibernate}
+      deadline -> {:noreply, state, max(deadline - System.monotonic_time(:millisecond), 0)}
+    end
+  end
+
+  def handle_info(message, %{callback_timeout: timeout} = state) when timeout != nil,
+    do: handle_info(message, %{state | callback_timeout: nil})
 
   # The broker disconnects a consumer before moving its cursor, so a refused seek can leave this
   # behind once the worker has already let go of its subscription.
@@ -291,7 +290,7 @@ defmodule Pulsar.Consumer.Worker do
     do: {:noreply, state}
 
   def handle_info({:broker_message, %Binary.CommandCloseConsumer{}}, state) do
-    {:stop, :broker_close_requested, state}
+    {:stop, :broker_close_requested, %{state | ack_buffer: nil}}
   end
 
   def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: true}}, state) do
@@ -319,7 +318,7 @@ defmodule Pulsar.Consumer.Worker do
   def handle_info({:broker_message, %Binary.CommandReachedEndOfTopic{}}, state) do
     Logger.info("Consumer #{state.consumer_id} reached the end of terminated topic #{state.topic}")
 
-    Dispatch.notify(state, :reached_end_of_topic)
+    callback_result(Dispatch.notify(state, :reached_end_of_topic))
   end
 
   def handle_info({:broker_message, message_data}, state) do
@@ -352,7 +351,6 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  @impl true
   def handle_info(:trigger_redelivery, state) do
     new_state =
       case Ack.take_nacked(state.acks) do
@@ -360,6 +358,7 @@ defmodule Pulsar.Consumer.Worker do
           state
 
         {entry_ids, acks} ->
+          state = flush_acks(state)
           request_redelivery(state, entry_ids)
           %{state | acks: acks}
       end
@@ -389,7 +388,7 @@ defmodule Pulsar.Consumer.Worker do
       ) do
     Logger.info("Broker #{inspect(broker_pid)} crashed: #{inspect(reason)}, consumer will restart")
 
-    {:stop, :broker_crashed, state}
+    {:stop, :broker_crashed, %{state | ack_buffer: nil}}
   end
 
   @impl true
@@ -404,8 +403,12 @@ defmodule Pulsar.Consumer.Worker do
 
   # A subscribe that failed or timed out leaves the worker listed on its connection, so that it
   # closes a subscription the broker completes late. Only the one it is subscribed through counts.
-  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %__MODULE__{broker_pid: attached} = state)
-      when broker_pid != attached, do: {:noreply, state}
+  def handle_info({:EXIT, broker_pid, :broker_disconnected}, %{broker_pid: broker_pid} = state) do
+    Logger.info("Broker #{inspect(broker_pid)} disconnected, consumer will restart")
+    {:stop, :broker_disconnected, %{state | ack_buffer: nil}}
+  end
+
+  def handle_info({:EXIT, _pid, :broker_disconnected}, state), do: {:noreply, state}
 
   def handle_info({:EXIT, pid, reason}, state) do
     Logger.info("#{inspect(pid)} exited: #{inspect(reason)}, consumer stopping")
@@ -413,7 +416,7 @@ defmodule Pulsar.Consumer.Worker do
     {:stop, reason, state}
   end
 
-  def handle_info(message, state), do: Dispatch.handle_info(message, state)
+  def handle_info(message, state), do: callback_result(Dispatch.handle_info(message, state))
 
   defp divert(%__MODULE__{dead_letter: nil}, _messages), do: :deliver
 
@@ -441,7 +444,7 @@ defmodule Pulsar.Consumer.Worker do
     state =
       Enum.reduce(messages, state, fn %Pulsar.Message{} = message, acc_state ->
         :ok = DeadLetter.publish(acc_state.dead_letter, message, origin_topic(acc_state))
-        ack_message_ids(acc_state, List.wrap(message.message_id), Decoder.wire_validation_error(message))
+        ack_now(acc_state, List.wrap(message.message_id), Decoder.wire_validation_error(message))
       end)
 
     :telemetry.execute(
@@ -514,30 +517,59 @@ defmodule Pulsar.Consumer.Worker do
     state
   end
 
+  # Forgetting an entry's tally would let a later ACK replace its buffered mask.
   defp track_nacked(%__MODULE__{} = state, nacked_ids) do
-    %{state | acks: Ack.record_nack(state.acks, nacked_ids)}
+    %{flush_acks(state) | acks: Ack.record_nack(state.acks, nacked_ids)}
   end
 
   defp record_skipped_ids(%__MODULE__{acks: %Ack{ack_type: :cumulative}} = state, _skipped_ids), do: state
-  defp record_skipped_ids(%__MODULE__{} = state, skipped_ids), do: ack_message_ids(state, skipped_ids)
+  defp record_skipped_ids(%__MODULE__{} = state, skipped_ids), do: buffer_acks(state, skipped_ids)
 
-  defp ack_message_ids(state, message_ids, validation_error \\ nil) do
-    {to_send, acks} = Ack.record_ack(state.acks, message_ids)
-
-    case to_send do
-      [] -> %{state | acks: acks}
-      ids -> send_ack(%{state | acks: acks}, ids, validation_error)
+  defp buffer_acks(state, message_ids) do
+    if AckBuffer.eligible?(message_ids) do
+      {acks, result} = AckBuffer.add(state.ack_buffer, state.acks, message_ids)
+      send_buffered(%{state | acks: acks}, result)
+    else
+      ack_now(state, message_ids)
     end
   end
 
-  defp send_ack(state, message_ids, validation_error) do
-    command = Subscription.ack_command(state, message_ids, validation_error)
+  defp ack_now(state, message_ids, validation_error \\ nil) do
+    {to_send, acks} = Ack.record_ack(state.acks, message_ids)
+    state = %{state | acks: acks}
+    if to_send == [], do: state, else: send_ack(flush_acks(state), to_send, validation_error)
+  end
 
-    with {:error, reason} <- Pulsar.Broker.send_command(state.broker_pid, command) do
-      Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
-    end
+  defp flush_acks(state), do: send_buffered(state, AckBuffer.take(state.ack_buffer))
+
+  defp send_buffered(state, {[], buffer}), do: %{state | ack_buffer: buffer}
+  defp send_buffered(state, {ids, buffer}), do: send_ack(%{state | ack_buffer: buffer}, ids, nil)
+
+  @max_ack_frame_entries 10_000
+
+  defp send_ack(state, message_ids, validation_error) do
+    message_ids
+    |> Enum.chunk_every(@max_ack_frame_entries)
+    |> Enum.each(&send_ack_frame(state, &1, validation_error))
 
     state
+  end
+
+  defp send_ack_frame(state, message_ids, validation_error) do
+    command = Subscription.ack_command(state, message_ids, validation_error)
+
+    case Pulsar.Broker.send_command(state.broker_pid, command, state.acks.max_ack_size) do
+      :ok ->
+        :ok
+
+      {:error, :message_too_large} when length(message_ids) > 1 ->
+        {left, right} = Enum.split(message_ids, div(length(message_ids), 2))
+        send_ack_frame(state, left, validation_error)
+        send_ack_frame(state, right, validation_error)
+
+      {:error, reason} ->
+        Logger.error("Failed to send command #{inspect(command)}: #{inspect(reason)}")
+    end
   end
 
   defp process_single_message(%Pulsar.Message{} = message, {:continue, state, nacked_ids}) do
@@ -546,7 +578,11 @@ defmodule Pulsar.Consumer.Worker do
 
     case result do
       {:ok, new_callback_state} ->
-        state = ack_message_ids(state, message_ids_list, Decoder.wire_validation_error(message))
+        state =
+          if Pulsar.Message.valid?(message),
+            do: buffer_acks(state, message_ids_list),
+            else: ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
+
         {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
 
       {:noreply, new_callback_state} ->
@@ -564,9 +600,24 @@ defmodule Pulsar.Consumer.Worker do
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
-        state = ack_message_ids(state, message_ids_list, Decoder.wire_validation_error(message))
+        state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
         {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, nacked_ids}}
     end
+  end
+
+  # A flush repeats the callback's last timeout: the time left of it, or :hibernate.
+  defp callback_result({:reply, reply, state, timeout}) when is_integer(timeout) or timeout == :hibernate,
+    do: {:reply, reply, remember_timeout(state, timeout), timeout}
+
+  defp callback_result({:noreply, state, timeout}) when is_integer(timeout) or timeout == :hibernate,
+    do: {:noreply, remember_timeout(state, timeout), timeout}
+
+  defp callback_result(result), do: result
+
+  defp remember_timeout(state, :hibernate), do: %{state | callback_timeout: :hibernate}
+
+  defp remember_timeout(state, timeout) do
+    %{state | callback_timeout: System.monotonic_time(:millisecond) + timeout}
   end
 
   # A subscribe that timed out may still complete. The broker then names the active consumer before
@@ -574,15 +625,19 @@ defmodule Pulsar.Consumer.Worker do
   defp notify_activity(%__MODULE__{ready: false} = state, activity),
     do: {:noreply, %{state | withheld_activity: activity}}
 
-  defp notify_activity(state, activity), do: Dispatch.notify(state, activity)
+  defp notify_activity(state, activity), do: callback_result(Dispatch.notify(state, activity))
 
   @impl true
   def terminate(reason, state) do
+    flush_acks(state)
     Dispatch.terminate(reason, state)
     :ok
   end
 
   @impl true
+  def handle_call(request, from, %{callback_timeout: timeout} = state) when timeout != nil,
+    do: handle_call(request, from, %{state | callback_timeout: nil})
+
   def handle_call(:ready?, _from, state), do: {:reply, state.ready, state}
 
   def handle_call(:topic, _from, state) do
@@ -602,7 +657,7 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   def handle_call({:ack, message_ids}, _from, state) when is_list(message_ids) do
-    {:reply, :ok, ack_message_ids(state, message_ids)}
+    {:reply, :ok, buffer_acks(state, message_ids)}
   end
 
   def handle_call({:nack, message_ids}, _from, state) when is_list(message_ids) do
@@ -617,10 +672,10 @@ defmodule Pulsar.Consumer.Worker do
     {:reply, :ok, track_nacked(state, message_ids)}
   end
 
-  def handle_call(request, from, state), do: Dispatch.handle_call(request, from, state)
+  def handle_call(request, from, state), do: callback_result(Dispatch.handle_call(request, from, state))
 
   @impl true
-  def handle_cast(request, state), do: Dispatch.handle_cast(request, state)
+  def handle_cast(request, state), do: callback_result(Dispatch.handle_cast(request, %{state | callback_timeout: nil}))
 
   ## Private Functions
 

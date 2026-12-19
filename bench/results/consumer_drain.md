@@ -1,22 +1,24 @@
 # consumer_drain.exs results
 
 The commit that last changed the Results table is the revision measured.
-[bench/README.md](../README.md#recording-results) says when to update this file.
+[bench/README.md](../README.md#recording-results) says when to update this file, and
+[how to read it](../README.md#reading-the-consumer-benchmark).
 
 ## Input
 
 | Setting | Value |
 |---|---|
-| Backlog | 100,000 messages per topic, filled before the drain is timed |
-| Runs | 5 per row, then 1 traced run for the busy column |
+| Backlog | 1,000,000 messages per topic, filled before the drain is timed |
+| Runs | 5 per row, then 1 profiled run for the busy and ACK frames columns |
 | Subscription | Shared, from the earliest message, new for every run |
-| Acknowledgement | Each message when the callback returns. A batched entry is acknowledged to the broker once, after all of its messages are handled |
+| Acknowledgement | Automatic, with the client's defaults: each worker flushes at 100 distinct entries, or when it handles a timer set 100 ms after its first pending ACK |
 | Flow window | 1,000 permits per consumer. When 500 or fewer are left, the consumer grants 500 more, plus any that a batch drew below zero |
 | Batching | Producer defaults: up to 100 messages or 131,072 bytes of uncompressed payload per entry, flushed every 10 ms. Here every entry holds up to 100 messages |
 
 ```sh
-PULSAR_BENCH_PROFILE=true mix run bench/consumer_drain.exs
-PULSAR_BENCH_PROFILE=true PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drain.exs
+export PULSAR_BENCH_MESSAGES=1000000 PULSAR_BENCH_PROFILE=true
+PULSAR_BENCH_CONNECTIONS=1 mix run bench/consumer_drain.exs
+PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drain.exs
 ```
 
 ## Setup
@@ -30,45 +32,36 @@ PULSAR_BENCH_PROFILE=true PULSAR_BENCH_CONNECTIONS=4 mix run bench/consumer_drai
 
 ## Variation
 
-The medians of two invocations of each command differed by up to 6% in unbatched rows and up to
-15% in batched rows, except batched 128 B messages to one consumer over four connections, which
-differed by 31%.
+Across two invocations of each command, the handled medians changed by up to 2.9% in unbatched
+rows and 7.2% in batched rows, relative to the first invocation. The ACK wait does not vary
+smoothly. It is about 10 ms when every worker's last buffer fills, and up to about 100 ms when
+one waits for the rest of its timer. Runs of the same row can land on either side.
 
 ## Results
 
-Handled is the rate until the callback has handled the last message. Acked is the rate until the
-topic stats show nothing left to acknowledge. Both are the median of the runs, in msg/s, with the
-slowest and fastest in parentheses.
+Timed columns show the median of the runs, with the lowest and highest in parentheses. Busy and
+ACK frames come from the profiled run. Broker is `Pulsar.Broker` and Worker is
+`Pulsar.Consumer.Worker`.
 
-Busy is the share of the traced run, from releasing the consumers to the last message handled,
-that each Pulsar process spent running, for those at 1% or more. Broker is `Pulsar.Broker`, a
-connection, and Worker is `Pulsar.Consumer.Worker`, a consumer's worker, with one figure per
-process.
+| Batching | Payload | Consumers | Connections per broker | Handled msg/s | ACK wait ms | Busy | ACK frames |
+|---|--:|--:|--:|--:|--:|---|--:|
+| No | 128 B | 1 | 1 | 157,752 (154,560–163,462) | 8 (2–13) | Worker 74%, Broker 39% | 10,000 |
+| No | 128 B | 1 | 4 | 161,333 (155,487–162,309) | 13 (4–19) | Worker 73%, Broker 38% | 10,000 |
+| No | 128 B | 4 | 1 | 222,850 (207,134–227,005) | 110 (105–115) | Broker 58%, Worker 33/33/32/32% | 10,000 |
+| No | 128 B | 4 | 4 | 212,162 (200,977–218,304) | 112 (107–116) | Worker 29/29/29/29%, Broker 16/15/15/15% | 10,002 |
+| No | 1,024 B | 1 | 1 | 120,029 (118,697–123,726) | 8 (8–11) | Worker 65%, Broker 35% | 10,000 |
+| No | 1,024 B | 1 | 4 | 121,369 (120,471–123,756) | 9 (7–14) | Worker 68%, Broker 36% | 10,000 |
+| No | 1,024 B | 4 | 1 | 136,280 (133,068–143,510) | 10 (8–12) | Broker 40%, Worker 19/18/18/18% | 10,000 |
+| No | 1,024 B | 4 | 4 | 138,715 (134,574–142,785) | 110 (105–113) | Worker 19/19/19/19%, Broker 11/11/11/11% | 10,001 |
+| Yes | 128 B | 1 | 1 | 532,994 (476,304–540,565) | 92 (85–101) | Worker 68%, Broker 7% | 109 |
+| Yes | 128 B | 1 | 4 | 541,256 (482,310–552,864) | 104 (102–112) | Worker 67%, Broker 7% | 110 |
+| Yes | 128 B | 4 | 1 | 1,044,665 (872,442–1,084,793) | 108 (102–111) | Worker 33/33/32/32%, Broker 14% | 111 |
+| Yes | 128 B | 4 | 4 | 1,057,430 (1,044,850–1,063,075) | 103 (95–112) | Worker 35/35/35/35%, Broker 4/4/4/4% | 111 |
+| Yes | 1,024 B | 1 | 1 | 178,638 (175,712–192,215) | 74 (74–86) | Worker 26%, Broker 7% | 109 |
+| Yes | 1,024 B | 1 | 4 | 186,427 (174,792–191,334) | 86 (75–90) | Worker 25%, Broker 7% | 109 |
+| Yes | 1,024 B | 4 | 1 | 198,266 (188,298–205,962) | 86 (70–91) | Broker 7%, Worker 7/7/7/7% | 201 |
+| Yes | 1,024 B | 4 | 4 | 202,913 (193,393–209,433) | 92 (53–105) | Worker 8/8/8/8%, Broker 2/2/2/2% | 194 |
 
-| Batching | Payload | Consumers | Connections per broker | Handled | Acked | Busy |
-|---|--:|--:|--:|--:|--:|---|
-| No | 128 B | 1 | 1 | 70,875 (58,878–71,693) | 70,875 (58,876–71,693) | Broker 85%, Worker 49% |
-| No | 128 B | 1 | 4 | 71,080 (66,529–71,790) | 71,079 (66,527–71,789) | Broker 85%, Worker 49% |
-| No | 128 B | 4 | 1 | 65,440 (64,752–65,935) | 63,894 (63,616–64,922) | Broker 84%, Worker 11/11/11/11% |
-| No | 128 B | 4 | 4 | 143,302 (122,953–149,036) | 143,298 (122,949–149,033) | Broker 68/67/66/63%, Worker 38/37/37/35% |
-| No | 1,024 B | 1 | 1 | 59,980 (52,938–61,753) | 59,980 (52,937–61,752) | Broker 82%, Worker 45% |
-| No | 1,024 B | 1 | 4 | 61,949 (53,978–62,604) | 61,949 (53,977–62,604) | Broker 83%, Worker 45% |
-| No | 1,024 B | 4 | 1 | 54,812 (46,160–55,316) | 54,227 (45,586–54,754) | Broker 84%, Worker 12/12/12/11% |
-| No | 1,024 B | 4 | 4 | 89,267 (85,541–90,971) | 89,265 (85,540–90,969) | Broker 43/41/41/40%, Worker 24/24/23/22% |
-| Yes | 128 B | 1 | 1 | 528,201 (452,977–558,178) | 528,170 (452,960–558,120) | Worker 63%, Broker 17% |
-| Yes | 128 B | 1 | 4 | 447,162 (412,051–516,558) | 447,135 (412,019–516,499) | Worker 62%, Broker 17% |
-| Yes | 128 B | 4 | 1 | 1,021,995 (972,595–1,062,629) | 1,021,844 (972,496–1,062,452) | Worker 31/31/30/29%, Broker 31% |
-| Yes | 128 B | 4 | 4 | 1,067,301 (916,223–1,079,114) | 1,067,173 (916,172–1,078,917) | Worker 35/34/33/33%, Broker 10/10/10/9% |
-| Yes | 1,024 B | 1 | 1 | 182,472 (176,273–189,222) | 182,460 (176,268–189,220) | Worker 23%, Broker 12% |
-| Yes | 1,024 B | 1 | 4 | 182,556 (175,845–187,666) | 182,549 (175,831–187,657) | Worker 23%, Broker 11% |
-| Yes | 1,024 B | 4 | 1 | 197,696 (180,280–201,082) | 197,690 (180,278–201,080) | Broker 13%, Worker 6/6/6/6% |
-| Yes | 1,024 B | 4 | 4 | 199,443 (193,558–204,102) | 199,439 (193,548–204,087) | Worker 7/7/7/7%, Broker 4/4/4/4% |
-
-- Without batching, a connection carrying every consumer is about 85% busy, and a single
-  consumer's worker 45–49%. Four consumers drain about 8% slower than one over a single
-  connection. Over four connections they drain 128 B messages twice as fast as one, with each connection
-  63–68% busy, and 1,024 B messages 1.4 times as fast, with no process more than 43% busy.
-- With batching, a single consumer's worker is the busiest process. Four consumers drain 128 B
-  messages 1.9 times as fast as one over a single connection, and 2.4 times as fast over four.
-- Batched 1,024 B messages stay near 200,000 msg/s, about 200 MB/s, while no Pulsar process is
-  more than 23% busy.
+- With batching, most drains took about 110 frames, so each frame covered about 9,200 messages.
+  Each of four consumers of 1,024 B messages handles about 50,000 messages/s and needs about
+  190 ms to fill its buffer, so the timer flushes it first and the frame count roughly doubles.
