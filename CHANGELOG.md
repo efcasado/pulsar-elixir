@@ -1,5 +1,24 @@
 # Changelog
 
+## [4.1.0](https://github.com/efcasado/pulsar-elixir/compare/v4.0.0...v4.1.0) (2026-12-19)
+
+
+### Features
+
+* **consumer:** buffer acknowledgements by default ([#361](https://github.com/efcasado/pulsar-elixir/issues/361)) ([b4c8ff0](https://github.com/efcasado/pulsar-elixir/commit/b4c8ff0ec7ce5670623ad15b42ef44fce553c78a))
+
+
+### Performance Improvements
+
+* **broker:** encode commands in the processes that send them ([#349](https://github.com/efcasado/pulsar-elixir/issues/349)) ([8337375](https://github.com/efcasado/pulsar-elixir/commit/83373757e0fa00b399aa6bdc069afa0f45cb73c8))
+* **consumer:** decode messages in the consumer worker ([#350](https://github.com/efcasado/pulsar-elixir/issues/350)) ([fb654a7](https://github.com/efcasado/pulsar-elixir/commit/fb654a76d43f27fbbb18460129728dce915a8b04))
+
+
+### Miscellaneous Chores
+
+* **bench:** add a consumer drain benchmark ([#351](https://github.com/efcasado/pulsar-elixir/issues/351)) ([26562e3](https://github.com/efcasado/pulsar-elixir/commit/26562e398134a56080d48df120b4ebcc78815a4d))
+* **bench:** keep one set of results per benchmark ([#359](https://github.com/efcasado/pulsar-elixir/issues/359)) ([bb70df3](https://github.com/efcasado/pulsar-elixir/commit/bb70df3fe279d00e4a5907725159cf07c0f345bd))
+
 ## [4.0.0](https://github.com/efcasado/pulsar-elixir/compare/v3.3.1...v4.0.0) (2026-12-12)
 
 
