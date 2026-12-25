@@ -5,6 +5,8 @@ defmodule Pulsar.Producer.Worker do
 
   alias Pulsar.Backoff
   alias Pulsar.Producer.Batch
+  alias Pulsar.Producer.Chunk
+  alias Pulsar.Producer.Compression
   alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -14,17 +16,9 @@ defmodule Pulsar.Producer.Worker do
 
   require Logger
 
-  # Checksum and size prefixes around the metadata, the CommandSend framing, and slack for the
-  # chunk counters once their real values are known.
-  @chunk_framing_overhead 64
-
   # The send errors that are about an entry itself, which answer its callers. Any other is the
   # broker failing to store it, which the producer recovers from by registering again.
   @entry_errors [:ChecksumError, :NotAllowedError, :TopicTerminatedError]
-
-  # Stands in while the budget is measured, so a message that turns out not to need chunking
-  # never generates a uuid. Only its encoded length matters here.
-  @uuid_placeholder "00000000-0000-0000-0000-000000000000"
 
   # A worker's kept epoch, in the :atomics its child specification gives it (see Pulsar.Topology.Root):
   # topic epoch n is kept as n + 1.
@@ -110,7 +104,7 @@ defmodule Pulsar.Producer.Worker do
           send_timeout_timer: reference() | nil,
           max_pending_messages: pos_integer() | false | nil,
           access_mode: atom(),
-          compression: :none | :lz4 | :zlib | :snappy | :zstd,
+          compression: Compression.codec(),
           compression_level: -22..22 | nil,
           ready: boolean(),
           reconnecting: boolean(),
@@ -479,33 +473,57 @@ defmodule Pulsar.Producer.Worker do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
     # of compressed bytes rather than compressed on its own.
     base_metadata = build_message_metadata(payload, opts, state)
-    compressed_payload = maybe_compress(base_metadata, payload, state.compression_level)
+    compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
 
-    case maybe_chunk(compressed_payload, base_metadata, state) do
-      {:ok, messages} -> publish_messages(messages, base_metadata, from, taken_at, state)
-      {:error, reason} -> refuse(state, from, reason)
+    case split(compressed_payload, base_metadata, state) do
+      {:ok, messages} ->
+        report_chunking(messages, state)
+        publish_messages(messages, base_metadata, from, taken_at, state)
+
+      {:error, reason} ->
+        refuse(state, from, reason)
     end
+  end
+
+  defp split(payload, metadata, %__MODULE__{chunking_enabled: true} = state),
+    do: Chunk.split(payload, metadata, state.max_message_size, state.broker_max_message_size)
+
+  defp split(payload, _metadata, _state), do: {:ok, [{payload, nil}]}
+
+  defp report_chunking([{_payload, nil}], _state), do: :ok
+
+  defp report_chunking([{first, chunk} | _rest], state) do
+    %{uuid: uuid, num_chunks: num_chunks, total_chunk_msg_size: total_size} = chunk
+    chunk_size = byte_size(first)
+
+    Logger.debug("Chunking message: #{total_size} bytes into #{num_chunks} chunks (max: #{chunk_size} bytes each)")
+
+    :telemetry.execute(
+      [:pulsar, :producer, :chunk, :start],
+      %{total_size: total_size, num_chunks: num_chunks, chunk_size: chunk_size},
+      Map.put(producer_metadata(state), :uuid, uuid)
+    )
   end
 
   defp publish_messages(messages, base_metadata, from, taken_at, state) do
     result =
-      Enum.reduce_while(messages, {:ok, state}, fn {chunk_payload, chunk_metadata}, {:ok, acc_state} ->
+      Enum.reduce_while(messages, {:ok, state}, fn {payload, chunk}, {:ok, acc_state} ->
         sequence_id = acc_state.sequence_id + 1
 
         command_send = %Binary.CommandSend{
           producer_id: acc_state.producer_id,
           sequence_id: sequence_id,
-          is_chunk: not is_nil(chunk_metadata)
+          is_chunk: not is_nil(chunk)
         }
 
-        message_metadata = apply_chunk_metadata(base_metadata, sequence_id, chunk_metadata)
-        encoded_message = Protocol.encode(command_send, message_metadata, chunk_payload)
+        message_metadata = Chunk.stamp(%{base_metadata | sequence_id: sequence_id}, chunk)
+        encoded_message = Protocol.encode(command_send, message_metadata, payload)
 
         case transmit(acc_state, encoded_message) do
           :ok ->
-            emit_message_sent(chunk_metadata, chunk_payload, sequence_id, acc_state)
+            emit_message_sent(chunk, payload, sequence_id, acc_state)
 
-            entry = %Pending{callers: [from], taken_at: taken_at, frame: encoded_message, chunk: chunk_metadata}
+            entry = %Pending{callers: [from], taken_at: taken_at, frame: encoded_message, chunk: chunk}
             new_pending = Map.put(acc_state.pending_frames, sequence_id, entry)
             {:cont, {:ok, %{acc_state | sequence_id: sequence_id, pending_frames: new_pending}}}
 
@@ -960,7 +978,7 @@ defmodule Pulsar.Producer.Worker do
       num_messages: metadata.num_messages_in_batch
     }
 
-    compressed_payload = maybe_compress(metadata, payload, state.compression_level)
+    compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
     encoded_frame = Protocol.encode_batch(command_send, metadata, compressed_payload)
 
     if too_large?(state, encoded_frame) and metadata.num_messages_in_batch > 1 do
@@ -1303,31 +1321,6 @@ defmodule Pulsar.Producer.Worker do
     :exit, {:timeout, _call} -> {:error, :timeout}
   end
 
-  defp maybe_compress(%Binary.MessageMetadata{compression: :NONE}, payload, _level) do
-    payload
-  end
-
-  defp maybe_compress(%Binary.MessageMetadata{compression: :ZLIB}, payload, _level) do
-    :zlib.compress(payload)
-  end
-
-  defp maybe_compress(%Binary.MessageMetadata{compression: :LZ4}, payload, _level) do
-    NimbleLZ4.compress(payload)
-  end
-
-  # OTP 28 cannot compress empty input. This is a complete empty zstd frame.
-  defp maybe_compress(%Binary.MessageMetadata{compression: :ZSTD}, <<>>, _level),
-    do: <<0xFD2FB528::little-32, 0x20, 0, 1::little-24>>
-
-  defp maybe_compress(%Binary.MessageMetadata{compression: :ZSTD}, payload, level) do
-    payload |> :zstd.compress(%{compressionLevel: level}) |> IO.iodata_to_binary()
-  end
-
-  defp maybe_compress(%Binary.MessageMetadata{compression: :SNAPPY}, payload, _level) do
-    {:ok, compressed} = :snappyer.compress(payload)
-    compressed
-  end
-
   defp to_timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
   defp to_timestamp(ms), do: ms
 
@@ -1336,37 +1329,20 @@ defmodule Pulsar.Producer.Worker do
 
   defp deliver_at_time(opts), do: opts |> Keyword.get(:deliver_at_time) |> to_timestamp()
 
-  defp emit_message_sent(%{uuid: uuid, chunk_id: chunk_id}, chunk_payload, sequence_id, state) do
+  defp emit_message_sent(%{uuid: uuid, chunk_id: chunk_id}, payload, sequence_id, state) do
     :telemetry.execute(
       [:pulsar, :producer, :chunk, :sent],
-      %{chunk_id: chunk_id, chunk_size: byte_size(chunk_payload)},
+      %{chunk_id: chunk_id, chunk_size: byte_size(payload)},
       Map.merge(producer_metadata(state), %{uuid: uuid, sequence_id: sequence_id})
     )
   end
 
-  defp emit_message_sent(_chunk_metadata, _chunk_payload, sequence_id, state) do
+  defp emit_message_sent(nil, _payload, sequence_id, state) do
     :telemetry.execute(
       [:pulsar, :producer, :message, :published],
       %{count: 1},
       Map.put(producer_metadata(state), :sequence_id, sequence_id)
     )
-  end
-
-  defp apply_chunk_metadata(base_metadata, sequence_id, nil) do
-    %{base_metadata | sequence_id: sequence_id}
-  end
-
-  defp apply_chunk_metadata(base_metadata, sequence_id, chunk_metadata) do
-    %{uuid: uuid, chunk_id: chunk_id, num_chunks: num_chunks, total_chunk_msg_size: total} = chunk_metadata
-
-    %{
-      base_metadata
-      | sequence_id: sequence_id,
-        uuid: uuid,
-        chunk_id: chunk_id,
-        num_chunks_from_msg: num_chunks,
-        total_chunk_msg_size: total
-    }
   end
 
   defp build_message_metadata(payload, opts, state) do
@@ -1391,74 +1367,6 @@ defmodule Pulsar.Producer.Worker do
       compression: Protocol.to_compression(state.compression),
       schema_version: state.schema_version
     }
-  end
-
-  defp maybe_chunk(payload, base_metadata, %{chunking_enabled: true} = state) do
-    payload_size = byte_size(payload)
-
-    case chunk_payload_budget(base_metadata, payload_size, state) do
-      # The metadata on its own fills the broker's limit, and smaller chunks would only
-      # repeat it, so no split can rescue this message.
-      chunk_size when chunk_size < 1 ->
-        {:error, :metadata_too_large}
-
-      chunk_size when payload_size > chunk_size ->
-        {:ok, split_into_chunks(payload, payload_size, chunk_size, state)}
-
-      _ ->
-        {:ok, [{payload, nil}]}
-    end
-  end
-
-  defp maybe_chunk(payload, _base_metadata, _state), do: {:ok, [{payload, nil}]}
-
-  defp split_into_chunks(payload, payload_size, chunk_size, state) do
-    uuid = Uniq.UUID.uuid4()
-    num_chunks = div(payload_size + chunk_size - 1, chunk_size)
-
-    Logger.debug("Chunking message: #{payload_size} bytes into #{num_chunks} chunks (max: #{chunk_size} bytes each)")
-
-    :telemetry.execute(
-      [:pulsar, :producer, :chunk, :start],
-      %{total_size: payload_size, num_chunks: num_chunks, chunk_size: chunk_size},
-      Map.put(producer_metadata(state), :uuid, uuid)
-    )
-
-    Enum.map(0..(num_chunks - 1), fn chunk_id ->
-      offset = chunk_id * chunk_size
-      chunk_data = binary_part(payload, offset, min(payload_size - offset, chunk_size))
-
-      chunk_metadata = %{
-        uuid: uuid,
-        chunk_id: chunk_id,
-        num_chunks: num_chunks,
-        total_chunk_msg_size: payload_size
-      }
-
-      {chunk_data, chunk_metadata}
-    end)
-  end
-
-  # The broker's limit covers the metadata each chunk repeats as well as its payload.
-  # :max_message_size counts payload bytes only, so the deduction applies to the broker's
-  # limit alone.
-  defp chunk_payload_budget(base_metadata, total_size, state) do
-    case state.broker_max_message_size do
-      broker_limit when is_integer(broker_limit) and broker_limit > 0 ->
-        metadata = %{
-          base_metadata
-          | uuid: @uuid_placeholder,
-            chunk_id: 0,
-            num_chunks_from_msg: 0,
-            total_chunk_msg_size: total_size
-        }
-
-        overhead = byte_size(Binary.MessageMetadata.encode(metadata)) + @chunk_framing_overhead
-        min(state.max_message_size, broker_limit - overhead)
-
-      _ ->
-        state.max_message_size
-    end
   end
 
   defp build_schema(nil), do: nil

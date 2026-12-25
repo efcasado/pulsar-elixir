@@ -5,17 +5,11 @@ defmodule Pulsar.Producer.Pending do
   # id each went out under. A batch is one entry, kept under the first of its messages' ids. Each
   # chunk of a chunked message is an entry of its own, and all of them share the message's caller.
 
+  alias Pulsar.Producer.Chunk
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   @enforce_keys [:callers, :taken_at, :frame]
   defstruct [:callers, :taken_at, :frame, :chunk, :message_id, stored: false]
-
-  @type chunk :: %{
-          uuid: String.t(),
-          chunk_id: non_neg_integer(),
-          num_chunks: pos_integer(),
-          total_chunk_msg_size: non_neg_integer()
-        }
 
   @type t :: %__MODULE__{
           callers: [GenServer.from()],
@@ -23,7 +17,7 @@ defmodule Pulsar.Producer.Pending do
           taken_at: integer(),
           # Kept so that it can be sent again after a reconnection.
           frame: iodata(),
-          chunk: chunk() | nil,
+          chunk: Chunk.t() | nil,
           # A chunk the broker has stored waits here for the rest of its message. It has no message
           # id when the broker only said so on a reconnection.
           stored: boolean(),
