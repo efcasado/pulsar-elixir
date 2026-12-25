@@ -9,6 +9,12 @@ defmodule Pulsar.BrokerTest do
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
 
+  defmodule TokenAuth do
+    @moduledoc false
+    def auth_method_name(_opts), do: "token"
+    def auth_data(opts), do: Keyword.get(opts, :token, "default-token")
+  end
+
   test "reports the completed handshake with its connection identity and advertised limit" do
     event = [:pulsar, :connection, :connected]
     handler = make_ref()
@@ -800,6 +806,24 @@ defmodule Pulsar.BrokerTest do
       assert cleared.registrations == %{}
       assert cleared.supports_scalable_topics == nil
       assert_receive {:scalable_topic_session_lost, _broker, 7}
+    end
+  end
+
+  describe "authenticating" do
+    for {auth, token} <- [
+          {[type: TokenAuth, opts: [token: "secret"]], "secret"},
+          {[opts: [token: "secret"], type: TokenAuth], "secret"},
+          {[type: TokenAuth], "default-token"}
+        ] do
+      test "connects with the credentials of auth: #{inspect(auth)}" do
+        {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false])
+        {:ok, port} = :inet.port(listen)
+        opts = [connection_slot: 0, auth: unquote(auth)]
+        start_supervised!(%{id: :broker, start: {Broker, :start_link, ["pulsar://127.0.0.1:#{port}", opts]}})
+        {:ok, server} = :gen_tcp.accept(listen, 1_000)
+
+        assert {:ok, %Proto.CommandConnect{auth_method_name: "token", auth_data: unquote(token)}} = read_command(server)
+      end
     end
   end
 

@@ -53,7 +53,7 @@ defmodule Pulsar.Broker do
           prev_backoff: integer(),
           socket_opts: list(),
           conn_timeout: timeout(),
-          auth: list(),
+          auth: keyword(),
           max_frame_size: pos_integer(),
           max_message_size: pos_integer() | nil,
           ping_interval: timeout(),
@@ -516,16 +516,14 @@ defmodule Pulsar.Broker do
   end
 
   def connected(:internal, :handshake, broker) do
-    %__MODULE__{auth: auth} = broker
-
-    auth_method_name = get_auth_method_name(auth)
-    auth_data = get_auth_data(auth)
+    auth = Keyword.fetch!(broker.auth, :type)
+    auth_opts = Keyword.fetch!(broker.auth, :opts)
 
     connect_command = %Binary.CommandConnect{
       client_version: @client_version,
       protocol_version: Pulsar.Protocol.latest_version(),
-      auth_method_name: auth_method_name,
-      auth_data: auth_data
+      auth_method_name: auth.auth_method_name(auth_opts),
+      auth_data: auth.auth_data(auth_opts)
     }
 
     case send_command_internal(connect_command, broker) do
@@ -1012,18 +1010,6 @@ defmodule Pulsar.Broker do
       {:error, reason} -> {:error, reason}
     end
   end
-
-  defp get_auth_method_name(type: type, opts: opts) do
-    type.auth_method_name(opts)
-  end
-
-  defp get_auth_method_name(_), do: ""
-
-  defp get_auth_data(type: type, opts: opts) do
-    type.auth_data(opts)
-  end
-
-  defp get_auth_data(_), do: ""
 
   defp close_socket(%__MODULE__{socket: nil}), do: :ok
 
