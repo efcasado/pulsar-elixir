@@ -114,8 +114,10 @@ defmodule Pulsar.BrokerTest do
   end
 
   test "drops a half-read frame when the connection goes" do
+    {client, _server} = socket_pair()
+
     broker = %Broker{
-      socket: :dead_socket,
+      socket: client,
       socket_module: :gen_tcp,
       # four bytes claiming a 99-byte frame that never arrived
       buffer: {<<0, 0, 0, 99>>, [], 4},
@@ -210,6 +212,7 @@ defmodule Pulsar.BrokerTest do
   end
 
   test "releases the monitors it held when the connection goes" do
+    {client, _server} = socket_pair()
     # A producer outlives its connection's state, trapping the exit it is sent.
     producer =
       spawn(fn ->
@@ -220,7 +223,7 @@ defmodule Pulsar.BrokerTest do
     monitor = Process.monitor(producer)
 
     broker = %Broker{
-      socket: :dead_socket,
+      socket: client,
       socket_module: :gen_tcp,
       buffer: <<>>,
       prev_backoff: 0,
