@@ -3,6 +3,8 @@ defmodule Pulsar.Integration.Producer.ReconnectTest do
 
   alias Pulsar.Test.Support.DummyConsumer
 
+  @subscription "reconnect-read-back"
+
   setup_all %{namespace: namespace} do
     %{topic: System.topic(namespace, "producer-reconnect-test")}
   end
@@ -11,6 +13,9 @@ defmodule Pulsar.Integration.Producer.ReconnectTest do
     topic = base_topic <> "-unload"
     :ok = System.create_topic(topic)
     :ok = System.enable_deduplication(topic)
+
+    # Without a subscription, the broker may delete what was acknowledged as it loads the topic again.
+    :ok = System.create_subscription(topic, @subscription)
 
     {:ok, producer} = Pulsar.Producer.start(topic, client: @client, name: "reconnect-unload")
     :ok = Pulsar.Producer.await_ready(producer)
@@ -78,7 +83,7 @@ defmodule Pulsar.Integration.Producer.ReconnectTest do
   # A consumer started once publishing is over, so the unload above cannot redeliver to it.
   defp read_back(topic, count) do
     {:ok, consumer} =
-      Pulsar.Consumer.start(topic, "reconnect-read-back", DummyConsumer,
+      Pulsar.Consumer.start(topic, @subscription, DummyConsumer,
         client: @client,
         initial_position: :earliest,
         init_args: [forward_to: self()]
