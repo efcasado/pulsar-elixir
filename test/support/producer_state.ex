@@ -31,7 +31,7 @@ defmodule Pulsar.Test.Support.ProducerState do
       broker_pid: broker,
       kept_epoch: :atomics.new(1, []),
       access_mode: :shared,
-      ready: true,
+      phase: :ready,
       compression: :none,
       chunking_enabled: false,
       max_message_size: 5_242_880,
