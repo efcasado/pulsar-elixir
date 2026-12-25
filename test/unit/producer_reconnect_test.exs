@@ -501,8 +501,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     state
   end
 
-  defp backdate({sequence_id, {callers, metadata, sent_at, frame}}),
-    do: {sequence_id, {callers, metadata, sent_at - 1_000, frame}}
+  defp backdate({sequence_id, entry}), do: {sequence_id, %{entry | sent_at: entry.sent_at - 1_000}}
 
   defp assert_replied({_pid, ref}, reply), do: assert_received({^ref, ^reply})
 

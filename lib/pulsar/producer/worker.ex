@@ -5,6 +5,7 @@ defmodule Pulsar.Producer.Worker do
 
   alias Pulsar.Backoff
   alias Pulsar.Hash
+  alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
@@ -103,8 +104,7 @@ defmodule Pulsar.Producer.Worker do
           broker_pid: pid(),
           broker_monitor: reference(),
           sequence_id: integer(),
-          # Each send keeps its frame, so that it can be sent again after a reconnection.
-          pending_frames: %{integer() => {[GenServer.from()], map() | nil, integer(), iodata()}},
+          pending_frames: Pending.entries(),
           pending_messages: non_neg_integer(),
           send_timeout: pos_integer() | false | nil,
           send_timeout_timer: reference() | nil,
@@ -411,20 +411,11 @@ defmodule Pulsar.Producer.Worker do
     %{state | pending_messages: state.pending_messages - length(callers)}
   end
 
-  # A chunk takes the rest of its message with it: nothing can complete it now.
   defp resolve_send(%__MODULE__{} = state, sequence_id, reply) do
-    case Map.pop(state.pending_frames, sequence_id) do
-      {nil, _pending} ->
-        :error
-
-      {{callers, metadata, _sent_at, _frame}, pending} ->
-        pending = drop_chunks_of(pending, metadata)
-        {:ok, callers, answer(%{state | pending_frames: pending}, callers, reply)}
+    with {:ok, callers, pending} <- Pending.pop(state.pending_frames, sequence_id) do
+      {:ok, callers, answer(%{state | pending_frames: pending}, callers, reply)}
     end
   end
-
-  defp drop_chunks_of(pending, %{uuid: uuid}), do: Map.reject(pending, &chunk_of?(&1, uuid))
-  defp drop_chunks_of(pending, _metadata), do: pending
 
   defp publish_or_batch(payload, opts, from, taken_at, %{batch_enabled: true} = state) do
     if delayed?(opts) do
@@ -513,11 +504,9 @@ defmodule Pulsar.Producer.Worker do
           :ok ->
             emit_message_sent(chunk_metadata, chunk_payload, sequence_id, acc_state)
 
-            new_pending =
-              Map.put(acc_state.pending_frames, sequence_id, {[from], chunk_metadata, sent_at, encoded_message})
-
-            new_state = %{acc_state | sequence_id: sequence_id, pending_frames: new_pending}
-            {:cont, {:ok, new_state}}
+            entry = %Pending{callers: [from], sent_at: sent_at, frame: encoded_message, chunk: chunk_metadata}
+            new_pending = Map.put(acc_state.pending_frames, sequence_id, entry)
+            {:cont, {:ok, %{acc_state | sequence_id: sequence_id, pending_frames: new_pending}}}
 
           {:error, reason} ->
             {:halt, {:error, reason, acc_state}}
@@ -590,26 +579,21 @@ defmodule Pulsar.Producer.Worker do
   end
 
   def handle_info({:send_receipt, %Binary.CommandSendReceipt{} = receipt}, state) do
-    new_state =
-      case Map.pop(state.pending_frames, receipt.sequence_id) do
-        # A chunk resolves nothing on its own: the message is owed the rest of its receipts.
-        {{callers, %{uuid: _} = chunk_metadata, sent_at, frame}, new_pending} ->
-          handle_chunk_receipt(receipt, callers, chunk_metadata, {sent_at, frame}, new_pending, %{
-            state
-            | send_error_backoff: 0
-          })
+    case Pending.acknowledge(state.pending_frames, receipt.sequence_id, receipt.message_id) do
+      {:ok, entry, message_id, pending} ->
+        if entry.chunk, do: emit_chunks_complete(entry.chunk, state)
+        state = %{state | pending_frames: pending, send_error_backoff: 0}
+        {:noreply, answer(state, entry.callers, {:ok, message_id})}
 
-        {{callers, _metadata, _sent_at, _frame}, new_pending} ->
-          answer(%{state | pending_frames: new_pending, send_error_backoff: 0}, callers, {:ok, receipt.message_id})
+      {:incomplete, pending} ->
+        {:noreply, %{state | pending_frames: pending, send_error_backoff: 0}}
 
-        # A chunk of a message that was given up on, which a partial send and a discarded chunk
-        # both leave behind: the entry is gone, but what reached the broker is still answered.
-        {nil, _} ->
-          Logger.debug("Received receipt for untracked sequence_id #{receipt.sequence_id}")
-          state
-      end
-
-    {:noreply, new_state}
+      # A chunk of a message that was given up on, which a partial send and a discarded chunk
+      # both leave behind: the entry is gone, but what reached the broker is still answered.
+      :error ->
+        Logger.debug("Received receipt for untracked sequence_id #{receipt.sequence_id}")
+        {:noreply, state}
+    end
   end
 
   # A sealed segment's worker keeps what the broker refused for that, to hand it back.
@@ -626,7 +610,7 @@ defmodule Pulsar.Producer.Worker do
       when code in @entry_errors do
     reply = {:error, {error.error, error.message}}
 
-    with sequence_id when is_integer(sequence_id) <- entry_holding(state.pending_frames, error.sequence_id),
+    with sequence_id when is_integer(sequence_id) <- Pending.holding(state.pending_frames, error.sequence_id),
          {:ok, _callers, new_state} <- resolve_send(state, sequence_id, reply) do
       {:noreply, new_state}
     else
@@ -812,16 +796,6 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  # The pending entry whose sequence ids hold this one: a batch's run from the one it is kept under,
-  # one for each message it carries.
-  defp entry_holding(pending_frames, sequence_id) when is_map_key(pending_frames, sequence_id), do: sequence_id
-
-  defp entry_holding(pending_frames, sequence_id) do
-    Enum.find_value(pending_frames, fn {first, {callers, _metadata, _sent_at, _frame}} ->
-      if first < sequence_id and sequence_id < first + length(callers), do: first
-    end)
-  end
-
   # A send error other than the seal's answers its caller, as it would have.
   defp collect_answers(state) do
     receive do
@@ -904,8 +878,7 @@ defmodule Pulsar.Producer.Worker do
 
     {state, resent} =
       state.pending_frames
-      |> Enum.sort()
-      |> Enum.reject(fn {_sequence_id, {_callers, metadata, _sent_at, _frame}} -> match?(%{message_id: _}, metadata) end)
+      |> Pending.unstored()
       |> Enum.reduce_while({state, 0}, &resend/2)
 
     :telemetry.execute([:pulsar, :producer, :resent], %{count: resent}, producer_metadata(state))
@@ -917,36 +890,10 @@ defmodule Pulsar.Producer.Worker do
   defp expire_overdue(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
   defp expire_overdue(state), do: expire_due_sends(state)
 
-  # A stored chunk counts as acknowledged, with no message id.
   defp settle_stored_chunks(state) do
-    stored = state.persisted_sequence_id
+    {whole, pending} = Pending.settle_chunks(state.pending_frames, state.persisted_sequence_id)
 
-    pending =
-      Map.new(state.pending_frames, fn
-        {sequence_id, {callers, %{uuid: _} = metadata, sent_at, frame}} when sequence_id <= stored ->
-          {sequence_id, {callers, Map.put_new(metadata, :message_id, nil), sent_at, frame}}
-
-        entry ->
-          entry
-      end)
-
-    settled =
-      Enum.reduce(pending, %{}, fn
-        {_sequence_id, {_callers, %{uuid: uuid, message_id: _}, _sent_at, _frame}}, settled ->
-          Map.update(settled, uuid, 1, &(&1 + 1))
-
-        _entry, settled ->
-          settled
-      end)
-
-    # One chunk of each message stored whole, by which the message is answered once.
-    whole =
-      for {sequence_id, {_callers, %{uuid: uuid, num_chunks: num_chunks}, _sent_at, _frame}} <- pending,
-          Map.get(settled, uuid) == num_chunks,
-          into: %{},
-          do: {uuid, sequence_id}
-
-    Enum.reduce(whole, %{state | pending_frames: pending}, fn {_uuid, sequence_id}, state ->
+    Enum.reduce(whole, %{state | pending_frames: pending}, fn sequence_id, state ->
       {:ok, _callers, state} = resolve_send(state, sequence_id, {:ok, :deduplicated})
       state
     end)
@@ -955,8 +902,7 @@ defmodule Pulsar.Producer.Worker do
   # A connection lost again meanwhile is reported as it goes down, and the rest is sent again once
   # the producer has registered once more. A frame the new broker refuses, such as one larger than
   # it accepts, is answered with the reason and the rest go on, so that nothing behind it waits.
-  defp resend({sequence_id, {_callers, _metadata, _sent_at, frame}}, {state, resent})
-       when is_map_key(state.pending_frames, sequence_id) do
+  defp resend({sequence_id, frame}, {state, resent}) when is_map_key(state.pending_frames, sequence_id) do
     case publish(state, frame) do
       :ok ->
         {:cont, {state, resent + 1}}
@@ -977,14 +923,10 @@ defmodule Pulsar.Producer.Worker do
   # Answered already, as a chunk of a message another chunk of which was refused.
   defp resend(_entry, acc), do: {:cont, acc}
 
-  # The chunks of one message share their caller, who is answered once.
   defp fail_pending(state, reason) do
-    pending =
-      for {_sequence_id, {callers, _metadata, _sent_at, _frame}} <- state.pending_frames, from <- callers, do: from
-
     batched = for {_message, from} <- state.batch, do: from
     waiting = for {_payload, _opts, from, _taken_at} <- Enum.reverse(state.waiting), do: from
-    callers = Enum.uniq(pending) ++ batched ++ waiting
+    callers = Pending.callers(state.pending_frames) ++ batched ++ waiting
 
     answer(clear_batch(%{state | pending_frames: %{}, waiting: []}), callers, {:error, reason})
   end
@@ -1116,7 +1058,8 @@ defmodule Pulsar.Producer.Worker do
 
         # Keyed on the first id, which is the one the receipt comes back on. It keeps the time its
         # oldest message was taken, or flushing would hand every message it carries a fresh one.
-        new_pending = Map.put(state.pending_frames, sequence_id, {callers, nil, sent_at, encoded_frame})
+        entry = %Pending{callers: callers, sent_at: sent_at, frame: encoded_frame}
+        new_pending = Map.put(state.pending_frames, sequence_id, entry)
 
         maybe_schedule_send_timeout(%{state | sequence_id: highest_sequence_id, pending_frames: new_pending})
 
@@ -1177,22 +1120,18 @@ defmodule Pulsar.Producer.Worker do
 
   # A message waiting to be batched is owed an answer too, counted from when it was taken.
   defp oldest_send(%__MODULE__{} = state) do
-    sent_ats = for {_sequence_id, {_callers, _metadata, sent_at, _frame}} <- state.pending_frames, do: sent_at
     taken_ats = for {_payload, _opts, _from, taken_at} <- state.waiting, do: taken_at
 
-    Enum.min(sent_ats ++ taken_ats ++ List.wrap(state.batch_started_at), fn -> nil end)
+    [Pending.oldest(state.pending_frames), state.batch_started_at | taken_ats]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.min(fn -> nil end)
   end
 
   defp expire_due_sends(%__MODULE__{} = state) do
     cutoff = now() - state.send_timeout
 
-    due =
-      for {sequence_id, {_callers, _metadata, sent_at, _frame}} <- state.pending_frames,
-          sent_at <= cutoff,
-          do: sequence_id
-
-    due
-    |> Enum.sort()
+    state.pending_frames
+    |> Pending.due(cutoff)
     |> Enum.reduce(state, &expire_send/2)
     |> expire_due_batch(cutoff)
     |> expire_waiting(cutoff)
@@ -1316,59 +1255,12 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp chunk_of?({_sequence_id, {_callers, %{uuid: uuid}, _sent_at, _frame}}, uuid), do: true
-  defp chunk_of?(_pending_send, _uuid), do: false
-
-  defp handle_chunk_receipt(receipt, callers, chunk_metadata, {sent_at, frame}, new_pending, state) do
-    uuid = chunk_metadata.uuid
-    num_chunks = chunk_metadata.num_chunks
-
-    updated_chunk_meta = Map.put(chunk_metadata, :message_id, receipt.message_id)
-    updated_pending = Map.put(new_pending, receipt.sequence_id, {callers, updated_chunk_meta, sent_at, frame})
-
-    chunks_with_receipts =
-      Enum.filter(updated_pending, fn {_seq_id, {_callers, meta, _sent_at, _frame}} ->
-        match?(%{uuid: ^uuid, message_id: _}, meta)
-      end)
-
-    if length(chunks_with_receipts) == num_chunks do
-      complete_chunked_message(callers, uuid, num_chunks, chunks_with_receipts, updated_pending, state)
-    else
-      %{state | pending_frames: updated_pending}
-    end
-  end
-
-  defp complete_chunked_message(callers, uuid, num_chunks, chunks_with_receipts, updated_pending, state) do
-    sorted_chunks =
-      chunks_with_receipts
-      |> Enum.sort_by(fn {_seq_id, {_callers, meta, _sent_at, _frame}} -> meta.chunk_id end)
-      |> Enum.map(fn {_seq_id, {_callers, meta, _sent_at, _frame}} -> meta.message_id end)
-
+  defp emit_chunks_complete(%{uuid: uuid, num_chunks: num_chunks}, state) do
     :telemetry.execute(
       [:pulsar, :producer, :chunk, :complete],
       %{num_chunks: num_chunks},
       Map.put(producer_metadata(state), :uuid, uuid)
     )
-
-    state = answer(state, callers, {:ok, chunked_message_id(sorted_chunks, uuid, num_chunks)})
-
-    chunk_seq_ids = Enum.map(chunks_with_receipts, fn {seq_id, _} -> seq_id end)
-    %{state | pending_frames: Map.drop(updated_pending, chunk_seq_ids)}
-  end
-
-  # A chunk the broker had stored before a reconnection was never acknowledged with a message id,
-  # so a message it belongs to is answered as one the broker discarded as already stored.
-  defp chunked_message_id(message_ids, uuid, num_chunks) do
-    if Enum.any?(message_ids, &is_nil/1) do
-      :deduplicated
-    else
-      %{
-        first_chunk_message_id: List.first(message_ids),
-        last_chunk_message_id: List.last(message_ids),
-        uuid: uuid,
-        num_chunks: num_chunks
-      }
-    end
   end
 
   defp register_with_broker(state, broker_pid) do
