@@ -61,6 +61,18 @@ defmodule Pulsar.ProtocolTest do
 
         assert base_command.type == type
         assert Map.fetch!(base_command, field) == command
+        assert encoded == BaseCommand.encode(Map.put(%BaseCommand{type: type}, field, command))
+      end
+    end
+
+    # A length takes another byte at 128, 16,384 and 2,097,152.
+    test "encodes the length of a command on either side of each varint boundary" do
+      for boundary <- [128, 16_384, 2_097_152], topic_size <- (boundary - 16)..(boundary + 8) do
+        command = %Binary.CommandLookupTopic{topic: String.duplicate("t", topic_size), request_id: 1}
+
+        <<_total_size::32, command_size::32, encoded::bytes-size(command_size)>> = Protocol.encode(command)
+
+        assert encoded == BaseCommand.encode(%BaseCommand{type: :LOOKUP, lookupTopic: command})
       end
     end
   end
