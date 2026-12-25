@@ -348,7 +348,7 @@ defmodule Pulsar.Topology.Root do
     client = Keyword.fetch!(opts, :client)
 
     # Allocated once per child specification, so restarts at either level keep the pool slot.
-    [connection_slot] = Client.allocate_connection_slots(client, 1)
+    connection_slot = Client.allocate_connection_slot(client)
 
     # The broker deduplicates by producer name and orders failover consumers by consumer name, so
     # the worker keeps the name it had when a partition could hold several.

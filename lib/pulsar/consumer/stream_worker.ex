@@ -19,7 +19,7 @@ defmodule Pulsar.Consumer.StreamWorker do
   #   controller removes it. A stopped child therefore always means its callback completed it,
   #   even to a controller that restarted in the meantime.
 
-  use GenServer
+  use GenServer, restart: :transient
 
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.Decoder
@@ -97,15 +97,6 @@ defmodule Pulsar.Consumer.StreamWorker do
         }
 
   ## Public API
-
-  def child_spec(opts) do
-    %{
-      id: __MODULE__,
-      start: {__MODULE__, :start_link, [opts]},
-      restart: :transient,
-      type: :worker
-    }
-  end
 
   @doc """
   Starts the worker of one assigned segment, waiting for its controller to confirm the

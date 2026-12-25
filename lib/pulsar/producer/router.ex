@@ -53,10 +53,6 @@ defmodule Pulsar.Producer.Router do
     {:next, 0}
   ]
 
-  def child_spec(opts) do
-    %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, restart: :permanent, type: :worker}
-  end
-
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @impl true

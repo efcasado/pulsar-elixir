@@ -49,9 +49,12 @@ defmodule Pulsar.Client do
 
   use Supervisor
 
+  import Pulsar.Backoff, only: [is_stopped: 1]
+
   alias Pulsar.Broker.Options, as: BrokerOptions
   alias Pulsar.Broker.Pool, as: BrokerPool
   alias Pulsar.Client.Bootstrap
+  alias Pulsar.Topology
 
   @schema [
             name: [
@@ -286,10 +289,7 @@ defmodule Pulsar.Client do
   def start_resource(supervisor, child_spec) do
     DynamicSupervisor.start_child(supervisor, child_spec)
   catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      {:error, :client_not_found}
-
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
+    :exit, {reason, {GenServer, :call, _call}} when is_stopped(reason) ->
       {:error, :client_not_found}
   end
 
@@ -381,15 +381,14 @@ defmodule Pulsar.Client do
   end
 
   @doc false
-  @spec allocate_connection_slots(atom(), pos_integer()) :: [non_neg_integer()]
-  def allocate_connection_slots(client_name, count) when is_integer(count) and count > 0 do
+  @spec allocate_connection_slot(atom()) :: non_neg_integer()
+  def allocate_connection_slot(client_name) do
     case client_terms(client_name) do
       %{connection_slot_counter: counter, connections_per_broker: pool_size} ->
-        last = :atomics.add_get(counter, 1, count)
-        Enum.map((last - count)..(last - 1), &rem(&1, pool_size))
+        rem(:atomics.add_get(counter, 1, 1) - 1, pool_size)
 
       _no_client ->
-        List.duplicate(0, count)
+        0
     end
   end
 
@@ -428,18 +427,8 @@ defmodule Pulsar.Client do
 
   # Normal startup and restart gaps contribute no resources to a public listing. An abnormal
   # branch exit still surfaces: unlike broker checkout, a listing has no retryable error result.
-  defp children_of(supervisor) do
-    Supervisor.which_children(supervisor)
-  catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      []
-
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
-      []
-  end
-
   defp resource_roots(supervisor) do
-    for {_id, pid, :supervisor, _modules} <- children_of(supervisor), is_pid(pid), do: pid
+    for {_id, pid, :supervisor, _modules} <- Topology.supervisor_children(supervisor), is_pid(pid), do: pid
   end
 
   @doc """
@@ -577,10 +566,7 @@ defmodule Pulsar.Client do
       Supervisor.delete_child(supervisor, child_id)
     end
   catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      {:error, :not_found}
-
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
+    :exit, {reason, {GenServer, :call, _call}} when is_stopped(reason) ->
       {:error, :not_found}
 
     :exit, {_reason, {GenServer, :call, _call}} ->

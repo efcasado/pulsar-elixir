@@ -1,7 +1,7 @@
 defmodule Pulsar.Consumer.Worker do
   @moduledoc false
 
-  use GenServer
+  use GenServer, restart: :transient
 
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.AckBuffer
@@ -109,15 +109,6 @@ defmodule Pulsar.Consumer.Worker do
         }
 
   ## Public API
-
-  def child_spec(opts) do
-    %{
-      id: __MODULE__,
-      start: {__MODULE__, :start_link, [opts]},
-      restart: :transient,
-      type: :worker
-    }
-  end
 
   @doc """
   Starts one consumer process.

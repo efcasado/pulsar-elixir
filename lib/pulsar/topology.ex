@@ -3,6 +3,8 @@ defmodule Pulsar.Topology do
 
   # Everything asked of a resource from outside it. Changing one is Root's and Controller's.
 
+  import Pulsar.Backoff, only: [is_stopped: 1]
+
   alias Pulsar.Backoff
   alias Pulsar.Client
   alias Pulsar.Consumer.Worker, as: ConsumerWorker
@@ -133,10 +135,7 @@ defmodule Pulsar.Topology do
       {:ready, shape} -> {:ok, shape}
     end
   catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      {:error, :not_ready}
-
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
+    :exit, {reason, {GenServer, :call, _call}} when is_stopped(reason) ->
       {:error, :not_ready}
   end
 
@@ -270,10 +269,7 @@ defmodule Pulsar.Topology do
   defp supervisor_children(supervisor, timeout) do
     GenServer.call(supervisor, :which_children, timeout)
   catch
-    :exit, {reason, {GenServer, :call, _call}} when reason in [:noproc, :normal, :shutdown] ->
-      []
-
-    :exit, {{:shutdown, _reason}, {GenServer, :call, _call}} ->
+    :exit, {reason, {GenServer, :call, _call}} when is_stopped(reason) ->
       []
   end
 
