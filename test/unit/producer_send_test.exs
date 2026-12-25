@@ -15,6 +15,34 @@ defmodule Pulsar.Producer.SendTest do
     %{state: ProducerState.new(broker, send_timeout: 50)}
   end
 
+  test "answers a chunked message once, at its last receipt, and reports it complete", ctx do
+    event = [:pulsar, :producer, :chunk, :complete]
+    ref = :telemetry_test.attach_event_handlers(self(), [event])
+    on_exit(fn -> :telemetry.detach(ref) end)
+    %{producer_name: name} = ctx.state
+
+    state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
+    {whole, state} = send_message(state, "a")
+    {chunked, state} = send_message(state, String.duplicate("x", 24))
+
+    state = receipt(state, 1)
+    assert_replied(whole, {:ok, message_id(1)})
+
+    state = state |> receipt(4) |> receipt(2)
+    {_pid, tag} = chunked
+    refute_received {^tag, _reply}
+    refute_received {^event, ^ref, _measurements, %{producer_name: ^name}}
+
+    state = receipt(state, 3)
+    assert_received {^tag, {:ok, %{uuid: uuid, num_chunks: 3} = message_id}}
+    assert message_id.first_chunk_message_id == message_id(2)
+    assert message_id.last_chunk_message_id == message_id(4)
+    assert_received {^event, ^ref, %{num_chunks: 3}, %{producer_name: ^name, uuid: ^uuid}}
+    refute_received {^event, ^ref, _measurements, %{producer_name: ^name}}
+    assert state.pending_messages == 0
+    assert state.pending_frames == %{}
+  end
+
   describe "a send the broker never acknowledges" do
     test "answers its caller and stops tracking it", ctx do
       {from, state} = send_message(ctx.state, "a")
@@ -136,8 +164,7 @@ defmodule Pulsar.Producer.SendTest do
       state = %{state | batch: [{%{message | taken_at: taken_at}, from}], batch_started_at: taken_at}
       {_second, state} = send_message(state, "b")
 
-      assert [{_sequence_id, {_callers, _metadata, sent_at, _frame}}] = Map.to_list(state.pending_frames)
-      assert sent_at == taken_at
+      assert [%{taken_at: ^taken_at}] = Map.values(state.pending_frames)
       assert is_nil(state.batch_started_at)
     end
 
@@ -312,5 +339,11 @@ defmodule Pulsar.Producer.SendTest do
     assert_received {^ref, ^reply}
   end
 
-  defp message_id, do: %Binary.MessageIdData{ledgerId: 7, entryId: 42, partition: -1}
+  defp receipt(state, sequence_id) do
+    receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id(sequence_id)}
+    {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+    state
+  end
+
+  defp message_id(entry_id \\ 42), do: %Binary.MessageIdData{ledgerId: 7, entryId: entry_id, partition: -1}
 end
