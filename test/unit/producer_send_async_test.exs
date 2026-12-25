@@ -125,7 +125,7 @@ defmodule Pulsar.Producer.SendAsyncTest do
     end
 
     test "refuses while the producer is still registering", ctx do
-      {ref, {:noreply, state}} = cast_with_ref(%{ctx.state | ready: false}, "a")
+      {ref, {:noreply, state}} = cast_with_ref(%{ctx.state | phase: :starting}, "a")
 
       assert_received {^ref, {:error, :not_ready}}
       assert [] == published()

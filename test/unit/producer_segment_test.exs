@@ -87,7 +87,7 @@ defmodule Pulsar.Producer.SegmentTest do
       refute_replied(kept)
       worker = self()
       assert_received {:handed_back, ^worker}
-      assert %{sealed: true, ready: false, broker_pid: nil, pending_messages: 0} = state
+      assert %{phase: :sealed, broker_pid: nil, pending_messages: 0} = state
       assert state.pending_frames == %{}
     end
 
@@ -119,7 +119,7 @@ defmodule Pulsar.Producer.SegmentTest do
       [%{metadata: %{sequence_id: sequence_id}}] = published()
       error = %Binary.CommandSendError{sequence_id: sequence_id, error: :NotAllowedError, message: "no"}
       send(self(), {:send_error, error, state.broker_pid})
-      state = %{state | broker_pid: nil, reconnecting: true}
+      state = %{state | broker_pid: nil, phase: :reconnecting}
 
       seal(state)
 
@@ -135,7 +135,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
       error = %Binary.CommandSendError{sequence_id: failed_sequence_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
-      assert %{broker_pid: nil, reconnecting: true} = state
+      assert %{broker_pid: nil, phase: :reconnecting} = state
       receipt = %Binary.CommandSendReceipt{sequence_id: stored_sequence_id, message_id: @message_id}
       send(self(), {:send_receipt, receipt})
 
@@ -171,7 +171,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
   describe "a segment's worker before it first registers" do
     setup %{state: state} do
-      %{state: %{state | ready: false, broker_pid: nil}}
+      %{state: %{state | phase: :starting, broker_pid: nil}}
     end
 
     test "publishes what it is sent once registered, numbered after the sequence ids the broker has",
@@ -271,8 +271,9 @@ defmodule Pulsar.Producer.SegmentTest do
   end
 
   defp registered(state, broker) do
-    state = %{state | broker_pid: broker, ready: true}
-    {:noreply, state, {:continue, :start_batch_timer}} = Worker.handle_continue(:monitor_broker, state)
+    {:noreply, state, {:continue, :start_batch_timer}} =
+      Worker.handle_continue({:registered, true}, %{state | broker_pid: broker})
+
     state
   end
 

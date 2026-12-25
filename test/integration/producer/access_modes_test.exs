@@ -165,7 +165,7 @@ defmodule Pulsar.Integration.AccessModesTest do
     worker_2_state = :sys.get_state(worker_2)
 
     assert String.starts_with?(worker_2_state.producer_name, "waiting-producer-2")
-    refute worker_2_state.ready
+    assert worker_2_state.phase == :starting
 
     assert {:ok, _} = Pulsar.Producer.send(root_1, "Message from first producer", client: @client)
 

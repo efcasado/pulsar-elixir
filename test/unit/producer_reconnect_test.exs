@@ -31,7 +31,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert {:noreply, state, {:continue, :register_producer}} =
                Worker.handle_info({:broker_message, close, ctx.broker}, ctx.state)
 
-      assert %{broker_pid: nil, ready: false, reconnecting: true} = state
+      assert %{broker_pid: nil, phase: :reconnecting} = state
       assert_receive {:broker_cast, {:forget_producer, id}} when id == ctx.state.producer_id
       assert_received {:disconnected, :broker_close_requested}
     end
@@ -51,7 +51,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "registers again when its connection reconnects", ctx do
       event = {:EXIT, ctx.broker, :broker_disconnected}
-      assert {:noreply, %{reconnecting: true}, {:continue, :register_producer}} = Worker.handle_info(event, ctx.state)
+      assert {:noreply, %{phase: :reconnecting}, {:continue, :register_producer}} = Worker.handle_info(event, ctx.state)
       assert_received {:disconnected, :broker_disconnected}
     end
 
@@ -61,7 +61,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = ProducerState.new(broker, broker_monitor: ref)
 
       assert_receive {:DOWN, ^ref, :process, ^broker, _reason} = down
-      assert {:noreply, %{reconnecting: true}, {:continue, :register_producer}} = Worker.handle_info(down, state)
+      assert {:noreply, %{phase: :reconnecting}, {:continue, :register_producer}} = Worker.handle_info(down, state)
     end
 
     test "keeps a send that reaches it before it hears its connection went down" do
@@ -76,7 +76,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
 
     test "ignores a connection it has already left", ctx do
-      state = %{ctx.state | broker_pid: nil, reconnecting: true}
+      state = %{ctx.state | broker_pid: nil, phase: :reconnecting}
       assert {:noreply, ^state} = Worker.handle_info({:EXIT, spawn(fn -> :ok end), :broker_disconnected}, state)
     end
   end
@@ -107,7 +107,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       assert_received {:disconnected, {:send_error, :PersistenceError}}
       refute_received {:broker_cast, {:forget_producer, _producer_id}}
-      assert %{broker_pid: nil, reconnecting: true} = state
+      assert %{broker_pid: nil, phase: :reconnecting} = state
 
       assert_receive :register_now, 1_000
 
@@ -155,7 +155,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
       send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
-      assert {:noreply, %{fenced: ^fence}} = Worker.handle_info({:retry_register, 0}, state)
+      assert {:noreply, %{phase: {:fenced, ^fence}}} = Worker.handle_info({:retry_register, 0}, state)
 
       producer_id = state.producer_id
       assert_receive {:serving, {:broker_request, %Binary.CommandCloseProducer{producer_id: ^producer_id}}}
@@ -190,7 +190,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
 
     test "from such a broker, while it is already away, changes nothing", ctx do
-      state = %{ctx.state | broker_pid: nil, reconnecting: true}
+      state = %{ctx.state | broker_pid: nil, phase: :reconnecting}
       error = %Binary.CommandSendError{sequence_id: 1, error: :PersistenceError, message: "storage down"}
 
       assert {:noreply, ^state} = Worker.handle_info({:send_error, error, ctx.broker}, state)
@@ -245,7 +245,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = registered(state, ctx.broker)
       assert [%{payload: "before", metadata: m1}, %{payload: "during", metadata: m2}] = published()
       assert m1.sequence_id < m2.sequence_id
-      refute state.reconnecting
+      assert state.phase == :ready
 
       # The broker answers what was sent again as it would have answered the first sends.
       state = receipt(state, m1.sequence_id)
@@ -265,7 +265,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_name: state.producer_name, producer_ready: true}
       {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
       assert [%{payload: "before"}] = published()
-      refute state.reconnecting
+      assert state.phase == :ready
     end
 
     test "keeps its sends and takes more when it loses its broker again while queued", ctx do
@@ -293,12 +293,12 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_receive {:broker_cast, {:forget_producer, ^producer_id}}
       assert_receive {:retry_register, _wait}, 1_000
       refute_received {^ref, _reply}
-      assert state.reconnecting
+      assert state.phase == :reconnecting
       assert state.pending_messages == 1
     end
 
     test "ignores a refusal for a queued registration it has since left", ctx do
-      state = registered(%{ctx.state | registration_request_id: 9}, ctx.broker, ready: false)
+      state = registered(%{ctx.state | registration_request_id: 9, phase: :starting}, ctx.broker, ready: false)
       state = disconnect(state, ctx.broker)
 
       dropped = %Binary.CommandError{request_id: 9, error: :ProducerFenced, message: "Fenced out"}
@@ -306,7 +306,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     end
 
     test "ignores an error for another producer's request", ctx do
-      state = %{ctx.state | registration_request_id: 9, ready: false}
+      state = %{ctx.state | registration_request_id: 9, phase: :starting}
       error = %Binary.CommandError{request_id: 10, error: :ProducerFenced, message: "Fenced out"}
 
       assert {:noreply, ^state} = Worker.handle_info({:broker_message, error}, state)
@@ -322,7 +322,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       resent = published()
       assert length(resent) == 2
       refute Enum.any?(resent, &(&1.metadata.sequence_id == first_chunk.metadata.sequence_id))
-      refute state.reconnecting
+      assert state.phase == :ready
     end
 
     test "answers a frame the new broker refuses and sends the rest" do
@@ -417,7 +417,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "answers every send with its fence once the broker has fenced it off for good", ctx do
       fenced = {:ProducerFenced, "Topic epoch has already moved. Current epoch: 1, Producer epoch: 0"}
-      state = %{ctx.state | broker_pid: nil, ready: false, fenced: fenced}
+      state = %{ctx.state | broker_pid: nil, phase: {:fenced, fenced}}
 
       {from, _state} = send_message(state, "late")
       assert_replied(from, {:error, fenced})
@@ -450,7 +450,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   describe "a producer queued for its topic for the first time" do
     setup ctx do
-      %{state: registered(%{ctx.state | registration_request_id: 9}, ctx.broker, ready: false)}
+      %{state: registered(%{ctx.state | registration_request_id: 9, phase: :starting}, ctx.broker, ready: false)}
     end
 
     test "numbers its sends after what the broker stored while it queued", %{state: state} do
@@ -518,14 +518,11 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   # Stands in for registering again on `broker`, which ends in the producer monitoring it.
   defp registered(state, broker, opts \\ []) do
-    state = %{
-      state
-      | broker_pid: broker,
-        ready: Keyword.get(opts, :ready, true),
-        persisted_sequence_id: Keyword.get(opts, :persisted, -1)
-    }
+    state = %{state | broker_pid: broker, persisted_sequence_id: Keyword.get(opts, :persisted, -1)}
 
-    {:noreply, state, {:continue, :start_batch_timer}} = Worker.handle_continue(:monitor_broker, state)
+    {:noreply, state, {:continue, :start_batch_timer}} =
+      Worker.handle_continue({:registered, Keyword.get(opts, :ready, true)}, state)
+
     state
   end
 

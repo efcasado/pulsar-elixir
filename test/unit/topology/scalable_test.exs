@@ -923,7 +923,7 @@ defmodule Pulsar.Topology.ScalableTest do
           await_hand_back(root, controller)
         end)
 
-      refute log =~ "is ready"
+      refute log =~ "Topology for #{topic} is ready"
     end
 
     test "watches again on an older layout from the same session, and keeps the newer one meanwhile" do
