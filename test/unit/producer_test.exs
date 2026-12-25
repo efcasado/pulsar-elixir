@@ -4,16 +4,29 @@ defmodule Pulsar.ProducerTest do
   alias Pulsar.Client
   alias Pulsar.Hash
   alias Pulsar.Producer
+  alias Pulsar.Producer.Worker
+  alias Pulsar.Test.Support.Utils
+  alias Pulsar.Topology
   alias Pulsar.Topology.Root
+  alias Pulsar.Topology.Routes
 
   defmodule RoutingWorker do
     @moduledoc false
     use GenServer
 
-    def start_link(partition), do: GenServer.start_link(__MODULE__, partition)
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
     @impl true
-    def init(partition), do: {:ok, partition}
+    def init(opts) do
+      partition = opts[:partition] || 0
+
+      if opts[:refuses] && :atomics.get(opts[:refuses], 1) == partition do
+        {:stop, :refused}
+      else
+        Routes.enter(opts[:routes], partition)
+        {:ok, partition}
+      end
+    end
 
     @impl true
     def handle_cast({:send_message, _message, _opts, from}, partition) do
@@ -80,12 +93,12 @@ defmodule Pulsar.ProducerTest do
       root = start_routing_topology()
       start_partitions(root, 1)
       partition = partition_supervisor(root, 0)
-      :ok = Supervisor.terminate_child(partition, {:routing_worker, 0})
+      :ok = Supervisor.terminate_child(partition, RoutingWorker)
       assert Producer.send(root, "payload") == {:error, :not_ready}
 
       task = Task.async(fn -> Producer.send(root, "payload", timeout: 5_000) end)
       refute Task.yield(task, 50)
-      {:ok, _worker} = Supervisor.restart_child(partition, {:routing_worker, 0})
+      {:ok, _worker} = Supervisor.restart_child(partition, RoutingWorker)
 
       assert Task.await(task) == {:ok, 0}
     end
@@ -94,9 +107,16 @@ defmodule Pulsar.ProducerTest do
       client = :"producer-wait-#{System.unique_integer([:positive])}"
 
       root = start_routing_topology(name: :orders, registry: Client.registry(:producers, client))
-      :erlang.trace(root, true, [:receive])
-      task = Task.async(fn -> Producer.send(:orders, "payload", client: client, timeout: 5_000) end)
-      assert_receive {:trace, ^root, :receive, {:"$gen_call", _from, :which_children}}
+
+      task =
+        Task.async(fn ->
+          receive do: (:go -> Producer.send(:orders, "payload", client: client, timeout: 5_000))
+        end)
+
+      :erlang.trace_pattern({Routes, :find, 2}, true, [])
+      :erlang.trace(task.pid, true, [:call])
+      send(task.pid, :go)
+      assert_receive {:trace, _task, :call, {Routes, :find, [^root, nil]}}
 
       Supervisor.stop(root)
       assert_receive :routing_resolution_started
@@ -107,16 +127,10 @@ defmodule Pulsar.ProducerTest do
       assert Task.await(task) == {:error, :not_found}
     end
 
-    test "is not held past it by a supervisor that does not answer" do
+    test "ends in a timeout when no worker is ever ready" do
       root = start_routing_topology()
-      start_partitions(root, 1)
 
-      for supervisor <- [partition_supervisor(root, 0), root] do
-        :sys.suspend(supervisor)
-        task = Task.async(fn -> Producer.send(root, "payload", timeout: 50) end)
-        assert Task.yield(task, 1_000) == {:ok, {:error, :timeout}}
-        :sys.resume(supervisor)
-      end
+      assert Producer.send(root, "payload", timeout: 50) == {:error, :timeout}
     end
   end
 
@@ -130,19 +144,72 @@ defmodule Pulsar.ProducerTest do
   end
 
   describe "partition routing" do
-    test "keeps the old modulus until a growing topology is contiguous" do
+    test "does not wait for a supervisor" do
       root = start_routing_topology()
+      start_partitions(root, 1)
+      for supervisor <- [partition_supervisor(root, 0), root], do: :sys.suspend(supervisor)
 
-      for index <- [0, 1, 2, 3, 5] do
-        assert {:ok, _partition} = Supervisor.start_child(root, routing_partition_spec(index))
-      end
+      task = Task.async(fn -> Producer.send(root, "payload") end)
+      assert Task.yield(task, 1_000) == {:ok, {:ok, 0}}
+    end
+
+    test "follows a worker through the restart of its supervisor, in the entry it had" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+      {_key, routes} = Process.info(root, {:dictionary, Routes})
+      entries = :ets.info(routes, :size)
+      partition = partition_supervisor(root, 0)
+
+      ref = Process.monitor(partition)
+      Process.exit(partition, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^partition, :killed}
+
+      assert Producer.send(root, "payload", timeout: 5_000) == {:ok, 0}
+      assert :ets.info(routes, :size) == entries
+
+      Supervisor.stop(root)
+      assert :ets.info(routes) == :undefined
+    end
+
+    test "finds a worker as soon as it has started" do
+      root = start_routing_topology(worker: Worker, compression: :none, startup_delay_ms: 60_000, startup_jitter_ms: 0)
+      assert Routes.find(root, nil) == {:error, :not_ready}
+
+      start_partitions(root, 1)
+      assert Routes.find(root, nil) == {:ok, Topology.partition_worker(partition_supervisor(root, 0))}
+    end
+
+    test "refuses a consumer" do
+      root = start_routing_topology(kind: :consumers)
+      start_partitions(root, 1)
+
+      assert Producer.send(root, "payload") == {:error, :not_found}
+    end
+
+    test "keeps the old modulus until every partition of a growing topology has started" do
+      refuses = :atomics.new(1, [])
+      :atomics.put(refuses, 1, 5)
+      root = start_routing_topology(refuses: refuses)
+      start_partitions(root, 4)
 
       partition_key = key_for_partition(4, 5, :murmur3_32)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
                {:ok, partition_for(partition_key, 4, :murmur3_32)}
 
-      assert {:ok, _partition} = Supervisor.start_child(root, routing_partition_spec(4))
+      controller = Utils.controller(root)
+      ref = Process.monitor(controller)
+      send(controller, :discover)
+      send(controller, {:resolve, 6})
+      assert_receive {:DOWN, ^ref, :process, ^controller, {:partition_start_failed, 5, _reason}}
+      # The poll above, then the one that the restarted controller begins with.
+      for _resolution <- 1..2, do: assert_receive(:routing_resolution_started)
+
+      assert Producer.send(root, "payload", partition_key: partition_key) ==
+               {:ok, partition_for(partition_key, 4, :murmur3_32)}
+
+      :atomics.put(refuses, 1, -1)
+      start_partitions(root, 6)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
                {:ok, partition_for(partition_key, 6, :murmur3_32)}
@@ -184,6 +251,15 @@ defmodule Pulsar.ProducerTest do
       end
     end
 
+    test "raises on a key that its hashing scheme cannot read" do
+      root = start_routing_topology(hashing_scheme: :java_string_hash)
+      start_partitions(root, 8)
+
+      assert_raise ArgumentError, ~r/must be valid UTF-8/, fn ->
+        Producer.send(root, "payload", partition_key: <<255>>)
+      end
+    end
+
     test "raises on a non-binary key rather than reporting it as a dead producer" do
       root = start_routing_topology()
       start_partitions(root, 8)
@@ -216,7 +292,7 @@ defmodule Pulsar.ProducerTest do
       send(test_pid, :routing_resolution_started)
 
       receive do
-        :finish_routing_resolution -> {:ok, 0}
+        {:resolve, partitions} -> {:ok, partitions}
       end
     end
 
@@ -231,32 +307,19 @@ defmodule Pulsar.ProducerTest do
         extra_opts
       )
 
+    {kind, opts} = Keyword.pop(opts, :kind, :producers)
+    {worker, opts} = Keyword.pop(opts, :worker, RoutingWorker)
     registration = [name: {:via, Registry, {registry, Keyword.fetch!(opts, :name)}}]
 
     root =
       start_supervised!(%{
         id: {:routing_topology, System.unique_integer([:positive])},
-        start: {Root, :start_link, [RoutingWorker, registration, :producers, opts, [resolver: resolver]]},
+        start: {Root, :start_link, [worker, registration, kind, opts, [resolver: resolver]]},
         type: :supervisor
       })
 
     assert_receive :routing_resolution_started
     root
-  end
-
-  defp routing_partition_spec(index) do
-    worker = %{
-      id: {:routing_worker, index},
-      start: {RoutingWorker, :start_link, [index]},
-      type: :worker
-    }
-
-    %{
-      id: {:partition, index},
-      start: {Supervisor, :start_link, [[worker], [strategy: :one_for_one]]},
-      restart: :permanent,
-      type: :supervisor
-    }
   end
 
   defp partition_supervisor(root, index) do
@@ -265,9 +328,10 @@ defmodule Pulsar.ProducerTest do
   end
 
   defp start_partitions(root, count) do
-    for index <- 0..(count - 1) do
-      assert {:ok, _partition} = Supervisor.start_child(root, routing_partition_spec(index))
-    end
+    controller = Utils.controller(root)
+    send(controller, {:resolve, count})
+    # Answers once the controller has added the partitions.
+    :sys.get_state(controller)
   end
 
   defp partition_for(key, partitions, scheme), do: Hash.partition(scheme, key, partitions)

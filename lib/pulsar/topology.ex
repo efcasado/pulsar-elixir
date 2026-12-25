@@ -8,7 +8,6 @@ defmodule Pulsar.Topology do
   alias Pulsar.Backoff
   alias Pulsar.Client
   alias Pulsar.Consumer.Worker, as: ConsumerWorker
-  alias Pulsar.Hash
   alias Pulsar.Producer.Worker, as: ProducerWorker
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
@@ -145,8 +144,8 @@ defmodule Pulsar.Topology do
 
   defp controller_child(children) do
     Enum.find_value(children, fn
-      {{Controller, kind, topic, scheme}, pid, :worker, [Controller]} ->
-        %{kind: kind, topic: topic, scheme: scheme, pid: pid}
+      {{Controller, kind, topic}, pid, :worker, [Controller]} ->
+        %{kind: kind, topic: topic, pid: pid}
 
       _child ->
         false
@@ -206,33 +205,6 @@ defmodule Pulsar.Topology do
     end
   end
 
-  # How a producer routes a send, from one traversal. A scalable producer sends through
-  # its router: see Pulsar.Producer.Router. Any other answers each partition's supervisor and the
-  # configured hashing scheme, for a producer that needs both to route a keyed message. It
-  # resolves only the partition it picks through partition_worker/2, so a send costs two calls
-  # whatever the partition count. The controller entry that carries the scheme also says whose
-  # root this is, so a consumer's is refused for free.
-  #
-  # Unlike partitions/1 this does not dispatch on kind/1: it assumes a topology root.
-  @spec routing(pid(), timeout()) ::
-          {:partitions, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
-          | {:router, pid() | :restarting | :undefined}
-          | {:error, :not_found}
-  def routing(root, timeout) do
-    children = supervisor_children(root, timeout)
-
-    case controller_child(children) do
-      %{kind: :producers, scheme: scheme} ->
-        case router_from(children) do
-          :none -> {:partitions, partitions_from(children), scheme}
-          router -> {:router, router}
-        end
-
-      _not_a_producer ->
-        {:error, :not_found}
-    end
-  end
-
   @spec router(pid()) :: pid() | :restarting | :undefined | :none
   def router(root), do: root |> supervisor_children() |> router_from()
 
@@ -245,17 +217,17 @@ defmodule Pulsar.Topology do
     end)
   end
 
-  @spec partition_worker(pid() | :restarting | :undefined, timeout()) :: pid() | :restarting | :undefined
-  def partition_worker(partition, timeout \\ :infinity)
+  @spec partition_worker(pid() | :restarting | :undefined) :: pid() | :restarting | :undefined
+  def partition_worker(partition), do: partition_worker(partition, :infinity)
 
-  def partition_worker(partition, timeout) when is_pid(partition) do
+  defp partition_worker(partition, timeout) when is_pid(partition) do
     case supervisor_children(partition, timeout) do
       [{_id, worker, :worker, _modules}] -> worker
       [] -> :restarting
     end
   end
 
-  def partition_worker(not_running, _timeout), do: not_running
+  defp partition_worker(not_running, _timeout), do: not_running
 
   defp partitions_from(children) do
     Enum.flat_map(children, fn

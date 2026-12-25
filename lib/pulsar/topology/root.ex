@@ -10,6 +10,7 @@ defmodule Pulsar.Topology.Root do
   alias Pulsar.Producer.Router
   alias Pulsar.Topic
   alias Pulsar.Topology.Controller
+  alias Pulsar.Topology.Routes
 
   require Logger
 
@@ -40,7 +41,7 @@ defmodule Pulsar.Topology.Root do
   @impl true
   def init({config, controller_opts}) do
     :proc_lib.set_label({__MODULE__, config.kind})
-    {config, companions} = attach_companions(config)
+    {config, companions} = config |> attach_routes() |> attach_companions()
     %{worker: worker, opts: opts} = config
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
@@ -50,7 +51,7 @@ defmodule Pulsar.Topology.Root do
     controller =
       {self(), config, controller_opts}
       |> Controller.child_spec()
-      |> Map.put(:id, {Controller, config.kind, topic, hashing_scheme_for_config(config)})
+      |> Map.put(:id, {Controller, config.kind, topic})
 
     # Before the controller, so a worker never observes the tree without them. They resolve
     # their own brokers, so none delays this root coming up.
@@ -58,6 +59,9 @@ defmodule Pulsar.Topology.Root do
 
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
+
+  defp attach_routes(%{kind: :producers} = config), do: put_in(config.opts[:routes], Routes.new())
+  defp attach_routes(config), do: config
 
   defp attach_companions(config) do
     case Keyword.pop(config.opts, :companions) do
@@ -76,15 +80,6 @@ defmodule Pulsar.Topology.Root do
 
   defp router_child(_config), do: []
 
-  # On the child id rather than in the registry, so routing reads it from the same
-  # which_children the partitions come from. Producer.send/3 takes a pid without consulting the
-  # registry, and start_link_unregistered/1 has no registry entry at all.
-  defp hashing_scheme_for_config(%{kind: :producers, opts: opts}) do
-    Keyword.get(opts, :hashing_scheme)
-  end
-
-  defp hashing_scheme_for_config(_config), do: nil
-
   @spec reconcile(pid(), non_neg_integer(), map()) ::
           {:ok, %{partition_count: non_neg_integer(), added_partitions: [non_neg_integer()]}}
           | {:error, term()}
@@ -93,6 +88,8 @@ defmodule Pulsar.Topology.Root do
 
     case reconcile_children(root, children, desired, config) do
       {:ok, partition_count, added_partitions} ->
+        # A non-partitioned topic counts zero partitions, and has one worker.
+        Routes.put_partitions(config.opts[:routes], max(partition_count, 1), config.opts[:hashing_scheme])
         {:ok, %{partition_count: partition_count, added_partitions: added_partitions}}
 
       {:error, _reason} = error ->
@@ -242,12 +239,11 @@ defmodule Pulsar.Topology.Root do
   defp partition_width(partitions), do: Enum.max(partitions) + 1
 
   defp add_missing_partitions(root, desired, existing, config) do
-    0..(desired - 1)
-    |> Enum.reject(&(&1 in existing))
-    |> Enum.sort(:desc)
-    |> Enum.reduce_while({:ok, []}, fn index, {:ok, added} ->
+    missing = Enum.reject(0..(desired - 1), &(&1 in existing))
+
+    Enum.reduce_while(missing, {:ok, missing}, fn index, added ->
       case start_partition(root, partition_child_spec(index, config)) do
-        :ok -> {:cont, {:ok, [index | added]}}
+        :ok -> {:cont, added}
         {:error, reason} -> {:halt, {:error, {:partition_start_failed, index, reason}}}
       end
     end)
