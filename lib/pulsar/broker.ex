@@ -32,7 +32,6 @@ defmodule Pulsar.Broker do
     :request_timeout,
     {:buffer, <<>>},
     {:requests, %{}},
-    {:actions, []},
     # Consumer, producer and session ids share one node-wide counter, so they never collide.
     {:registrations, %{}},
     # A subscribe stays here after its owner's registration goes, until it is answered or expires.
@@ -65,7 +64,6 @@ defmodule Pulsar.Broker do
               {GenServer.from()
                | {:scalable_leave, :gen_tcp.socket() | :ssl.sslsocket(), non_neg_integer(), non_neg_integer()}, integer()}
           },
-          actions: list(),
           registrations: %{integer() => {registration_kind(), pid(), reference()}},
           unanswered_subscribes: MapSet.t(integer()),
           supports_scalable_topics: boolean() | nil
@@ -354,24 +352,10 @@ defmodule Pulsar.Broker do
       conn_timeout: conn_timeout
     } = broker
 
-    host_charlist = String.to_charlist(host)
+    socket_opts = if mod == :gen_tcp, do: drop_ssl_opts(socket_opts), else: socket_opts
+    socket_opts = socket_opts ++ [:binary, nodelay: true, active: true, keepalive: true]
 
-    filtered_socket_opts =
-      case mod do
-        :gen_tcp -> drop_ssl_opts(socket_opts)
-        :ssl -> socket_opts
-      end
-
-    full_socket_opts =
-      filtered_socket_opts ++ [:binary, nodelay: true, active: true, keepalive: true]
-
-    result =
-      case mod do
-        :gen_tcp -> :gen_tcp.connect(host_charlist, port, full_socket_opts, conn_timeout)
-        :ssl -> :ssl.connect(host_charlist, port, full_socket_opts, conn_timeout)
-      end
-
-    case result do
+    case mod.connect(String.to_charlist(host), port, socket_opts, conn_timeout) do
       {:ok, socket} ->
         Logger.debug("Broker #{broker.name} connection succeeded")
         actions = [{:next_event, :internal, :handshake}]
@@ -418,33 +402,17 @@ defmodule Pulsar.Broker do
     {:keep_state_and_data, actions}
   end
 
-  def connected(:info, {:tcp_closed, socket}, %__MODULE__{socket: socket} = broker) do
-    pending_requests = map_size(broker.requests)
-
+  def connected(:info, {event, socket}, %__MODULE__{socket: socket} = broker) when event in [:tcp_closed, :ssl_closed] do
     Logger.error(
-      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.registrations)} registrations)"
+      "Broker #{broker.name} socket closed by remote (#{map_size(broker.requests)} pending requests, #{map_size(broker.registrations)} registrations)"
     )
 
     {:next_state, :disconnected, broker}
   end
 
-  def connected(:info, {:ssl_closed, socket}, %__MODULE__{socket: socket} = broker) do
-    pending_requests = map_size(broker.requests)
-
-    Logger.error(
-      "Broker #{broker.name} socket closed by remote (#{pending_requests} pending requests, #{map_size(broker.registrations)} registrations)"
-    )
-
-    {:next_state, :disconnected, broker}
-  end
-
-  def connected(:info, {:tcp_error, socket, reason}, %__MODULE__{socket: socket} = broker) do
-    Logger.error("Broker #{broker.name} TCP error: #{inspect(reason)}")
-    {:next_state, :disconnected, broker}
-  end
-
-  def connected(:info, {:ssl_error, socket, reason}, %__MODULE__{socket: socket} = broker) do
-    Logger.error("Broker #{broker.name} SSL error: #{inspect(reason)}")
+  def connected(:info, {event, socket, reason}, %__MODULE__{socket: socket} = broker)
+      when event in [:tcp_error, :ssl_error] do
+    Logger.error("Broker #{broker.name} socket error: #{inspect(reason)}")
     {:next_state, :disconnected, broker}
   end
 
@@ -487,15 +455,9 @@ defmodule Pulsar.Broker do
   end
 
   def connected({:timeout, :ping}, _content, broker) do
-    ping = %Binary.CommandPing{}
-
-    case send_command_internal(ping, broker) do
-      {:ok, new_broker} ->
-        actions = [{{:timeout, :ping}, broker.ping_interval, nil}]
-        {:keep_state, new_broker, actions}
-
-      {{:error, _error}, new_broker} ->
-        {:next_state, :disconnected, new_broker}
+    case send_command_internal(%Binary.CommandPing{}, broker) do
+      :ok -> {:keep_state_and_data, [{{:timeout, :ping}, broker.ping_interval, nil}]}
+      {:error, _reason} -> {:next_state, :disconnected, broker}
     end
   end
 
@@ -527,12 +489,8 @@ defmodule Pulsar.Broker do
     }
 
     case send_command_internal(connect_command, broker) do
-      {:ok, new_broker} ->
-        actions = [{{:timeout, :ping}, broker.ping_interval, nil}] ++ broker.actions
-        {:keep_state, new_broker, actions}
-
-      {{:error, _error}, new_broker} ->
-        {:next_state, :disconnected, new_broker}
+      :ok -> {:keep_state_and_data, [{{:timeout, :ping}, broker.ping_interval, nil}]}
+      {:error, _reason} -> {:next_state, :disconnected, broker}
     end
   end
 
@@ -669,20 +627,12 @@ defmodule Pulsar.Broker do
     {:keep_state, broker, actions}
   end
 
-  def connected({:call, from}, request, broker) do
-    Logger.debug("Handling request #{inspect(request)}")
-    actions = [{:reply, from, {:ok, :handled}}]
-    {:keep_state, broker, actions}
-  end
-
   ## Command Handlers
 
   defp handle_command(%Binary.CommandPing{}, broker) do
-    pong = %Binary.CommandPong{}
-
-    case send_command_internal(pong, broker) do
-      {:ok, new_broker} -> {:keep_state, new_broker}
-      {{:error, _}, new_broker} -> {:next_state, :disconnected, new_broker}
+    case send_command_internal(%Binary.CommandPong{}, broker) do
+      :ok -> :keep_state_and_data
+      {:error, _reason} -> {:next_state, :disconnected, broker}
     end
   end
 
@@ -711,16 +661,14 @@ defmodule Pulsar.Broker do
     {:keep_state, broker}
   end
 
-  defp handle_command(%Binary.CommandLookupTopicResponse{request_id: request_id} = command, broker) do
-    reply = {:ok, command}
-    new_broker = reply_to_request(broker, request_id, reply)
-    {:keep_state, new_broker}
-  end
-
-  defp handle_command(%Binary.CommandPartitionedTopicMetadataResponse{request_id: request_id} = command, broker) do
-    reply = {:ok, command}
-    new_broker = reply_to_request(broker, request_id, reply)
-    {:keep_state, new_broker}
+  defp handle_command(%module{request_id: request_id} = command, broker)
+       when module in [
+              Binary.CommandAckResponse,
+              Binary.CommandLookupTopicResponse,
+              Binary.CommandPartitionedTopicMetadataResponse,
+              Binary.CommandSuccess
+            ] do
+    {:keep_state, reply_to_request(broker, request_id, {:ok, command})}
   end
 
   # The broker can still drop a WaitForExclusive producer it has queued, as a fencing producer
@@ -736,12 +684,6 @@ defmodule Pulsar.Broker do
 
       :keep_state_and_data
     end
-  end
-
-  defp handle_command(%Binary.CommandSuccess{request_id: request_id} = success, broker) do
-    reply = {:ok, success}
-    new_broker = reply_to_request(broker, request_id, reply)
-    {:keep_state, new_broker}
   end
 
   defp handle_command({%Binary.CommandMessage{consumer_id: consumer_id} = command, rest}, broker) do
@@ -846,12 +788,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  defp handle_command(%Binary.CommandAckResponse{request_id: request_id} = command, broker) do
-    reply = {:ok, command}
-    new_broker = reply_to_request(broker, request_id, reply)
-    {:keep_state, new_broker}
-  end
-
   defp handle_command(%Binary.CommandScalableTopicUpdate{session_id: session_id} = update, broker) do
     case Map.get(broker.registrations, session_id) do
       {:layout_watch, watcher, _monitor} ->
@@ -952,15 +888,10 @@ defmodule Pulsar.Broker do
   end
 
   defp send_command_internal(command, broker) do
-    case write(broker, Pulsar.Protocol.encode(command)) do
-      :ok -> {:ok, broker}
-      {:error, reason} -> {{:error, reason}, broker}
-    end
-  rescue
-    error -> {{:error, error}, broker}
+    with {:ok, frame} <- encode(command), do: write(broker, frame)
   end
 
-  # These run in the process sending the command, not in the connection.
+  # Runs in the process sending the command, not in the connection.
   defp encode_request(command) do
     request_id = System.unique_integer([:positive, :monotonic])
     {:ok, request_id, Pulsar.Protocol.encode(%{command | request_id: request_id})}
@@ -982,25 +913,17 @@ defmodule Pulsar.Broker do
     if :binary.referenced_byte_size(rest) > @max_retained_ratio * byte_size(rest), do: :binary.copy(rest), else: rest
   end
 
-  defp write(%__MODULE__{socket_module: :gen_tcp, socket: socket}, data), do: :gen_tcp.send(socket, data)
-  defp write(%__MODULE__{socket_module: :ssl, socket: socket}, data), do: :ssl.send(socket, data)
+  defp write(%__MODULE__{socket_module: mod, socket: socket}, data), do: mod.send(socket, data)
 
   defp reply_to_request(broker, request_id, reply) do
-    case Map.get(broker.requests, request_id) do
-      nil ->
+    case Map.pop(broker.requests, request_id) do
+      {nil, _requests} ->
         Logger.warning("No requester found for request #{request_id}")
         broker
 
-      {from, _timestamp} ->
+      {{from, _timestamp}, requests} ->
         reply_to_caller(from, reply)
-        new_requests = Map.delete(broker.requests, request_id)
-        %{broker | requests: new_requests}
-
-      # Handle legacy format during transition
-      from when not is_tuple(from) ->
-        :gen_statem.reply(from, reply)
-        new_requests = Map.delete(broker.requests, request_id)
-        %{broker | requests: new_requests}
+        %{broker | requests: requests}
     end
   end
 
@@ -1013,17 +936,7 @@ defmodule Pulsar.Broker do
 
   defp close_socket(%__MODULE__{socket: nil}), do: :ok
 
-  defp close_socket(%__MODULE__{socket_module: :gen_tcp, socket: socket}) do
-    :gen_tcp.close(socket)
-  rescue
-    _ -> :ok
-  end
-
-  defp close_socket(%__MODULE__{socket_module: :ssl, socket: socket}) do
-    :ssl.close(socket)
-  rescue
-    _ -> :ok
-  end
+  defp close_socket(%__MODULE__{socket_module: mod, socket: socket}), do: mod.close(socket)
 
   defp register(broker, kind, id, pid) do
     case Map.get(broker.registrations, id) do
@@ -1066,14 +979,11 @@ defmodule Pulsar.Broker do
     timestamp = System.monotonic_time(:millisecond)
     broker = %{broker | requests: Map.put(broker.requests, request_id, {:closed, timestamp})}
 
-    case send_command_internal(close_command(kind, id, request_id), broker) do
-      {:ok, updated_broker} ->
-        updated_broker
-
-      {{:error, send_error}, updated_broker} ->
-        Logger.warning("Failed to send Close#{label(kind)} for #{kind} #{id}: #{inspect(send_error)}")
-        updated_broker
+    with {:error, reason} <- send_command_internal(close_command(kind, id, request_id), broker) do
+      Logger.warning("Failed to send Close#{label(kind)} for #{kind} #{id}: #{inspect(reason)}")
     end
+
+    broker
   end
 
   defp label(kind), do: kind |> Atom.to_string() |> String.capitalize()
@@ -1090,7 +1000,7 @@ defmodule Pulsar.Broker do
     {command, kind} = scalable_session_command(command, id)
 
     case send_command_internal(command, broker) do
-      {:ok, broker} ->
+      :ok ->
         broker = register(broker, kind, id, owner)
 
         broker =
@@ -1100,7 +1010,7 @@ defmodule Pulsar.Broker do
 
         {:keep_state, broker, [{:reply, from, {:ok, id}}]}
 
-      {{:error, _reason}, broker} ->
+      {:error, _reason} ->
         {:keep_state, broker, [{:reply, from, {:error, :disconnected}}]}
     end
   end
@@ -1169,13 +1079,10 @@ defmodule Pulsar.Broker do
   defp retry_leave?(_reason), do: true
 
   defp send_scalable_close(broker, command) do
-    case send_command_internal(command, broker) do
-      {:ok, broker} ->
-        broker
-
-      {{:error, reason}, broker} ->
-        Logger.warning("Failed to send #{inspect(command.__struct__)}: #{inspect(reason)}")
-        broker
+    with {:error, reason} <- send_command_internal(command, broker) do
+      Logger.warning("Failed to send #{inspect(command.__struct__)}: #{inspect(reason)}")
     end
+
+    broker
   end
 end
