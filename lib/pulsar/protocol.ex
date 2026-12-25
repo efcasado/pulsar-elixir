@@ -22,9 +22,9 @@ defmodule Pulsar.Protocol do
                     {type, Map.fetch!(@oneof_by_tag, tag).name_atom}
                   end)
 
-  @type_by_module (for {tag, type} <- @type_by_tag, into: %{} do
-                     {Map.fetch!(@oneof_by_tag, tag).type, type}
-                   end)
+  @tag_by_module (for {tag, _type} <- @type_by_tag, into: %{} do
+                    {Map.fetch!(@oneof_by_tag, tag).type, tag}
+                  end)
 
   @typedoc """
   Bytes read from a connection that do not yet amount to a whole frame.
@@ -45,6 +45,10 @@ defmodule Pulsar.Protocol do
 
   @magic_crc32c 0x0E01
   @magic_broker_entry_metadata 0x0E02
+
+  @type_field 1
+  @varint 0
+  @length_delimited 2
 
   @num_messages_in_batch_field 11
   # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
@@ -81,7 +85,7 @@ defmodule Pulsar.Protocol do
                        [
                          Binary.BaseCommand,
                          Binary.BrokerEntryMetadata,
-                         Binary.MessageMetadata | Map.keys(@type_by_module)
+                         Binary.MessageMetadata | Map.keys(@tag_by_module)
                        ],
                        %{}
                      )
@@ -123,13 +127,14 @@ defmodule Pulsar.Protocol do
     frame(encode_base_command(command_send), message_part(message_metadata, payload, batch?))
   end
 
-  defp encode_base_command(command) do
-    type = command_to_type(command)
+  # Encoding a BaseCommand checks a field for every command in the protocol, so the two that are set
+  # are written as unknown fields. protobuf-elixir documents how a struct stores those as private.
+  defp encode_base_command(%module{} = command) do
+    tag = Map.fetch!(@tag_by_module, module)
 
-    %Binary.BaseCommand{}
-    |> Map.put(:type, type)
-    |> Map.put(field_name_from_type(type), command)
-    |> Binary.BaseCommand.encode()
+    Empty.encode(%Empty{
+      __unknown_fields__: [{@type_field, @varint, tag}, {tag, @length_delimited, module.encode(command)}]
+    })
   end
 
   defp message_part(message_metadata, payload, batch?) do
@@ -369,14 +374,6 @@ defmodule Pulsar.Protocol do
         _value -> false
       end
     end)
-  end
-
-  defp command_to_type(%module{}) do
-    Map.fetch!(@type_by_module, module)
-  end
-
-  defp field_name_from_type(type) do
-    Map.fetch!(@field_by_type, type)
   end
 
   # An unknown type is not an error to protobuf: it keeps the raw integer.

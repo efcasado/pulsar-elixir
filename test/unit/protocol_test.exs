@@ -61,6 +61,7 @@ defmodule Pulsar.ProtocolTest do
 
         assert base_command.type == type
         assert Map.fetch!(base_command, field) == command
+        assert encoded == BaseCommand.encode(base_command)
       end
     end
   end
