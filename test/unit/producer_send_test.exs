@@ -43,6 +43,26 @@ defmodule Pulsar.Producer.SendTest do
     assert state.pending_frames == %{}
   end
 
+  test "reports a chunked message as it is split, and each chunk as it goes out", ctx do
+    start = [:pulsar, :producer, :chunk, :start]
+    sent = [:pulsar, :producer, :chunk, :sent]
+    ref = :telemetry_test.attach_event_handlers(self(), [start, sent])
+    on_exit(fn -> :telemetry.detach(ref) end)
+    %{producer_name: name} = ctx.state
+
+    state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
+    {_whole, state} = send_message(state, "a")
+    {_chunked, _state} = send_message(state, String.duplicate("x", 20))
+
+    assert_received {^start, ^ref, %{total_size: 20, num_chunks: 3, chunk_size: 8}, %{producer_name: ^name, uuid: uuid}}
+    refute_received {^start, ^ref, _measurements, %{producer_name: ^name}}
+
+    for {chunk_id, chunk_size, sequence_id} <- [{0, 8, 2}, {1, 8, 3}, {2, 4, 4}] do
+      assert_received {^sent, ^ref, %{chunk_id: ^chunk_id, chunk_size: ^chunk_size},
+                       %{producer_name: ^name, uuid: ^uuid, sequence_id: ^sequence_id}}
+    end
+  end
+
   describe "a send the broker never acknowledges" do
     test "answers its caller and stops tracking it", ctx do
       {from, state} = send_message(ctx.state, "a")

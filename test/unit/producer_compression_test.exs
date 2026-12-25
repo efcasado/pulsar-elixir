@@ -43,6 +43,21 @@ defmodule Pulsar.Producer.CompressionTest do
     end
   end
 
+  for {codec, wire} <- [lz4: :LZ4, zlib: :ZLIB, snappy: :SNAPPY] do
+    test "#{codec} sends a payload the codec's own library reads back" do
+      broker = start_supervised!({BrokerStub, self()})
+      state = ProducerState.new(broker, compression: unquote(codec), send_timeout: false)
+      payload = :binary.copy("abcdefgh", 1_024)
+
+      assert {:noreply, _state} = Worker.handle_cast({:send_message, payload, [], {self(), make_ref()}}, state)
+      assert [entry] = BrokerStub.published()
+      assert entry.metadata.compression == unquote(wire)
+      assert entry.metadata.uncompressed_size == byte_size(payload)
+      assert byte_size(entry.payload) < byte_size(payload)
+      assert decompress(unquote(codec), entry.payload, byte_size(payload)) == payload
+    end
+  end
+
   describe "zstd level" do
     test "defaults to 3 and follows a {:zstd, level: n} option" do
       for {compression, level} <- [{:zstd, 3}, {{:zstd, [level: 1]}, 1}, {{:zstd, [level: 22]}, 22}] do
@@ -69,5 +84,17 @@ defmodule Pulsar.Producer.CompressionTest do
         assert entry.payload == IO.iodata_to_binary(:zstd.compress(payload, %{compressionLevel: level}))
       end
     end
+  end
+
+  defp decompress(:zlib, payload, _size), do: :zlib.uncompress(payload)
+
+  defp decompress(:lz4, payload, size) do
+    {:ok, plain} = NimbleLZ4.decompress(payload, size)
+    plain
+  end
+
+  defp decompress(:snappy, payload, _size) do
+    {:ok, plain} = :snappyer.decompress(payload)
+    plain
   end
 end
