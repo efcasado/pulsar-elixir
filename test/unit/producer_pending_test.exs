@@ -90,7 +90,7 @@ defmodule Pulsar.Producer.PendingTest do
 
   # Past 32 keys a map no longer iterates in key order.
   test "unstored/1 and due/2 go in the order the entries went out" do
-    pending = Map.new(1..100, &{&1, entry([&1], sent_at: &1)})
+    pending = Map.new(1..100, &{&1, entry([&1], taken_at: &1)})
 
     assert Pending.unstored(pending) == Enum.map(1..100, &{&1, "frame"})
     assert Pending.due(pending, 60) == Enum.to_list(1..60)
@@ -102,8 +102,8 @@ defmodule Pulsar.Producer.PendingTest do
     assert Enum.map(0..5, &Pending.holding(pending, &1)) == [nil, 1, 1, 1, 4, nil]
   end
 
-  test "oldest/1 is the earliest time an entry was sent" do
-    assert Pending.oldest(%{1 => entry([:a], sent_at: 7), 2 => entry([:b], sent_at: 5)}) == 5
+  test "oldest/1 is the earliest time an entry was taken" do
+    assert Pending.oldest(%{1 => entry([:a], taken_at: 7), 2 => entry([:b], taken_at: 5)}) == 5
     assert Pending.oldest(%{}) == nil
   end
 
@@ -113,7 +113,7 @@ defmodule Pulsar.Producer.PendingTest do
     assert Enum.sort(Pending.callers(pending)) == [:a, :b, "m"]
   end
 
-  defp entry(callers, fields \\ []), do: struct!(%Pending{callers: callers, sent_at: 0, frame: "frame"}, fields)
+  defp entry(callers, fields \\ []), do: struct!(%Pending{callers: callers, taken_at: 0, frame: "frame"}, fields)
 
   defp chunks(uuid, sequence_ids) do
     count = Enum.count(sequence_ids)

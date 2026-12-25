@@ -4,13 +4,11 @@ defmodule Pulsar.Producer.Pending do
   # The entries a producer has published and the broker has not answered for, keyed by the sequence
   # id each went out under. A batch is one entry, kept under the first of its messages' ids. Each
   # chunk of a chunked message is an entry of its own, and all of them share the message's caller.
-  #
-  # Pulsar.Producer.Worker replies to the callers these functions return.
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
-  @enforce_keys [:callers, :sent_at, :frame]
-  defstruct [:callers, :sent_at, :frame, :chunk, :message_id, stored: false]
+  @enforce_keys [:callers, :taken_at, :frame]
+  defstruct [:callers, :taken_at, :frame, :chunk, :message_id, stored: false]
 
   @type chunk :: %{
           uuid: String.t(),
@@ -21,8 +19,8 @@ defmodule Pulsar.Producer.Pending do
 
   @type t :: %__MODULE__{
           callers: [GenServer.from()],
-          # When its oldest message was taken, which its send timeout runs from.
-          sent_at: integer(),
+          # Of its oldest message.
+          taken_at: integer(),
           # Kept so that it can be sent again after a reconnection.
           frame: iodata(),
           chunk: chunk() | nil,
@@ -138,19 +136,19 @@ defmodule Pulsar.Producer.Pending do
   end
 
   @doc """
-  The sequence ids of the entries sent at or before `cutoff`, in the order they went out.
+  The sequence ids of the entries taken at or before `cutoff`, in the order they went out.
   """
   @spec due(entries(), integer()) :: [integer()]
   def due(pending, cutoff) do
-    Enum.sort(for {sequence_id, %{sent_at: sent_at}} when sent_at <= cutoff <- pending, do: sequence_id)
+    Enum.sort(for {sequence_id, %{taken_at: taken_at}} when taken_at <= cutoff <- pending, do: sequence_id)
   end
 
   @doc """
-  When the entry waiting longest was sent.
+  When the entry waiting longest was taken.
   """
   @spec oldest(entries()) :: integer() | nil
   def oldest(pending) do
-    Enum.min(for({_sequence_id, entry} <- pending, do: entry.sent_at), fn -> nil end)
+    Enum.min(for({_sequence_id, entry} <- pending, do: entry.taken_at), fn -> nil end)
   end
 
   @doc """

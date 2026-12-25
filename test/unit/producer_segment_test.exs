@@ -22,7 +22,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
       {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
 
-      assert [%{sent_at: ^taken_at}] = Map.values(state.pending_frames)
+      assert [%{taken_at: ^taken_at}] = Map.values(state.pending_frames)
     end
 
     test "does not send what its router has already answered for running out of time", %{state: state} do

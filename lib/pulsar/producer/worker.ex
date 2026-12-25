@@ -486,7 +486,7 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp publish_messages(messages, base_metadata, from, sent_at, state) do
+  defp publish_messages(messages, base_metadata, from, taken_at, state) do
     result =
       Enum.reduce_while(messages, {:ok, state}, fn {chunk_payload, chunk_metadata}, {:ok, acc_state} ->
         sequence_id = acc_state.sequence_id + 1
@@ -504,7 +504,7 @@ defmodule Pulsar.Producer.Worker do
           :ok ->
             emit_message_sent(chunk_metadata, chunk_payload, sequence_id, acc_state)
 
-            entry = %Pending{callers: [from], sent_at: sent_at, frame: encoded_message, chunk: chunk_metadata}
+            entry = %Pending{callers: [from], taken_at: taken_at, frame: encoded_message, chunk: chunk_metadata}
             new_pending = Map.put(acc_state.pending_frames, sequence_id, entry)
             {:cont, {:ok, %{acc_state | sequence_id: sequence_id, pending_frames: new_pending}}}
 
@@ -985,7 +985,7 @@ defmodule Pulsar.Producer.Worker do
     {messages, callers} = Enum.unzip(batch)
     # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
     # held: a batch split by bucket gives each entry its own.
-    sent_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
+    taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
     messages_count = length(messages)
     [first_message | _] = messages
 
@@ -1033,7 +1033,7 @@ defmodule Pulsar.Producer.Worker do
     if too_large?(state, encoded_frame) and messages_count > 1 do
       split_batch(batch, state)
     else
-      transmit_batch(encoded_frame, callers, sent_at, sequence_id, highest_sequence_id, messages_count, state)
+      transmit_batch(encoded_frame, callers, taken_at, sequence_id, highest_sequence_id, messages_count, state)
     end
   end
 
@@ -1047,7 +1047,7 @@ defmodule Pulsar.Producer.Worker do
     publish_batch(second, state)
   end
 
-  defp transmit_batch(encoded_frame, callers, sent_at, sequence_id, highest_sequence_id, messages_count, state) do
+  defp transmit_batch(encoded_frame, callers, taken_at, sequence_id, highest_sequence_id, messages_count, state) do
     case transmit(state, encoded_frame) do
       :ok ->
         :telemetry.execute(
@@ -1058,7 +1058,7 @@ defmodule Pulsar.Producer.Worker do
 
         # Keyed on the first id, which is the one the receipt comes back on. It keeps the time its
         # oldest message was taken, or flushing would hand every message it carries a fresh one.
-        entry = %Pending{callers: callers, sent_at: sent_at, frame: encoded_frame}
+        entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
         new_pending = Map.put(state.pending_frames, sequence_id, entry)
 
         maybe_schedule_send_timeout(%{state | sequence_id: highest_sequence_id, pending_frames: new_pending})
@@ -1095,8 +1095,8 @@ defmodule Pulsar.Producer.Worker do
       nil ->
         state
 
-      sent_at ->
-        due_in = max(sent_at + state.send_timeout - now(), 0)
+      taken_at ->
+        due_in = max(taken_at + state.send_timeout - now(), 0)
         %{state | send_timeout_timer: Process.send_after(self(), :expire_sends, due_in)}
     end
   end
