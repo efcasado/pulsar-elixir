@@ -155,6 +155,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
       send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      {held, state} = send_message(state, "held")
       assert {:noreply, %{phase: {:fenced, ^fence}}} = Worker.handle_info({:retry_register, 0}, state)
 
       producer_id = state.producer_id
@@ -162,6 +163,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_receive {:serving, {:broker_cast, {:forget_producer, ^producer_id}}}
       assert_replied(stored, {:ok, message_id()})
       assert_replied(failed, {:error, fence})
+      assert_replied(held, {:error, fence})
     end
 
     test "from such a broker, which then refuses to register it, still answers what it stored", ctx do
@@ -240,7 +242,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = disconnect(state, ctx.broker)
       {second, state} = send_message(state, "during")
       assert published() == []
-      assert map_size(state.pending_frames) == 2
+      assert state.pending_messages == 2
 
       state = registered(state, ctx.broker)
       assert [%{payload: "before", metadata: m1}, %{payload: "during", metadata: m2}] = published()
@@ -266,6 +268,36 @@ defmodule Pulsar.Producer.ReconnectTest do
       {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
       assert [%{payload: "before"}] = published()
       assert state.phase == :ready
+    end
+
+    test "numbers the sends it took meanwhile after what another producer of its name stored", ctx do
+      {_from, state} = send_message(ctx.state, "before")
+      published()
+
+      state = disconnect(state, ctx.broker)
+      {_from, state} = send_message(state, "during")
+      state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
+
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 10}
+      {:noreply, _state} = Worker.handle_info({:broker_message, success}, state)
+
+      assert [
+               %{payload: "before", metadata: %{sequence_id: 1}},
+               %{payload: "during", metadata: %{sequence_id: 11}}
+             ] = published()
+    end
+
+    test "numbers a batch that came due meanwhile after what another producer of its name stored", ctx do
+      {_from, state} = send_message(%{ctx.state | batch_enabled: true}, "batched")
+      state = disconnect(state, ctx.broker)
+      {:noreply, state} = Worker.handle_info(:flush_batch, state)
+      state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
+
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 10}
+      {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
+      {:noreply, _state} = Worker.handle_info(:flush_batch, state)
+
+      assert [%{metadata: %{sequence_id: 11}}] = published()
     end
 
     test "keeps its sends and takes more when it loses its broker again while queued", ctx do
@@ -358,6 +390,19 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_frames == %{}
     end
 
+    test "reports a send it took meanwhile that ran out of time", ctx do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:pulsar, :producer, :send, :timeout]])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      %{topic: topic} = state = %{ctx.state | send_timeout: 0}
+
+      {from, state} = state |> disconnect(ctx.broker) |> send_message("during")
+      {:noreply, state} = Worker.handle_info(:expire_sends, state)
+
+      assert_replied(from, {:error, :send_timeout})
+      assert_received {[:pulsar, :producer, :send, :timeout], ^ref, %{count: 1}, %{topic: ^topic, sequence_id: nil}}
+      assert state.pending_messages == 0
+    end
+
     test "does not send again the chunks the broker had stored", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
 
@@ -385,10 +430,11 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:ok, :deduplicated})
     end
 
-    test "sends every chunk it held while queued, though another producer of its name used their ids", ctx do
+    test "sends every chunk again after it queued, though another producer of its name used their ids", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
-      state = disconnect(state, ctx.broker)
       {_from, state} = send_message(state, String.duplicate("x", 24))
+      published()
+      state = disconnect(state, ctx.broker)
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 2}

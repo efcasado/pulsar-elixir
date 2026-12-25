@@ -214,16 +214,17 @@ defmodule Pulsar.Producer.SegmentTest do
     end
 
     test "answers instead of sending what ran out of time before it registered", %{state: state, broker: broker} do
-      from = {self(), make_ref()}
-      taken_at = System.monotonic_time(:millisecond) - 2_000
+      ref = :telemetry_test.attach_event_handlers(self(), [[:pulsar, :producer, :send, :timeout]])
+      on_exit(fn -> :telemetry.detach(ref) end)
 
-      {:noreply, state} =
-        Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
+      {from, %{topic: topic} = state} = send_message(%{state | send_timeout: 1_000}, "early")
+      aged = for {payload, opts, from, taken_at} <- state.waiting, do: {payload, opts, from, taken_at - 1_000}
 
-      registered(state, broker)
+      registered(%{state | waiting: aged}, broker)
 
       assert published() == []
       assert_replied(from, {:error, :send_timeout})
+      assert_received {[:pulsar, :producer, :send, :timeout], ^ref, %{count: 1}, %{topic: ^topic, sequence_id: nil}}
     end
 
     test "leaves what it was sent unanswered when its segment is sealed", %{state: state} do
