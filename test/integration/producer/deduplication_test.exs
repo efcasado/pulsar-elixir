@@ -35,6 +35,33 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
       assert_messages_received(consumer_pid, first ++ second)
     end
 
+    @tag telemetry_listen: [[:pulsar, :producer, :opened, :stop]]
+    test "a queued producer resumes past what the holder of the same name published meanwhile", %{
+      topic: topic,
+      broker: broker
+    } do
+      {consumer_pid, topic} = setup_topic(topic, "failover")
+      standby_client = Utils.start_isolated_client(:deduplication_standby, broker)
+      opts = [name: "failover-producer", access_mode: :wait_for_exclusive]
+
+      {:ok, holder} = Pulsar.Producer.start(topic, [client: @client] ++ opts)
+      :ok = Pulsar.Producer.await_ready(holder)
+      assert_receive {:telemetry_event, %{metadata: %{topic: ^topic, success: true}}}
+
+      {:ok, standby} = Pulsar.Producer.start(topic, [client: standby_client] ++ opts)
+      assert_receive {:telemetry_event, %{metadata: %{topic: ^topic, success: true}}}, 10_000
+
+      first = Enum.map(1..5, &"holder-#{&1}")
+      for payload <- first, do: assert({:ok, %MessageIdData{}} = Pulsar.Producer.send(holder, payload))
+      :ok = Pulsar.Producer.stop(holder, client: @client)
+
+      :ok = Pulsar.Producer.await_ready(standby, timeout: 10_000)
+      second = Enum.map(1..5, &"standby-#{&1}")
+      for payload <- second, do: assert({:ok, %MessageIdData{}} = Pulsar.Producer.send(standby, payload))
+
+      assert_messages_received(consumer_pid, first ++ second)
+    end
+
     # Resuming the counter stops a producer colliding with itself, but two sharing a name, or a
     # topic whose mark rolled back, still reissue an id the broker has seen. Rewinding the
     # counter is how that is reached from a single producer.
