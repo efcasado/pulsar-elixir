@@ -268,6 +268,17 @@ defmodule Pulsar.Producer.ReconnectTest do
       refute state.reconnecting
     end
 
+    test "keeps its sends and takes more when it loses its broker again while queued", ctx do
+      {_from, state} = send_message(ctx.state, "before")
+      published()
+
+      state = state |> disconnect(ctx.broker) |> registered(ctx.broker, ready: false) |> disconnect(ctx.broker)
+      {_from, state} = send_message(state, "during")
+
+      registered(state, ctx.broker)
+      assert [%{payload: "before"}, %{payload: "during"}] = published()
+    end
+
     test "keeps its sends and asks again when the broker drops it from the queue", ctx do
       {{_pid, ref}, state} = send_message(ctx.state, "before")
       published()
@@ -374,19 +385,16 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:ok, :deduplicated})
     end
 
-    test "does not send again the chunks the broker says it had stored once it leaves the queue", ctx do
+    test "sends every chunk it held while queued, though another producer of its name used their ids", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
-      {from, state} = send_message(state, String.duplicate("x", 24))
-      last = List.last(published()).metadata.sequence_id
-
       state = disconnect(state, ctx.broker)
+      {_from, state} = send_message(state, String.duplicate("x", 24))
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
-      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: last}
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 2}
       {:noreply, _state} = Worker.handle_info({:broker_message, success}, state)
 
-      assert published() == []
-      assert_replied(from, {:ok, :deduplicated})
+      assert [1, 2, 3] = Enum.map(published(), & &1.metadata.sequence_id)
     end
 
     test "answers each chunked message stored whole once", ctx do
@@ -442,8 +450,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   describe "a producer queued for its topic for the first time" do
     setup ctx do
-      state = %{ctx.state | broker_pid: nil, ready: false, registration_request_id: 9}
-      %{state: registered(state, ctx.broker, ready: false)}
+      %{state: registered(%{ctx.state | registration_request_id: 9}, ctx.broker, ready: false)}
     end
 
     test "numbers its sends after what the broker stored while it queued", %{state: state} do
