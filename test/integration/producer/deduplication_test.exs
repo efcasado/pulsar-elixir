@@ -64,6 +64,36 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
       assert_messages_received(consumer_pid, first ++ second)
     end
 
+    @tag telemetry_listen: [[:pulsar, :producer, :opened, :stop], [:pulsar, :producer, :disconnected]]
+    test "a producer that gets its topic back stores what it took while another of its name had it", %{
+      topic: topic,
+      broker: broker
+    } do
+      {consumer_pid, topic} = setup_topic(topic, "failback")
+      opts = [name: "failback-producer", access_mode: :wait_for_exclusive]
+
+      holder_client = Utils.start_isolated_client(:failback_holder, broker)
+      {:ok, holder} = Pulsar.Producer.start(topic, [client: holder_client] ++ opts)
+      :ok = Pulsar.Producer.await_ready(holder)
+      assert_receive {:telemetry_event, %{event: [_, _, :opened, _], metadata: %{topic: ^topic, success: true}}}
+
+      standby_client = Utils.start_isolated_client(:failback_standby, broker)
+      {:ok, standby} = Pulsar.Producer.start(topic, [client: standby_client] ++ opts)
+      assert_receive {:telemetry_event, %{event: [_, _, :opened, _], metadata: %{topic: ^topic, success: true}}}, 10_000
+
+      assert {:ok, %MessageIdData{}} = Pulsar.Producer.send(holder, "holder")
+      Process.exit(worker_state(holder).broker_pid, :kill)
+      assert_receive {:telemetry_event, %{event: [_, _, :disconnected], metadata: %{topic: ^topic}}}
+      {:ok, held} = Pulsar.Producer.send_async(holder, "held")
+
+      :ok = Pulsar.Producer.await_ready(standby, timeout: 10_000)
+      assert {:ok, %MessageIdData{}} = Pulsar.Producer.send(standby, "standby")
+      :ok = Pulsar.Producer.stop(standby, client: standby_client)
+
+      assert {:ok, %MessageIdData{}} = Pulsar.Producer.await(held, 30_000)
+      assert_messages_received(consumer_pid, ["holder", "standby", "held"])
+    end
+
     # Resuming the counter stops a producer colliding with itself, but two sharing a name, or a
     # topic whose mark rolled back, still reissue an id the broker has seen. Rewinding the
     # counter is how that is reached from a single producer.
