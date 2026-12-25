@@ -4,7 +4,7 @@ defmodule Pulsar.Producer.Worker do
   use GenServer
 
   alias Pulsar.Backoff
-  alias Pulsar.Hash
+  alias Pulsar.Producer.Batch
   alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -124,7 +124,7 @@ defmodule Pulsar.Producer.Worker do
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
           batch_enabled: boolean(),
-          batch: list({map(), GenServer.from()}),
+          batch: Batch.t(),
           batched: non_neg_integer(),
           batch_bytes: non_neg_integer(),
           batch_started_at: integer() | nil,
@@ -435,7 +435,7 @@ defmodule Pulsar.Producer.Worker do
       partition_key: Keyword.get(opts, :partition_key),
       ordering_key: Keyword.get(opts, :ordering_key),
       properties: Keyword.get(opts, :properties),
-      event_time: Keyword.get(opts, :event_time),
+      event_time: opts |> Keyword.get(:event_time) |> to_timestamp(),
       taken_at: taken_at,
       size: byte_size(payload)
     }
@@ -936,104 +936,36 @@ defmodule Pulsar.Producer.Worker do
   defp do_flush_batch(state) do
     state.batch
     |> Enum.reverse()
-    |> batch_entries(builder(state))
+    |> Batch.entries(builder(state))
     |> Enum.reduce(state, &publish_batch/2)
     |> clear_batch()
   end
 
   defp clear_batch(state), do: %{state | batch: [], batched: 0, batch_bytes: 0, batch_started_at: nil}
 
-  # Grouping on the ordering key ahead of the partition key is the order the broker resolves a
-  # sticky key in, so messages bound for one consumer stay in one entry.
-  defp batch_entries(batch, :key_based), do: group_in_order(batch, &batch_key/1)
-
-  # A segment of a scalable topic keeps each entry within one entry bucket, as PIP-486 has
-  # producers do, so that the broker can dispatch a whole entry to the consumer owning its bucket.
-  # Each message's key is in one bucket, so a key's messages stay in one entry, in order.
-  defp batch_entries(batch, {:entry_buckets, splits}), do: group_in_order(batch, &bucket_of(splits, entry_hash(&1)))
-
-  defp batch_entries(batch, :default), do: [batch]
-
-  defp group_in_order(batch, group) do
-    grouped = Enum.group_by(batch, group)
-
-    batch
-    |> Enum.map(group)
-    |> Enum.uniq()
-    |> Enum.map(&Map.fetch!(grouped, &1))
-  end
-
   defp builder(%__MODULE__{segment: segment} = state) when is_integer(segment),
     do: {:entry_buckets, state.entry_bucket_splits}
 
   defp builder(state), do: state.batch_builder
 
-  defp batch_key({message, _from}), do: message.ordering_key || message.partition_key
-
-  defp entry_hash(message) do
-    case batch_key(message) do
-      nil -> 0
-      key -> Hash.entry_bucket_hash(key)
-    end
-  end
-
-  # The number of splits at or below the hash: the splits are the ascending start hashes of every
-  # bucket after the first.
-  defp bucket_of(splits, hash), do: Enum.count(splits, &(&1 <= hash))
-
   defp publish_batch(batch, state) do
-    {messages, callers} = Enum.unzip(batch)
-    # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
-    # held: a batch split by bucket gives each entry its own.
-    taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
-    messages_count = length(messages)
-    [first_message | _] = messages
-
-    # A batch spends one sequence id per message it carries, so the next one starts past the
-    # whole range. Advertising only the first repeats the ids consumers see and leaves the
-    # broker's high-water mark short of what was handed out.
-    sequence_id = state.sequence_id + 1
-    highest_sequence_id = sequence_id + messages_count - 1
+    {metadata, payload} = Batch.encode(batch, state.sequence_id + 1, base_metadata(state))
+    metadata = stamp_entry_hashes(metadata, batch, state)
 
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
-      sequence_id: sequence_id,
-      highest_sequence_id: highest_sequence_id,
-      num_messages: messages_count
+      sequence_id: metadata.sequence_id,
+      highest_sequence_id: metadata.highest_sequence_id,
+      num_messages: metadata.num_messages_in_batch
     }
 
-    single_messages_payload =
-      messages
-      |> Enum.with_index(&encode_single_message(&1, sequence_id + &2))
-      |> :erlang.iolist_to_binary()
+    compressed_payload = maybe_compress(metadata, payload, state.compression_level)
+    encoded_frame = Protocol.encode_batch(command_send, metadata, compressed_payload)
 
-    uncompressed_size = byte_size(single_messages_payload)
-
-    # Key_Shared reads the sticky key off the entry rather than the messages inside it, and
-    # invents one per entry when it finds none, scattering a key across consumers.
-    message_metadata = %Binary.MessageMetadata{
-      producer_name: state.producer_name,
-      sequence_id: sequence_id,
-      highest_sequence_id: highest_sequence_id,
-      publish_time: System.system_time(:millisecond),
-      compression: Protocol.to_compression(state.compression),
-      uncompressed_size: uncompressed_size,
-      num_messages_in_batch: messages_count,
-      partition_key: first_message.partition_key,
-      ordering_key: first_message.ordering_key,
-      schema_version: state.schema_version
-    }
-
-    message_metadata = stamp_entry_hashes(message_metadata, batch, state)
-
-    compressed_payload = maybe_compress(message_metadata, single_messages_payload, state.compression_level)
-
-    encoded_frame = Protocol.encode_batch(command_send, message_metadata, compressed_payload)
-
-    if too_large?(state, encoded_frame) and messages_count > 1 do
+    if too_large?(state, encoded_frame) and metadata.num_messages_in_batch > 1 do
       split_batch(batch, state)
     else
-      transmit_batch(encoded_frame, callers, taken_at, sequence_id, highest_sequence_id, messages_count, state)
+      transmit_batch(encoded_frame, batch, metadata, state)
     end
   end
 
@@ -1047,21 +979,25 @@ defmodule Pulsar.Producer.Worker do
     publish_batch(second, state)
   end
 
-  defp transmit_batch(encoded_frame, callers, taken_at, sequence_id, highest_sequence_id, messages_count, state) do
+  defp transmit_batch(encoded_frame, batch, metadata, state) do
+    {messages, callers} = Enum.unzip(batch)
+
     case transmit(state, encoded_frame) do
       :ok ->
         :telemetry.execute(
           [:pulsar, :producer, :batch, :published],
-          %{count: messages_count},
-          Map.put(producer_metadata(state), :sequence_id, sequence_id)
+          %{count: metadata.num_messages_in_batch},
+          Map.put(producer_metadata(state), :sequence_id, metadata.sequence_id)
         )
 
-        # Keyed on the first id, which is the one the receipt comes back on. It keeps the time its
-        # oldest message was taken, or flushing would hand every message it carries a fresh one.
+        # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
+        # held: a batch split by bucket gives each entry its own.
+        taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
         entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
-        new_pending = Map.put(state.pending_frames, sequence_id, entry)
+        # Keyed on the first id, which is the one the receipt comes back on.
+        new_pending = Map.put(state.pending_frames, metadata.sequence_id, entry)
 
-        maybe_schedule_send_timeout(%{state | sequence_id: highest_sequence_id, pending_frames: new_pending})
+        maybe_schedule_send_timeout(%{state | sequence_id: metadata.highest_sequence_id, pending_frames: new_pending})
 
       # Only this entry's callers hear about it; the ones published before it are still owed
       # their receipts.
@@ -1078,7 +1014,7 @@ defmodule Pulsar.Producer.Worker do
   # regular topic keeps the key, as a classic producer's entry does: a classic Key_Shared
   # consumer dispatches it by that.
   defp stamp_entry_hashes(metadata, batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
-    {first, last} = batch |> Enum.map(&entry_hash/1) |> Enum.min_max()
+    {first, last} = Batch.entry_hash_range(batch)
     metadata = %{metadata | entry_hash_min: first, entry_hash_max: last}
 
     if Topic.segment?(state.topic), do: %{metadata | partition_key: nil, ordering_key: nil}, else: metadata
@@ -1391,21 +1327,6 @@ defmodule Pulsar.Producer.Worker do
     compressed
   end
 
-  defp encode_single_message(message, sequence_id) do
-    single_metadata = %Binary.SingleMessageMetadata{
-      payload_size: message.size,
-      partition_key: message.partition_key,
-      ordering_key: message.ordering_key,
-      properties: Protocol.to_key_value_list(message.properties),
-      event_time: to_timestamp(message.event_time),
-      sequence_id: sequence_id
-    }
-
-    encoded_metadata = Binary.SingleMessageMetadata.encode(single_metadata)
-
-    <<byte_size(encoded_metadata)::32, encoded_metadata::binary, message.payload::binary>>
-  end
-
   defp to_timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
   defp to_timestamp(ms), do: ms
 
@@ -1448,19 +1369,25 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp build_message_metadata(payload, opts, state) do
+    %{
+      base_metadata(state)
+      | uncompressed_size: byte_size(payload),
+        partition_key: Keyword.get(opts, :partition_key),
+        ordering_key: Keyword.get(opts, :ordering_key),
+        properties: Protocol.to_key_value_list(Keyword.get(opts, :properties)),
+        event_time: to_timestamp(Keyword.get(opts, :event_time)),
+        deliver_at_time: deliver_at_time(opts)
+    }
+  end
+
+  defp base_metadata(state) do
     %Binary.MessageMetadata{
       producer_name: state.producer_name,
-      # Replaced per chunk, but not left nil: the budget below encodes this to measure it,
+      # Replaced per entry, but not left nil: the chunk budget encodes this to measure it,
       # and proto2 rejects a nil on a required field.
       sequence_id: 0,
       publish_time: System.system_time(:millisecond),
-      uncompressed_size: byte_size(payload),
       compression: Protocol.to_compression(state.compression),
-      partition_key: Keyword.get(opts, :partition_key),
-      ordering_key: Keyword.get(opts, :ordering_key),
-      properties: Protocol.to_key_value_list(Keyword.get(opts, :properties)),
-      event_time: to_timestamp(Keyword.get(opts, :event_time)),
-      deliver_at_time: deliver_at_time(opts),
       schema_version: state.schema_version
     }
   end

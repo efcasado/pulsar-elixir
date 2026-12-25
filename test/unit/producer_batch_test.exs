@@ -57,6 +57,17 @@ defmodule Pulsar.Producer.BatchTest do
       assert keys_in_batch(entry.payload) == ["tenant-1", "tenant-2"]
     end
 
+    test "leaves each message its own sequence id, event time and properties", %{state: state} do
+      state = %{state | sequence_id: 6}
+      flush(state, [[event_time: ~U[2030-01-01 00:00:00Z], properties: %{"a" => 1}], [event_time: 5]])
+
+      assert [entry] = published()
+      assert [{first, "msg-0"}, {second, "msg-1"}] = messages_in_batch(entry.payload)
+      assert {first.sequence_id, first.event_time} == {7, 1_893_456_000_000}
+      assert first.properties == [%Binary.KeyValue{key: "a", value: "1"}]
+      assert {second.sequence_id, second.event_time, second.properties} == {8, 5, []}
+    end
+
     test "carries no entry hashes for a partition", %{state: state} do
       flush(state, [[partition_key: "a"]])
 
@@ -406,7 +417,7 @@ defmodule Pulsar.Producer.BatchTest do
   defp assert_replied({_pid, ref}, reply), do: assert_received({^ref, ^reply})
   defp refute_replied({_pid, ref}), do: refute_received({^ref, _reply})
 
-  defp keys_in_batch(payload), do: Enum.map(messages_in_batch(payload), &elem(&1, 0))
+  defp keys_in_batch(payload), do: Enum.map(messages_in_batch(payload), &elem(&1, 0).partition_key)
 
   defp payloads_in_batch(payload), do: Enum.map(messages_in_batch(payload), &elem(&1, 1))
 
@@ -419,6 +430,6 @@ defmodule Pulsar.Producer.BatchTest do
     payload_size = single.payload_size
     <<payload::bytes-size(^payload_size), tail::binary>> = rest
 
-    messages_in_batch(tail, [{single.partition_key, payload} | acc])
+    messages_in_batch(tail, [{single, payload} | acc])
   end
 end
