@@ -123,11 +123,13 @@ defmodule Pulsar.Topology do
   defp worker_module(:consumers), do: ConsumerWorker
   defp worker_module(:producers), do: ProducerWorker
 
-  defp deadline(:infinity), do: :infinity
-  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
+  @spec deadline(timeout()) :: integer() | :infinity
+  def deadline(:infinity), do: :infinity
+  def deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
 
-  defp remaining(:infinity), do: :infinity
-  defp remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
+  @spec remaining(integer() | :infinity) :: timeout()
+  def remaining(:infinity), do: :infinity
+  def remaining(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
 
   defp controller_ready(controller, deadline) when is_pid(controller) do
     case GenServer.call(controller, :status, remaining(deadline)) do
@@ -207,17 +209,17 @@ defmodule Pulsar.Topology do
   # How a producer routes a send, from one traversal. A scalable producer sends through
   # its router: see Pulsar.Producer.Router. Any other answers each partition's supervisor and the
   # configured hashing scheme, for a producer that needs both to route a keyed message. It
-  # resolves only the partition it picks through partition_worker/1, so a send costs two calls
+  # resolves only the partition it picks through partition_worker/2, so a send costs two calls
   # whatever the partition count. The controller entry that carries the scheme also says whose
   # root this is, so a consumer's is refused for free.
   #
   # Unlike partitions/1 this does not dispatch on kind/1: it assumes a topology root.
-  @spec routing(pid()) ::
+  @spec routing(pid(), timeout()) ::
           {:partitions, [{non_neg_integer(), pid() | :restarting | :undefined}], Hash.scheme() | nil}
           | {:router, pid() | :restarting | :undefined}
           | {:error, :not_found}
-  def routing(root) do
-    children = supervisor_children(root)
+  def routing(root, timeout) do
+    children = supervisor_children(root, timeout)
 
     case controller_child(children) do
       %{kind: :producers, scheme: scheme} ->
@@ -243,17 +245,17 @@ defmodule Pulsar.Topology do
     end)
   end
 
-  @spec partition_worker(pid() | :restarting | :undefined) :: pid() | :restarting | :undefined
-  def partition_worker(partition), do: partition_worker(partition, :infinity)
+  @spec partition_worker(pid() | :restarting | :undefined, timeout()) :: pid() | :restarting | :undefined
+  def partition_worker(partition, timeout \\ :infinity)
 
-  defp partition_worker(partition, timeout) when is_pid(partition) do
+  def partition_worker(partition, timeout) when is_pid(partition) do
     case supervisor_children(partition, timeout) do
       [{_id, worker, :worker, _modules}] -> worker
       [] -> :restarting
     end
   end
 
-  defp partition_worker(not_running, _timeout), do: not_running
+  def partition_worker(not_running, _timeout), do: not_running
 
   defp partitions_from(children) do
     Enum.flat_map(children, fn

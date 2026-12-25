@@ -462,6 +462,9 @@ resource between registration and readiness.
 For example, publishing by name can return `{:error, :not_found}` before a declared
 producer has been registered, and `{:error, :not_ready}` while its topology is initializing.
 Applications that publish during startup or from a consumer callback should handle both.
+Given a positive, finite `:timeout`, `Pulsar.Producer.send/3` waits in the calling process for a
+worker to take the message, retrying only what was refused as not ready, and never sends again a
+message a worker has taken.
 The `await_ready/2` of `Pulsar.Consumer` and `Pulsar.Producer` provides a
 bounded wait for initial topology construction and worker initialization when an application
 needs a startup barrier. This readiness is a snapshot: broker availability and worker restarts

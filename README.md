@@ -95,18 +95,18 @@ Supervisor.start_link(children, strategy: :one_for_one)
 The client is the only thing your tree holds; consumers and producers run under it. Sets
 only known at runtime are added with `Pulsar.Consumer.start/1` and `Pulsar.Producer.start/1`.
 Resource initialization is asynchronous, so operations may temporarily return
-`{:error, :not_ready}`. Call `Pulsar.Consumer.await_ready/2` or
-`Pulsar.Producer.await_ready/2` when work must wait for topic discovery and worker
-initialization:
+`{:error, :not_ready}`. Given a positive, finite `:timeout`, `Pulsar.Producer.send/3` waits
+for the worker it needs:
+
+```elixir
+{:ok, _message_id} = Pulsar.Producer.send(:my_producer, "Hello, Pulsar!", timeout: 10_000)
+```
+
+Call `Pulsar.Consumer.await_ready/2` or `Pulsar.Producer.await_ready/2` when work must wait for
+topic discovery and every worker to initialize:
 
 ```elixir
 :ok = Pulsar.Producer.await_ready(:my_producer, timeout: 10_000)
-```
-
-Sending a message using the configured producer can be done as follows:
-
-```elixir
-Pulsar.Producer.send(:my_producer, "Hello, Pulsar!")
 ```
 
 In a script or an IEx session, start the client directly and add to it as you go:

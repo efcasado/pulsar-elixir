@@ -172,10 +172,14 @@ defmodule Pulsar.Integration.AccessModesTest do
     assert {:error, :not_ready} =
              Pulsar.Producer.send(root_2, "Message from second producer while waiting", client: @client)
 
+    waiting = Task.async(fn -> Pulsar.Producer.send(root_2, "Message sent while waiting", timeout: 30_000) end)
+    refute Task.yield(waiting, 100)
+
     ref = Process.monitor(worker_1)
     Pulsar.Producer.stop(root_1)
     assert_receive {:DOWN, ^ref, :process, ^worker_1, _reason}
 
+    assert {:ok, _} = Task.await(waiting, 30_000)
     :ok = Pulsar.Producer.await_ready(root_2)
 
     assert {:ok, _} = Pulsar.Producer.send(root_2, "Message from second producer", client: @client)
