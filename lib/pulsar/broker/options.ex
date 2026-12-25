@@ -4,6 +4,10 @@ defmodule Pulsar.Broker.Options do
   @schema [
     auth: [
       type: :keyword_list,
+      keys: [
+        type: [type: :atom, required: true, doc: "Module that provides the credentials."],
+        opts: [type: :keyword_list, default: [], doc: "Options passed to that module."]
+      ],
       default: [type: Pulsar.Auth.None, opts: []],
       doc: "Authentication configuration, as `[type: module, opts: keyword]`."
     ],

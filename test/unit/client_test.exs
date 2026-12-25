@@ -69,6 +69,14 @@ defmodule Pulsar.ClientTest do
       end
     end
 
+    test "rejects auth without a type rather than connecting unauthenticated" do
+      for auth <- [[], [opts: [client_id: "id"]]] do
+        assert_raise NimbleOptions.ValidationError, ~r/required :type option not found.*:auth/, fn ->
+          Client.start_link(name: :auth_without_type, host: "pulsar://127.0.0.1:1", auth: auth)
+        end
+      end
+    end
+
     test "rejects malformed and unsupported broker URLs" do
       for {name, url} <- [
             {:missing_scheme, "localhost:6650"},
