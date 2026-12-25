@@ -90,7 +90,8 @@ defmodule Pulsar.Producer.Options do
       doc: "Messages to collect before flushing a batch. Only used when batching."
     ],
     batch_max_bytes: [
-      type: {:or, [:pos_integer, {:in, [false, nil]}]},
+      type: {:custom, __MODULE__, :validate_limit, []},
+      type_doc: "`t:pos_integer/0`, `false` or `nil`",
       default: 131_072,
       doc: """
       Payload bytes to collect before flushing a batch, counted uncompressed, as the Java client
@@ -135,7 +136,8 @@ defmodule Pulsar.Producer.Options do
       """
     ],
     send_timeout: [
-      type: {:or, [:pos_integer, {:in, [false, nil]}]},
+      type: {:custom, __MODULE__, :validate_limit, []},
+      type_doc: "`t:pos_integer/0`, `false` or `nil`",
       default: 30_000,
       doc: """
       Milliseconds a send may wait before its caller is answered `{:error, :send_timeout}`,
@@ -148,7 +150,8 @@ defmodule Pulsar.Producer.Options do
       """
     ],
     max_pending_messages: [
-      type: {:or, [:pos_integer, {:in, [false, nil]}]},
+      type: {:custom, __MODULE__, :validate_limit, []},
+      type_doc: "`t:pos_integer/0`, `false` or `nil`",
       default: 1000,
       doc: """
       How many sends a producer will carry before refusing more with
@@ -290,6 +293,11 @@ defmodule Pulsar.Producer.Options do
   defp refuse(key, value, message) do
     {:error, %NimbleOptions.ValidationError{key: key, value: value, message: message}}
   end
+
+  @spec validate_limit(term()) :: {:ok, pos_integer() | false} | {:error, String.t()}
+  def validate_limit(limit) when limit in [false, nil], do: {:ok, false}
+  def validate_limit(limit) when is_integer(limit) and limit > 0, do: {:ok, limit}
+  def validate_limit(other), do: {:error, "expected a positive integer, false or nil, got: #{inspect(other)}"}
 
   @spec validate_compression(term()) :: {:ok, term()} | {:error, String.t()}
   def validate_compression(:zstd), do: validate_compression({:zstd, []})

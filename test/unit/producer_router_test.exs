@@ -394,7 +394,8 @@ defmodule Pulsar.Producer.RouterTest do
   end
 
   defp start_router(opts \\ []) do
-    start_supervised!({Router, Keyword.merge([topic: "topic://public/default/orders", send_timeout: 30_000], opts)})
+    defaults = [topic: "topic://public/default/orders", send_timeout: 30_000, max_pending_messages: false]
+    start_supervised!({Router, Keyword.merge(defaults, opts)})
   end
 
   defp start_segment(id \\ make_ref()) do

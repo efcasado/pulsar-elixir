@@ -206,7 +206,7 @@ defmodule Pulsar.Consumer.OptionsTest do
     test "accepts false, and nil as its alias, to disable the sweep" do
       # docs/chunking.md documented nil before the schema existed.
       assert validate!(chunk_cleanup_interval: false)[:chunk_cleanup_interval] == false
-      assert validate!(chunk_cleanup_interval: nil)[:chunk_cleanup_interval] == nil
+      assert validate!(chunk_cleanup_interval: nil)[:chunk_cleanup_interval] == false
     end
 
     test "rejects an interval that would sweep continuously" do

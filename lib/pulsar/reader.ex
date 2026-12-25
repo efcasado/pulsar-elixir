@@ -130,6 +130,15 @@ defmodule Pulsar.Reader do
     ]
   ]
 
+  @consumer_options [
+    :client,
+    :read_compacted,
+    :start_message_id,
+    :start_timestamp,
+    :startup_delay_ms,
+    :startup_jitter_ms
+  ]
+
   @doc """
   Creates a stream of messages from a Pulsar topic.
 
@@ -178,76 +187,53 @@ defmodule Pulsar.Reader do
 
     opts = validate_options!(opts)
 
-    case start_consumer(topic, Keyword.fetch!(opts, :client), opts) do
+    case start_consumer(topic, opts) do
       {:ok, state} -> state
       {:error, _reason} = error -> error
     end
   end
 
-  defp start_consumer(topic, client_name, opts) do
-    flow_permits = Keyword.fetch!(opts, :flow_permits)
-    start_position = Keyword.fetch!(opts, :start_position)
-    start_message_id = Keyword.get(opts, :start_message_id)
-    start_timestamp = Keyword.get(opts, :start_timestamp)
-    read_compacted = Keyword.fetch!(opts, :read_compacted)
-    timeout = Keyword.fetch!(opts, :timeout)
-    startup_timeout = Keyword.fetch!(opts, :startup_timeout)
-    startup_delay_ms = Keyword.fetch!(opts, :startup_delay_ms)
-    startup_jitter_ms = Keyword.fetch!(opts, :startup_jitter_ms)
-
+  defp start_consumer(topic, opts) do
     # Unique across the cluster, not just the VM: two nodes reading one topic would both
     # start counting from the same low integers, and an :exclusive subscription only seats one.
     subscription_name = "reader-#{Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)}"
     reader_ref = make_ref()
 
-    consumer_opts = [
-      client: client_name,
-      subscription_type: :exclusive,
-      durable: false,
-      initial_position: start_position,
-      read_compacted: read_compacted,
-      flow_policy: {Callback, :report_permits, [self(), reader_ref]},
-      flow_initial: flow_permits,
-      startup_delay_ms: startup_delay_ms,
-      startup_jitter_ms: startup_jitter_ms,
-      init_args: [self(), reader_ref]
-    ]
-
-    # Absent rather than nil, so they read as "not given" instead of "seek to nil".
     consumer_opts =
-      consumer_opts
-      |> maybe_put(:start_message_id, start_message_id)
-      |> maybe_put(:start_timestamp, start_timestamp)
+      opts
+      |> Keyword.take(@consumer_options)
+      |> Keyword.merge(
+        subscription_type: :exclusive,
+        durable: false,
+        initial_position: opts[:start_position],
+        flow_policy: {Callback, :report_permits, [self(), reader_ref]},
+        flow_initial: opts[:flow_permits],
+        init_args: [self(), reader_ref]
+      )
 
-    case Consumer.start(topic, subscription_name, Callback, consumer_opts) do
-      {:ok, consumer} ->
-        case build_reader_state(consumer, client_name, reader_ref, flow_permits, timeout, startup_timeout) do
-          {:ok, state} ->
-            {:ok, state}
+    with {:ok, consumer} <- Consumer.start(topic, subscription_name, Callback, consumer_opts) do
+      case build_reader_state(consumer, reader_ref, opts) do
+        {:ok, state} ->
+          {:ok, state}
 
-          {:error, _reason} = error ->
-            stop_consumer(consumer, client_name)
-            error
-        end
-
-      {:error, reason} ->
-        {:error, reason}
+        {:error, _reason} = error ->
+          stop_consumer(consumer, opts[:client])
+          error
+      end
     end
   end
 
-  defp build_reader_state(consumer, client_name, reader_ref, flow_permits, timeout, startup_timeout) do
-    startup_deadline = deadline(startup_timeout)
+  defp build_reader_state(consumer, reader_ref, opts) do
+    startup_deadline = deadline(opts[:startup_timeout])
 
     case wait_for_consumers_ready(consumer, startup_deadline) do
       {:ok, consumer_pids} ->
-        permits_by_consumer = Map.new(consumer_pids, fn pid -> {pid, flow_permits} end)
-
         state = %{
-          client: client_name,
+          client: opts[:client],
           consumer_root: consumer,
-          flow_permits: flow_permits,
-          permits_by_consumer: permits_by_consumer,
-          timeout: timeout,
+          flow_permits: opts[:flow_permits],
+          permits_by_consumer: Map.new(consumer_pids, &{&1, opts[:flow_permits]}),
+          timeout: opts[:timeout],
           reader_ref: reader_ref,
           buffer: :queue.new(),
           workers_by_topic: %{},
@@ -362,9 +348,6 @@ defmodule Pulsar.Reader do
   def stream_options_docs, do: NimbleOptions.docs(@schema)
 
   defp validate_options!(opts), do: NimbleOptions.validate!(opts, @schema)
-
-  defp maybe_put(keyword, _key, nil), do: keyword
-  defp maybe_put(keyword, key, value), do: Keyword.put(keyword, key, value)
 
   # A worker not seen before granted itself :flow_initial when it subscribed, so its window
   # starts there rather than at zero. Counting it from zero would refill a worker that is
