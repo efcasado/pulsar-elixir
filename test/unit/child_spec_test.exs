@@ -1,6 +1,9 @@
 defmodule Pulsar.ChildSpecTest do
   use ExUnit.Case, async: true
 
+  alias Pulsar.Consumer.StreamWorker
+  alias Pulsar.Producer.Router
+
   describe "Pulsar.Client.child_spec/1" do
     test "keys the id on the client's name so several clients can share a tree" do
       assert Pulsar.Client.child_spec(name: :analytics, host: "h").id == :analytics
@@ -102,9 +105,11 @@ defmodule Pulsar.ChildSpecTest do
   end
 
   describe "worker child specs" do
-    test "consumer workers are transient while producer workers remain permanent" do
+    test "consumer workers are transient while producer workers and routers remain permanent" do
       assert Pulsar.Consumer.Worker.child_spec([]).restart == :transient
+      assert StreamWorker.child_spec([]).restart == :transient
       assert Map.get(Pulsar.Producer.Worker.child_spec([]), :restart, :permanent) == :permanent
+      assert Map.get(Router.child_spec([]), :restart, :permanent) == :permanent
     end
   end
 
