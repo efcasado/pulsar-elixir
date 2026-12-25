@@ -48,7 +48,7 @@ defmodule Pulsar.Producer.Worker do
     :compression,
     :compression_level,
     {:ready, false},
-    # Lost its broker after registering, and registering again. Sends are taken meanwhile and go
+    # Lost its broker once ready, and registering again. Sends are taken meanwhile and go
     # out once it has.
     {:reconnecting, false},
     # How long it waited before registering again after the last send error that made it, which
@@ -685,7 +685,9 @@ defmodule Pulsar.Producer.Worker do
         state
         | ready: command.producer_ready,
           topic_epoch: command.topic_epoch,
-          schema_version: command.schema_version
+          schema_version: command.schema_version,
+          sequence_id: max(state.sequence_id, command.last_sequence_id),
+          persisted_sequence_id: command.last_sequence_id
       }
 
       {:noreply, state |> resume() |> release_waiting()}
@@ -858,7 +860,7 @@ defmodule Pulsar.Producer.Worker do
         broker_monitor: nil,
         registration_request_id: nil,
         ready: false,
-        reconnecting: true
+        reconnecting: state.reconnecting or state.ready
     }
 
     {:noreply, state, {:continue, :register_producer}}

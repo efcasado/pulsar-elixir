@@ -374,6 +374,21 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:ok, :deduplicated})
     end
 
+    test "does not send again the chunks the broker says it had stored once it leaves the queue", ctx do
+      state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
+      {from, state} = send_message(state, String.duplicate("x", 24))
+      last = List.last(published()).metadata.sequence_id
+
+      state = disconnect(state, ctx.broker)
+      state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
+
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: last}
+      {:noreply, _state} = Worker.handle_info({:broker_message, success}, state)
+
+      assert published() == []
+      assert_replied(from, {:ok, :deduplicated})
+    end
+
     test "answers each chunked message stored whole once", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
       {first, state} = send_message(state, String.duplicate("a", 24))
@@ -422,6 +437,31 @@ defmodule Pulsar.Producer.ReconnectTest do
       refute_received {^first, _reply}
       refute_received {^second, _reply}
       assert state.pending_messages == 2
+    end
+  end
+
+  describe "a producer queued for its topic for the first time" do
+    setup ctx do
+      state = %{ctx.state | broker_pid: nil, ready: false, registration_request_id: 9}
+      %{state: registered(state, ctx.broker, ready: false)}
+    end
+
+    test "numbers its sends after what the broker stored while it queued", %{state: state} do
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 41}
+      {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
+
+      {_from, _state} = send_message(state, "first")
+      assert [%{metadata: %{sequence_id: 42}}] = published()
+    end
+
+    test "still refuses sends once it has lost its broker and queued again", %{state: state, broker: broker} do
+      state = disconnect(state, broker)
+      {from, state} = send_message(state, "disconnected")
+      assert_replied(from, {:error, :not_ready})
+
+      state = registered(state, broker, ready: false)
+      {from, _state} = send_message(state, "queued again")
+      assert_replied(from, {:error, :not_ready})
     end
   end
 
