@@ -156,7 +156,7 @@ defmodule Pulsar.Producer do
 
   A producer that loses its broker once it has been ready, because the broker closed it, as a
   topic unload does, or because its connection went down, registers again by itself. Meanwhile it
-  keeps the messages it had sent but not had acknowledged, takes new ones, and once registered
+  keeps the messages it had sent but not had acknowledged, takes new ones, and once ready
   sends them all in the order it took them. A send can therefore take longer across a
   reconnection, but it is not failed by one. `:send_timeout` and `:max_pending_messages` still
   apply while it waits, however long the broker refuses to register it again. A producer the broker

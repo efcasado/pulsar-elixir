@@ -165,7 +165,7 @@ unload does. Its pending sends failed with `{:error, {:producer_died, reason}}`,
 counted against the client's restart budgets. In 4.0 the producer registers again in place and
 keeps those sends:
 
-- It takes new sends while it registers, and once registered sends everything it holds in the
+- It takes new sends while it registers, and once ready sends everything it holds in the
   order it took them. While it is away, only `:send_timeout` and a fence, described below, fail a
   send it holds, so with `send_timeout: false` a send waits for as long as the broker stays away.
   A caller's `:timeout` on `send/3` or `await/2` stops waiting with `{:error, :timeout}`, but the

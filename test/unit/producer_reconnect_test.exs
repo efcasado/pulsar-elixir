@@ -155,6 +155,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
       send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      {held, state} = send_message(state, "held")
       assert {:noreply, %{phase: {:fenced, ^fence}}} = Worker.handle_info({:retry_register, 0}, state)
 
       producer_id = state.producer_id
@@ -162,6 +163,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_receive {:serving, {:broker_cast, {:forget_producer, ^producer_id}}}
       assert_replied(stored, {:ok, message_id()})
       assert_replied(failed, {:error, fence})
+      assert_replied(held, {:error, fence})
     end
 
     test "from such a broker, which then refuses to register it, still answers what it stored", ctx do
@@ -388,13 +390,12 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_frames == %{}
     end
 
-    test "reports a send it took meanwhile that ran out of time" do
+    test "reports a send it took meanwhile that ran out of time", ctx do
       ref = :telemetry_test.attach_event_handlers(self(), [[:pulsar, :producer, :send, :timeout]])
       on_exit(fn -> :telemetry.detach(ref) end)
-      broker = start_supervised!({BrokerStub, self()}, id: :timeout)
-      %{topic: topic} = state = ProducerState.new(broker, client: :no_such_client, send_timeout: 0)
+      %{topic: topic} = state = %{ctx.state | send_timeout: 0}
 
-      {from, state} = state |> disconnect(broker) |> send_message("during")
+      {from, state} = state |> disconnect(ctx.broker) |> send_message("during")
       {:noreply, state} = Worker.handle_info(:expire_sends, state)
 
       assert_replied(from, {:error, :send_timeout})

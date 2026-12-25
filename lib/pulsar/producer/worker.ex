@@ -1082,17 +1082,7 @@ defmodule Pulsar.Producer.Worker do
   defp expire_waiting(state, cutoff) do
     {due, waiting} = Enum.split_with(state.waiting, fn {_payload, _opts, _from, taken_at} -> taken_at <= cutoff end)
 
-    if due != [] do
-      Logger.warning(
-        "Producer #{state.producer_name} did not register within #{state.send_timeout}ms, failing #{length(due)} caller(s)"
-      )
-
-      :telemetry.execute(
-        [:pulsar, :producer, :send, :timeout],
-        %{count: length(due)},
-        Map.put(producer_metadata(state), :sequence_id, nil)
-      )
-    end
+    if due != [], do: report_waiting_timeout(length(due), state)
 
     answer(%{state | waiting: waiting}, Enum.map(due, &elem(&1, 2)), {:error, :send_timeout})
   end
@@ -1106,9 +1096,12 @@ defmodule Pulsar.Producer.Worker do
     |> Enum.reduce(%{state | waiting: []}, fn {payload, opts, from, taken_at}, state ->
       state = %{state | pending_messages: state.pending_messages - 1}
 
-      if overdue?(state, taken_at),
-        do: refuse(state, from, :send_timeout),
-        else: do_send(payload, opts, from, taken_at, :accepted, state)
+      if overdue?(state, taken_at) do
+        report_waiting_timeout(1, state)
+        refuse(state, from, :send_timeout)
+      else
+        do_send(payload, opts, from, taken_at, :accepted, state)
+      end
     end)
   end
 
@@ -1159,6 +1152,18 @@ defmodule Pulsar.Producer.Worker do
       [:pulsar, :producer, :send, :timeout],
       %{count: count},
       Map.put(producer_metadata(state), :sequence_id, sequence_id)
+    )
+  end
+
+  defp report_waiting_timeout(count, state) do
+    Logger.warning(
+      "Producer #{state.producer_name} was not ready within #{state.send_timeout}ms, failing #{count} caller(s)"
+    )
+
+    :telemetry.execute(
+      [:pulsar, :producer, :send, :timeout],
+      %{count: count},
+      Map.put(producer_metadata(state), :sequence_id, nil)
     )
   end
 
