@@ -3,11 +3,12 @@ defmodule Pulsar.Consumer.Subscription do
 
   # How a consumer worker subscribes to its topic, partition or segment, acknowledges on it and
   # reports on it. Pulsar.Consumer.Worker and Pulsar.Consumer.StreamWorker both go through it, so
-  # the two subscribe, retry and report the same way. attempt/4 registers the calling process
-  # with the broker, so it runs in the worker.
+  # the two subscribe, retry and report the same way. subscribe/2 and attempt/3 register the calling
+  # process with the broker, so they run in the worker.
 
   alias Pulsar.Backoff
   alias Pulsar.Consumer.Ack
+  alias Pulsar.Consumer.Worker
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Schema
@@ -15,7 +16,7 @@ defmodule Pulsar.Consumer.Subscription do
 
   require Logger
 
-  @type worker :: Pulsar.Consumer.Worker.t() | Pulsar.Consumer.StreamWorker.t()
+  @type worker :: Worker.t() | Pulsar.Consumer.StreamWorker.t()
 
   @doc """
   Builds a worker of `module` from its options.
@@ -67,28 +68,22 @@ defmodule Pulsar.Consumer.Subscription do
   defp initial_position(:earliest), do: :Earliest
 
   @doc """
-  Subscribes `worker`, with `fields` set on its `command/2`, on the broker that serves its topic.
+  Subscribes `worker` as `subscribe/2` does.
 
   A failure `Pulsar.Backoff.retryable?/1` accepts is retried after a growing wait, however long it
   lasts.
 
   The broker deletes a sealed segment's topic once it is garbage collected, which can reach the
-  worker before the layout or assignment that drops the segment reaches its controller. The
-  segment is finished rather than failed, so the worker of a segment, `:segment?`, stops
-  normally and stays stopped. By default that is any worker with a segment id, except one that
+  worker before the layout that drops the segment reaches its controller. The segment is finished
+  rather than failed, so the worker of a segment stops normally and stays stopped, except one that
   reads a regular topic through an active legacy segment, which finds it missing as a classic
   consumer would.
   """
-  @spec attempt(worker(), keyword(), non_neg_integer(), keyword()) ::
+  @spec attempt(Worker.t(), keyword(), non_neg_integer()) ::
           {:ok, pid()} | {:retry, pos_integer()} | {:stop, term()}
-  def attempt(worker, fields, backoff, opts \\ []) do
+  def attempt(worker, fields, backoff) do
     with {:error, reason} <- subscribe(worker, fields) do
-      segment? =
-        Keyword.get_lazy(opts, :segment?, fn ->
-          is_integer(worker.segment) and not Map.get(worker, :regular_topic?, false)
-        end)
-
-      if segment? and topic_not_found?(reason) do
+      if is_integer(worker.segment) and not worker.regular_topic? and topic_not_found?(reason) do
         Logger.info("Segment #{worker.segment} of #{worker.base_topic} no longer exists; its consumer stops")
         {:stop, :normal}
       else
@@ -97,7 +92,11 @@ defmodule Pulsar.Consumer.Subscription do
     end
   end
 
-  defp subscribe(worker, fields) do
+  @doc """
+  Subscribes `worker`, with `fields` set on its `command/2`, on the broker that serves its topic.
+  """
+  @spec subscribe(worker(), keyword()) :: {:ok, pid()} | {:error, term()}
+  def subscribe(worker, fields) do
     with {:ok, broker_pid} <-
            Resolver.lookup_topic(worker.topic, client: worker.client, connection_slot: worker.connection_slot),
          :ok <- Pulsar.Broker.register_consumer(broker_pid, worker.consumer_id, self()),
@@ -110,9 +109,10 @@ defmodule Pulsar.Consumer.Subscription do
     :exit, reason -> {:error, {:resolver_failed, :exit, reason}}
   end
 
-  defp topic_not_found?({:lookup_failed, :TopicNotFound}), do: true
-  defp topic_not_found?({:TopicNotFound, _message}), do: true
-  defp topic_not_found?(_reason), do: false
+  @spec topic_not_found?(term()) :: boolean()
+  def topic_not_found?({:lookup_failed, :TopicNotFound}), do: true
+  def topic_not_found?({:TopicNotFound, _message}), do: true
+  def topic_not_found?(_reason), do: false
 
   @doc """
   Whether `worker` should subscribe again after `reason`, and after how long a wait, growing from

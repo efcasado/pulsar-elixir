@@ -198,6 +198,14 @@ topic deleted while one runs is created again. With `force_create_topic: false`,
 missing topic waits for it, asking again with backoff as for any refusal: see
 [Error Propagation](architecture.md#error-propagation).
 
+A stream consumer registers again when a worker finds the topic of its segment missing, so the
+same holds when its topic is deleted while it consumes one. It consumes the topic once it is
+created again, which can take up to a minute after a long absence. Until then `await_ready/2` times
+out. The new topic has a new subscription, which starts at `:initial_position`: with the default,
+`:latest`, the consumer skips what was published before it subscribed. A stream consumer with no
+running worker when its topic is deleted, because it was assigned no segment or its callbacks
+completed, does not notice, and has to be restarted.
+
 ## Migrating Regular Topics
 
 Pulsar can [migrate a regular

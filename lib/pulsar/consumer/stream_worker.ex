@@ -13,6 +13,8 @@ defmodule Pulsar.Consumer.StreamWorker do
   #
   # - A waiting worker has no subscription. A restarted one attaches only once its controller
   #   confirms the assignment, so a revoked segment is never reattached.
+  # - An active worker that finds its segment's topic gone sends {:segment_gone, self()} and keeps
+  #   trying, until it is there again or its controller, which registers again, revokes the segment.
   # - A draining worker delivers nothing more. It waits for the acknowledgements of what it
   #   delivered and their broker receipts, then closes its subscription.
   # - A released worker replies {:segment_released, self()} and stays, idle, until its
@@ -352,31 +354,33 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   ## Subscription
 
-  # A stream worker only ever holds a segment, so one whose topic is gone stops normally, and one
-  # on a legacy segment is marked as managed, even if its assignment carried no segment id. While
-  # the previous owner drains, the broker answers that the subscription is busy, as it would a
-  # lasting conflict, so both are retried alike.
+  # A stream worker only ever holds a segment, so one on a legacy segment is marked as managed,
+  # even if its assignment carried no segment id. While the previous owner drains, the broker
+  # answers that the subscription is busy, as it would a lasting conflict, so both are retried alike.
   defp attempt_subscribe(%__MODULE__{phase: :active, broker_pid: nil} = state, backoff) do
     fields = [
       keySharedMeta: bucket_dispatch(state.bucket_ranges),
       metadata: Protocol.managed_metadata(state.topic)
     ]
 
-    case Subscription.attempt(state, fields, backoff, segment?: true) do
-      {:ok, broker_pid} ->
-        {:noreply, %{state | broker_pid: broker_pid}, {:continue, :send_initial_flow}}
-
-      {:retry, wait} ->
-        Process.send_after(self(), {:retry_subscribe, wait}, wait)
-        {:noreply, state}
-
-      {:stop, reason} ->
-        {:stop, reason, state}
+    with {:error, reason} <- Subscription.subscribe(state, fields),
+         :ok <- report_gone(state, reason),
+         {:retry, wait} <- Subscription.retry_or_stop(state, reason, backoff) do
+      Process.send_after(self(), {:retry_subscribe, wait}, wait)
+      {:noreply, state}
+    else
+      {:ok, broker_pid} -> {:noreply, %{state | broker_pid: broker_pid}, {:continue, :send_initial_flow}}
+      {:stop, reason} -> {:stop, reason, state}
     end
   end
 
   # Left over from an attachment this worker gave up when its segment was revoked.
   defp attempt_subscribe(state, _backoff), do: {:noreply, state}
+
+  defp report_gone(state, reason) do
+    if Subscription.topic_not_found?(reason), do: send(state.controller, {:segment_gone, self()})
+    :ok
+  end
 
   defp bucket_dispatch([]), do: nil
 

@@ -7,6 +7,7 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   alias Pulsar.Consumer.StreamWorker
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
 
   @key_shared_buckets [%Binary.IntRange{start: 0, end: 0xFFFF}]
@@ -121,6 +122,37 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
       assert {:stop, {:stream_delivery_failed, :processing_failed}, _state} = StreamWorker.handle_info(delivery, state)
       refute_received {:handled, _payload}
       refute_received {:"$gen_cast", {:send_ack_with_receipt, _from, _request_id, _frame}}
+    end
+  end
+
+  describe "a worker whose segment's topic is gone" do
+    test "tells its controller each time it finds it missing, and keeps asking for it", %{test: client} do
+      BrokerStub.serve(client, self(),
+        requests: %{Binary.CommandSubscribe => {:error, {:TopicNotFound, "Topic does not exist"}}}
+      )
+
+      state = worker_state(client: client, connection_slot: 0, broker_pid: nil, ready: false, initial_position: :latest)
+      worker = self()
+
+      assert {:noreply, %{phase: :active, broker_pid: nil} = state} = StreamWorker.handle_info(:subscribe_now, state)
+      assert_receive {:segment_gone, ^worker}
+      assert_receive {:retry_subscribe, wait} = retry
+
+      assert {:noreply, _state} = StreamWorker.handle_info(retry, state)
+      assert_receive {:segment_gone, ^worker}
+      assert_receive {:retry_subscribe, longer} when longer > wait
+    end
+
+    test "says nothing to its controller about another refusal", %{test: client} do
+      BrokerStub.serve(client, self(),
+        requests: %{Binary.CommandSubscribe => {:error, {:ConsumerBusy, "Exclusive consumer is already connected"}}}
+      )
+
+      state = worker_state(client: client, connection_slot: 0, broker_pid: nil, ready: false, initial_position: :latest)
+
+      assert {:noreply, _state} = StreamWorker.handle_info(:subscribe_now, state)
+      assert_receive {:retry_subscribe, _wait}
+      refute_received {:segment_gone, _worker}
     end
   end
 

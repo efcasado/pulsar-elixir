@@ -613,6 +613,61 @@ defmodule Pulsar.Topology.ScalableTest do
       assert Topology.workers(root) == [worker]
     end
 
+    test "subscribes again, once, when workers report their assigned segments gone, and keeps one assigned again" do
+      old_broker = fake_broker()
+      new_broker = fake_broker()
+      test = self()
+
+      subscriber = fn _url, broker, command, :test ->
+        send(test, {:subscribed, command.consumer_name})
+        {:ok, broker, if(broker == old_broker, do: 11, else: 12)}
+      end
+
+      {root, controller} =
+        start_consumer(
+          [{:ok, old_broker, 1}, {:ok, new_broker, 2}],
+          [consumer_type: :stream, subscription_name: "orders"],
+          subscriber: subscriber
+        )
+
+      push_layout(controller, old_broker, 1, 5, [])
+      assert_receive {:subscribed, name}
+      assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^old_broker, 1}}
+      push_assignment(controller, old_broker, 11, 5, [assigned_segment(0), assigned_segment(1)])
+      %{0 => kept, 1 => replaced} = Map.new(Topology.partitions(root))
+      assert_receive {:assignment, ^kept, :assigned}
+
+      for worker <- [kept, replaced], do: send(controller, {:segment_gone, worker})
+      assert_receive {:watched, @topic, ^controller, _opts, {:ok, ^new_broker, 2}}
+      :sys.get_state(controller)
+      refute_received {:watched, @topic, ^controller, _opts, _answer}
+
+      push_layout(controller, new_broker, 2, 0, [])
+      assert_receive {:subscribed, ^name}
+      send(controller, {:segment_gone, kept})
+      push_assignment(controller, new_broker, 12, 0, [assigned_segment(0)])
+      assert_receive {:assignment, ^replaced, :revoked}
+      release(controller, replaced)
+
+      assert Topology.workers(root) == [kept]
+      refute_received {:assignment, ^kept, _status}
+      refute_received {:watched, @topic, ^controller, _opts, _answer}
+    end
+
+    test "keeps its session when the worker of a revoked segment reports it gone" do
+      broker = fake_broker()
+      {root, controller} = start_stream_consumer(broker)
+      assert_receive {:watched, @topic, ^controller, _opts, _answer}
+      push_assignment(controller, broker, @subscription_session, 0, [assigned_segment(0)])
+      [worker] = Topology.workers(root)
+      push_assignment(controller, broker, @subscription_session, 1, [])
+      assert_receive {:assignment, ^worker, :revoked}
+
+      send(controller, {:segment_gone, worker})
+      :sys.get_state(controller)
+      refute_received {:watched, @topic, ^controller, _opts, _answer}
+    end
+
     test "keeps a worker that completed stopped, until its segment is assigned in a new mode" do
       broker = fake_broker()
       {root, controller} = start_stream_consumer(broker)

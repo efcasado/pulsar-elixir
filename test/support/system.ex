@@ -208,6 +208,12 @@ defmodule Pulsar.Test.Support.System do
     :ok
   end
 
+  # Deletes the topic whether or not it has subscriptions.
+  def delete_scalable_topic("topic://" <> _ = topic) do
+    scalable_topics_admin(["delete", "--force", topic])
+    :ok
+  end
+
   def split_scalable_segment("topic://" <> _ = topic, segment_id) do
     scalable_topics_admin(["split-segment", "--segment-id", "#{segment_id}", topic])
     :ok

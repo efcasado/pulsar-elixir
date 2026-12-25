@@ -2,12 +2,16 @@ defmodule Pulsar.Test.Support.BrokerStub do
   @moduledoc """
   Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish_message/2`
   makes, and hands the frame to the test process so it can be decoded. Answers a lookup with `url/0`,
-  a producer's registration, and refuses its create. Never answers a scalable session open, as a connection
+  a consumer's or producer's registration, and refuses a producer's create. Never answers a scalable session open, as a connection
   busy past the caller's timeout.
   """
 
   use GenServer
 
+  import ExUnit.Callbacks, only: [start_supervised!: 1]
+
+  alias Pulsar.Broker.Pool
+  alias Pulsar.Client
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
@@ -25,6 +29,20 @@ defmodule Pulsar.Test.Support.BrokerStub do
   def start_link(notify_pid), do: start_link({notify_pid, []})
 
   def url, do: @url
+
+  @doc """
+  Starts `client` with a stub as its one connection, so that a worker's lookup reaches it. Returns
+  the stub.
+  """
+  def serve(client, notify_pid, opts) do
+    registry = Client.broker_registry(client)
+    start_supervised!({Registry, keys: :unique, name: registry})
+    connection = Supervisor.child_spec({__MODULE__, {notify_pid, opts}}, id: {:connection, 0})
+    pool_opts = [strategy: :one_for_one, name: {:via, Registry, {registry, @url}}]
+    pool_spec = %{id: :pool, type: :supervisor, start: {Supervisor, :start_link, [[connection], pool_opts]}}
+    [broker] = pool_spec |> start_supervised!() |> Pool.connections()
+    broker
+  end
 
   @doc """
   Every frame published so far, decoded, oldest first.
@@ -78,6 +96,8 @@ defmodule Pulsar.Test.Support.BrokerStub do
     send(state.notify_pid, {:broker_call, request})
     {:noreply, state}
   end
+
+  def handle_call({:register_consumer, _consumer_id, _pid}, _from, state), do: {:reply, :ok, state}
 
   def handle_call({:register_producer, producer_id, _pid}, _from, state) do
     send(state.notify_pid, {:broker_call, {:register_producer, producer_id}})
