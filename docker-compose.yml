@@ -28,7 +28,7 @@ x-broker: &broker
 
 services:
   broker-network:
-    image: apachepulsar/pulsar:5.0.1
+    image: apachepulsar/pulsar:5.0.2
     command: ["sleep", "infinity"]
     ports:
       - "127.0.0.1:6650:6650"
@@ -48,7 +48,7 @@ services:
       retries: 30
 
   pulsar-init:
-    image: apachepulsar/pulsar:5.0.1
+    image: apachepulsar/pulsar:5.0.2
     container_name: pulsar-init
     command:
       - bash
@@ -65,7 +65,7 @@ services:
         condition: service_healthy
 
   bookie:
-    image: apachepulsar/pulsar:5.0.1
+    image: apachepulsar/pulsar:5.0.2
     container_name: bookie
     restart: on-failure
     environment:
@@ -90,7 +90,7 @@ services:
 
   broker1:
     <<: *broker
-    image: apachepulsar/pulsar:5.0.1
+    image: apachepulsar/pulsar:5.0.2
     container_name: broker1
     environment:
       <<: *broker-environment
@@ -102,7 +102,7 @@ services:
 
   broker2:
     <<: *broker
-    image: apachepulsar/pulsar:5.0.1
+    image: apachepulsar/pulsar:5.0.2
     container_name: broker2
     environment:
       <<: *broker-environment

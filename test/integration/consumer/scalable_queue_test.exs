@@ -77,7 +77,6 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
              }
     end
 
-    @tag skip: "needs apache/pulsar#27688, which the test cluster's Pulsar 5.0.1 lacks"
     test "reads the segments of a split from their start, even at :latest", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-split-latest", "topic")
       lower_segment = System.topic(namespace, "scalable-queue-split-latest/0000-7fff-1", "segment")
@@ -97,7 +96,6 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       assert received |> Map.values() |> List.flatten() |> Enum.sort() == @payloads
     end
 
-    @tag skip: "needs apache/pulsar#27688, which the test cluster's Pulsar 5.0.1 lacks"
     test "reads the segments a split created while no consumer ran, even at :latest", %{namespace: namespace} do
       topic = System.topic(namespace, "scalable-queue-split-stopped", "topic")
       sealed_segment = System.topic(namespace, "scalable-queue-split-stopped/0000-ffff-0", "segment")

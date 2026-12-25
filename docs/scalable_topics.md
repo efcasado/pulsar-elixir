@@ -180,9 +180,9 @@ every handoff to finish, and returns `{:error, :timeout}` when the caller's wait
 `:initial_position` only decides where the subscription starts on segments it has no cursor on
 yet. A subscription resumes from its cursor on every segment that has one, including the segments
 a split or merge creates: the broker creates the subscription on them, at their start, before they
-take any message, whether or not a consumer of it is running. This requires the
-[broker fix for successor cursors](https://github.com/apache/pulsar/pull/27688), which Pulsar 5.0.1
-lacks. There, a successor without a cursor starts at the tail with `:latest` and at the beginning
+take any message, whether or not a consumer of it is running. This requires Pulsar 5.0.2 or later,
+which has the [broker fix for successor cursors](https://github.com/apache/pulsar/pull/27688). On an
+earlier broker, a successor without a cursor starts at the tail with `:latest` and at the beginning
 with `:earliest`.
 
 `:start_timestamp` is a seek, as on any other topic: each segment's consumer moves the
@@ -268,7 +268,7 @@ nothing from the new segments until every message delivered from every legacy se
 acknowledged. Each new segment takes keys from every partition, so a key's messages keep their
 order across the migration.
 
-As of Pulsar 5.0.1, the migration does not create the subscription on the new segments, even when
+As of Pulsar 5.0.2, the migration does not create the subscription on the new segments, even when
 it exists on the regular topic, and a consumer creates it only when it starts on them. With
 `initial_position: :latest`, the subscription then starts at their tail and skips what was
 published to them before. Where the broker does not create subscriptions automatically, a queue
