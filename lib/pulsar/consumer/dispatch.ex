@@ -60,14 +60,8 @@ defmodule Pulsar.Consumer.Dispatch do
 
       # Kept for callback compatibility: these notifications used the GenServer-style result
       # before {:ok, state} made their notification-only role explicit.
-      {:noreply, callback_state} ->
-        {:noreply, %{worker | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
-
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{worker | callback_state: callback_state}}
+      result ->
+        noreply(result, worker)
     end
   end
 
@@ -78,16 +72,7 @@ defmodule Pulsar.Consumer.Dispatch do
   def handle_info(_message, %{ready: false} = worker), do: {:noreply, worker}
 
   def handle_info(message, worker) do
-    case worker.callback_module.handle_info(message, worker.callback_state) do
-      {:noreply, callback_state} ->
-        {:noreply, %{worker | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
-
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{worker | callback_state: callback_state}}
-    end
+    message |> worker.callback_module.handle_info(worker.callback_state) |> noreply(worker)
   end
 
   @doc """
@@ -95,16 +80,7 @@ defmodule Pulsar.Consumer.Dispatch do
   """
   @spec continue(term(), worker()) :: noreply()
   def continue(term, worker) do
-    case worker.callback_module.handle_continue(term, worker.callback_state) do
-      {:noreply, callback_state} ->
-        {:noreply, %{worker | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
-
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{worker | callback_state: callback_state}}
-    end
+    term |> worker.callback_module.handle_continue(worker.callback_state) |> noreply(worker)
   end
 
   @doc """
@@ -121,17 +97,11 @@ defmodule Pulsar.Consumer.Dispatch do
       {:reply, reply, callback_state, timeout_or_hibernate} ->
         {:reply, reply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
 
-      {:noreply, callback_state} ->
-        {:noreply, %{worker | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
-
       {:stop, reason, reply, callback_state} ->
         {:stop, reason, reply, %{worker | callback_state: callback_state}}
 
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{worker | callback_state: callback_state}}
+      result ->
+        noreply(result, worker)
     end
   end
 
@@ -142,16 +112,7 @@ defmodule Pulsar.Consumer.Dispatch do
   def handle_cast(_request, %{ready: false} = worker), do: {:noreply, worker}
 
   def handle_cast(request, worker) do
-    case worker.callback_module.handle_cast(request, worker.callback_state) do
-      {:noreply, callback_state} ->
-        {:noreply, %{worker | callback_state: callback_state}}
-
-      {:noreply, callback_state, timeout_or_hibernate} ->
-        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
-
-      {:stop, reason, callback_state} ->
-        {:stop, reason, %{worker | callback_state: callback_state}}
-    end
+    request |> worker.callback_module.handle_cast(worker.callback_state) |> noreply(worker)
   end
 
   @doc """
@@ -169,6 +130,19 @@ defmodule Pulsar.Consumer.Dispatch do
     end
 
     %{worker | ready: false}
+  end
+
+  defp noreply(result, worker) do
+    case result do
+      {:noreply, callback_state} ->
+        {:noreply, %{worker | callback_state: callback_state}}
+
+      {:noreply, callback_state, timeout_or_hibernate} ->
+        {:noreply, %{worker | callback_state: callback_state}, wrap_continue(timeout_or_hibernate)}
+
+      {:stop, reason, callback_state} ->
+        {:stop, reason, %{worker | callback_state: callback_state}}
+    end
   end
 
   defp wrap_continue({:continue, term}), do: {:continue, {:callback, term}}

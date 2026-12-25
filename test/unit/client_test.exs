@@ -668,8 +668,7 @@ defmodule Pulsar.ClientTest do
       client = :round_robin_slots
       start_supervised!({Client, name: client, host: "pulsar://127.0.0.1:1", connections_per_broker: 3})
 
-      assert Client.allocate_connection_slots(client, 5) == [0, 1, 2, 0, 1]
-      assert Client.allocate_connection_slots(client, 2) == [2, 0]
+      assert for(_worker <- 1..7, do: Client.allocate_connection_slot(client)) == [0, 1, 2, 0, 1, 2, 0]
     end
 
     test "stopping a broker URL removes its entire pool" do

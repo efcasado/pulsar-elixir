@@ -80,6 +80,14 @@ defmodule Pulsar.Backoff do
   def log_level(_wait), do: :warning
 
   @doc """
+  Whether a call that exited with `reason` found its server not running, or shut down before it
+  answered.
+  """
+  defguard is_stopped(reason)
+           when reason in [:noproc, :normal, :shutdown] or
+                  (is_tuple(reason) and tuple_size(reason) == 2 and elem(reason, 0) == :shutdown)
+
+  @doc """
   Whether to try `reason` again. A broker's refusal is retried for as long as it lasts, whatever
   its reason: a misconfiguration is fixed outside the application, and restarting into it again
   only loads the broker. Only a failure of this library's own code is not.
@@ -96,10 +104,7 @@ defmodule Pulsar.Backoff do
   # Keep the call context in the match so an arbitrary resolver exit with the same atom remains
   # a programming failure rather than an infinite retry.
   defp retryable_resolver_exit?({reason, {server, :call, _args}})
-       when reason in [:noproc, :normal, :shutdown, :timeout] and server in [:gen_statem, GenServer], do: true
-
-  defp retryable_resolver_exit?({{:shutdown, _reason}, {server, :call, _args}}) when server in [:gen_statem, GenServer],
-    do: true
+       when (is_stopped(reason) or reason == :timeout) and server in [:gen_statem, GenServer], do: true
 
   defp retryable_resolver_exit?(_reason), do: false
 end
