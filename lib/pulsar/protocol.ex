@@ -22,9 +22,12 @@ defmodule Pulsar.Protocol do
                     {type, Map.fetch!(@oneof_by_tag, tag).name_atom}
                   end)
 
-  @tag_by_module (for {tag, _type} <- @type_by_tag, into: %{} do
-                    {Map.fetch!(@oneof_by_tag, tag).type, tag}
-                  end)
+  # What a BaseCommand holding a command puts on the wire before the command's length.
+  @envelope_by_module (for {tag, type} <- @type_by_tag, into: %{} do
+                         field = Map.fetch!(@oneof_by_tag, tag)
+                         encoded_type = Binary.BaseCommand.encode(%Binary.BaseCommand{type: type})
+                         {field.type, encoded_type <> IO.iodata_to_binary(field.encoded_fnum)}
+                       end)
 
   @typedoc """
   Bytes read from a connection that do not yet amount to a whole frame.
@@ -45,10 +48,6 @@ defmodule Pulsar.Protocol do
 
   @magic_crc32c 0x0E01
   @magic_broker_entry_metadata 0x0E02
-
-  @type_field 1
-  @varint 0
-  @length_delimited 2
 
   @num_messages_in_batch_field 11
   # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
@@ -85,7 +84,7 @@ defmodule Pulsar.Protocol do
                        [
                          Binary.BaseCommand,
                          Binary.BrokerEntryMetadata,
-                         Binary.MessageMetadata | Map.keys(@tag_by_module)
+                         Binary.MessageMetadata | Map.keys(@envelope_by_module)
                        ],
                        %{}
                      )
@@ -127,15 +126,15 @@ defmodule Pulsar.Protocol do
     frame(encode_base_command(command_send), message_part(message_metadata, payload, batch?))
   end
 
-  # Encoding a BaseCommand checks a field for every command in the protocol, so the two that are set
-  # are written as unknown fields. protobuf-elixir documents how a struct stores those as private.
+  # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the protocol.
   defp encode_base_command(%module{} = command) do
-    tag = Map.fetch!(@tag_by_module, module)
+    encoded = module.encode(command)
 
-    Empty.encode(%Empty{
-      __unknown_fields__: [{@type_field, @varint, tag}, {tag, @length_delimited, module.encode(command)}]
-    })
+    <<Map.fetch!(@envelope_by_module, module)::binary, varint(byte_size(encoded))::binary, encoded::binary>>
   end
+
+  defp varint(n) when n < 128, do: <<n>>
+  defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
 
   defp message_part(message_metadata, payload, batch?) do
     metadata = encode_message_metadata(message_metadata, batch?)
