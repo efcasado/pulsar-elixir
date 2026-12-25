@@ -56,6 +56,8 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
       :ok = Pulsar.Producer.stop(holder, client: @client)
 
       :ok = Pulsar.Producer.await_ready(standby, timeout: 10_000)
+      assert worker_state(standby).sequence_id == 5
+
       second = Enum.map(1..5, &"standby-#{&1}")
       for payload <- second, do: assert({:ok, %MessageIdData{}} = Pulsar.Producer.send(standby, payload))
 

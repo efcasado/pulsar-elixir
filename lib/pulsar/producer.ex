@@ -154,7 +154,7 @@ defmodule Pulsar.Producer do
   A producer already carrying `:max_pending_messages` refuses with
   `{:error, :producer_queue_full}` rather than taking on more.
 
-  A producer that loses its broker once it has registered, because the broker closed it, as a
+  A producer that loses its broker once it has been ready, because the broker closed it, as a
   topic unload does, or because its connection went down, registers again by itself. Meanwhile it
   keeps the messages it had sent but not had acknowledged, takes new ones, and once registered
   sends them all in the order it took them. A send can therefore take longer across a
