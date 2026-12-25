@@ -1360,7 +1360,7 @@ defmodule Pulsar.Producer.Worker do
   defp base_metadata(state) do
     %Binary.MessageMetadata{
       producer_name: state.producer_name,
-      # Replaced per entry, but not left nil: the chunk budget encodes this to measure it,
+      # Replaced per entry, but not left nil: Chunk.split/4 encodes this to measure it,
       # and proto2 rejects a nil on a required field.
       sequence_id: 0,
       publish_time: System.system_time(:millisecond),

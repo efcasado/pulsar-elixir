@@ -21,10 +21,18 @@ defmodule Pulsar.Producer.ChunkTest do
       assert second == %{chunk_id: 1, num_chunks: 2, total_chunk_msg_size: 9, uuid: uuid}
     end
 
+    test "fills the broker's limit as far as the metadata allows" do
+      metadata = %{@metadata | partition_key: "key", uncompressed_size: 2_000}
+      assert {:ok, chunks} = Chunk.split(:binary.copy("x", 2_000), metadata, 5_000_000, 1_000)
+
+      assert Enum.map(chunks, fn {slice, _chunk} -> byte_size(slice) end) == [860, 860, 280]
+    end
+
     test "keeps each frame within the broker's limit, whatever the metadata it repeats" do
       payload = :binary.copy("x", 100_000)
+      limit = 1_000
 
-      for key_size <- [0, 100, 700], limit = 1_000 do
+      for key_size <- [0, 100, 700] do
         metadata = %{@metadata | partition_key: String.duplicate("k", key_size)}
         assert {:ok, chunks} = Chunk.split(payload, metadata, 5_000_000, limit)
 
