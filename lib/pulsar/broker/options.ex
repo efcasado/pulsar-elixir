@@ -9,7 +9,7 @@ defmodule Pulsar.Broker.Options do
         opts: [type: :keyword_list, default: [], doc: "Options passed to that module."]
       ],
       default: [type: Pulsar.Auth.None, opts: []],
-      doc: "Authentication configuration, as `[type: module, opts: keyword]`."
+      doc: "Authentication configuration."
     ],
     conn_timeout: [
       type: :timeout,
