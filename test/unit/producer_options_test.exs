@@ -94,6 +94,18 @@ defmodule Pulsar.Producer.OptionsTest do
       assert validate!(partition_discovery_interval_ms: 5_000)[:partition_discovery_interval_ms] == 5_000
     end
 
+    test "accepts false, and nil as its alias, to turn a limit off" do
+      for option <- [:send_timeout, :max_pending_messages, :batch_max_bytes] do
+        assert validate!([{option, 5}])[option] == 5
+        assert validate!([{option, false}])[option] == false
+        assert validate!([{option, nil}])[option] == false
+
+        assert_raise NimbleOptions.ValidationError,
+                     "invalid value for :#{option} option: expected a positive integer, false or nil, got: 0",
+                     fn -> validate!([{option, 0}]) end
+      end
+    end
+
     test "rejects chunking together with batching" do
       assert_raise NimbleOptions.ValidationError, ~r/:chunking_enabled.*:batch_enabled/, fn ->
         validate!(batch_enabled: true, chunking_enabled: true)

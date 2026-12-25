@@ -483,7 +483,7 @@ defmodule Pulsar.Consumer.StreamWorker do
 
   ## Helpers
 
-  defp schedule_chunk_cleanup(interval) when interval in [false, nil], do: :ok
+  defp schedule_chunk_cleanup(false), do: :ok
 
   defp schedule_chunk_cleanup(interval) when is_integer(interval) and interval > 0 do
     Process.send_after(self(), :cleanup_expired_chunks, interval)

@@ -100,9 +100,9 @@ defmodule Pulsar.Producer.Worker do
           sequence_id: integer(),
           pending_frames: Pending.entries(),
           pending_messages: non_neg_integer(),
-          send_timeout: pos_integer() | false | nil,
+          send_timeout: pos_integer() | false,
           send_timeout_timer: reference() | nil,
-          max_pending_messages: pos_integer() | false | nil,
+          max_pending_messages: pos_integer() | false,
           access_mode: atom(),
           compression: Compression.codec(),
           compression_level: -22..22 | nil,
@@ -122,7 +122,7 @@ defmodule Pulsar.Producer.Worker do
           batch_bytes: non_neg_integer(),
           batch_started_at: integer() | nil,
           batch_size: non_neg_integer(),
-          batch_max_bytes: pos_integer() | false | nil,
+          batch_max_bytes: pos_integer() | false,
           batch_builder: :default | :key_based,
           batch_flush_timer: reference() | nil,
           flush_interval: non_neg_integer(),
@@ -339,7 +339,7 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp overdue?(%__MODULE__{send_timeout: timeout}, _taken_at) when timeout in [false, nil], do: false
+  defp overdue?(%__MODULE__{send_timeout: false}, _taken_at), do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
 
   defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
@@ -380,7 +380,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp queue_full?(_state, :accepted), do: false
-  defp queue_full?(%__MODULE__{max_pending_messages: limit}, :new) when limit in [false, nil], do: false
+  defp queue_full?(%__MODULE__{max_pending_messages: false}, :new), do: false
   defp queue_full?(%__MODULE__{} = state, :new), do: state.pending_messages >= state.max_pending_messages
 
   # Counted once it waits for its answer, which a send answered synchronously never does. A chunked
@@ -892,7 +892,7 @@ defmodule Pulsar.Producer.Worker do
     state
   end
 
-  defp expire_overdue(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
+  defp expire_overdue(%__MODULE__{send_timeout: false} = state), do: state
   defp expire_overdue(state), do: expire_due_sends(state)
 
   defp settle_stored_chunks(state) do
@@ -1028,7 +1028,7 @@ defmodule Pulsar.Producer.Worker do
 
   defp stamp_entry_hashes(metadata, _batch, _state), do: metadata
 
-  defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
+  defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: false} = state), do: state
 
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout_timer: timer} = state) when is_reference(timer), do: state
 

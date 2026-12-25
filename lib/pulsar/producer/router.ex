@@ -61,8 +61,8 @@ defmodule Pulsar.Producer.Router do
 
     {:ok,
      %__MODULE__{
-       send_timeout: Keyword.get(opts, :send_timeout),
-       max_pending_messages: Keyword.get(opts, :max_pending_messages)
+       send_timeout: Keyword.fetch!(opts, :send_timeout),
+       max_pending_messages: Keyword.fetch!(opts, :max_pending_messages)
      }}
   end
 
@@ -210,7 +210,7 @@ defmodule Pulsar.Producer.Router do
 
   defp hold(state, send, :accepted), do: %{state | held: [send | state.held], held_count: state.held_count + 1}
 
-  defp queue_full?(%__MODULE__{max_pending_messages: limit}) when limit in [false, nil], do: false
+  defp queue_full?(%__MODULE__{max_pending_messages: false}), do: false
   defp queue_full?(state), do: state.held_count >= state.max_pending_messages
 
   # What waited goes again, oldest first; a send handed back keeps its place ahead of what was
@@ -315,7 +315,7 @@ defmodule Pulsar.Producer.Router do
 
   ## Timeouts
 
-  defp expire(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
+  defp expire(%__MODULE__{send_timeout: false} = state), do: state
 
   defp expire(state) do
     {expired, held} = Enum.split_with(state.held, &(now() - &1.taken_at >= state.send_timeout))
@@ -338,7 +338,7 @@ defmodule Pulsar.Producer.Router do
   # One timer, aimed at the oldest send held. A send handed back can be older than those already
   # held, so the timer moves earlier when it is.
   defp schedule_expiry(%__MODULE__{held: []} = state), do: state
-  defp schedule_expiry(%__MODULE__{send_timeout: timeout} = state) when timeout in [false, nil], do: state
+  defp schedule_expiry(%__MODULE__{send_timeout: false} = state), do: state
 
   defp schedule_expiry(state) do
     oldest = Enum.min_by(state.held, & &1.taken_at)

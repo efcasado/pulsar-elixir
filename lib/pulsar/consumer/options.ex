@@ -295,7 +295,8 @@ defmodule Pulsar.Consumer.Options do
       doc: "Milliseconds before an incomplete chunked message is given up on."
     ],
     chunk_cleanup_interval: [
-      type: {:or, [:pos_integer, {:in, [false, nil]}]},
+      type: {:custom, ProducerOptions, :validate_limit, []},
+      type_doc: "`t:pos_integer/0`, `false` or `nil`",
       default: 30_000,
       doc: """
       Milliseconds between sweeps for expired chunked messages. `false` disables the
