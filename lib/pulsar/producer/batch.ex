@@ -1,9 +1,6 @@
 defmodule Pulsar.Producer.Batch do
   @moduledoc false
 
-  # Groups batched messages into the entries they are published as, and encodes each. An entry's
-  # sequence ids depend on whether the one before it went out, so the worker encodes one at a time.
-
   alias Pulsar.Hash
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -18,13 +15,13 @@ defmodule Pulsar.Producer.Batch do
           size: non_neg_integer()
         }
 
-  @typedoc "Messages with their callers, oldest first."
+  @typedoc "Messages with their callers."
   @type t :: [{message(), GenServer.from()}]
 
   @type builder :: :default | :key_based | {:entry_buckets, [non_neg_integer()]}
 
   @doc """
-  Groups a batch into entries, ordered by the first message of each.
+  Groups a batch, oldest message first, into entries ordered by the first message of each.
   """
   @spec entries(t(), builder()) :: [t()]
   def entries(batch, :default), do: [batch]
@@ -67,8 +64,8 @@ defmodule Pulsar.Producer.Batch do
   def entry_hash_range(entry), do: entry |> Enum.map(&entry_hash/1) |> Enum.min_max()
 
   @doc """
-  Encodes an entry whose messages take the sequence ids from `sequence_id` on. Returns `metadata`
-  with what describes the entry, and its payload, uncompressed.
+  Encodes an entry whose messages, oldest first, take the sequence ids from `sequence_id` on.
+  Returns `metadata` with what describes the entry, and its payload, uncompressed.
   """
   @spec encode(t(), integer(), Binary.MessageMetadata.t()) :: {Binary.MessageMetadata.t(), binary()}
   def encode([{first, _from} | _rest] = entry, sequence_id, metadata) do

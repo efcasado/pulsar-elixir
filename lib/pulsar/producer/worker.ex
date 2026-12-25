@@ -124,6 +124,7 @@ defmodule Pulsar.Producer.Worker do
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
           batch_enabled: boolean(),
+          # Newest first.
           batch: Batch.t(),
           batched: non_neg_integer(),
           batch_bytes: non_neg_integer(),
@@ -1000,7 +1001,7 @@ defmodule Pulsar.Producer.Worker do
         maybe_schedule_send_timeout(%{state | sequence_id: metadata.highest_sequence_id, pending_frames: new_pending})
 
       # Only this entry's callers hear about it; the ones published before it are still owed
-      # their receipts.
+      # their receipts. The next entry takes its sequence ids.
       {:error, reason} ->
         Logger.error("Failed to send batch: #{inspect(reason)}")
         answer(state, callers, {:error, reason})
