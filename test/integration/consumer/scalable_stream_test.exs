@@ -115,6 +115,35 @@ defmodule Pulsar.Integration.Consumer.ScalableStreamTest do
     assert_received {:consumer_started, ^upper_worker, %{topic: ^upper_segment}}
   end
 
+  test "consumes a topic deleted and created again with the same segment", %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-recreated", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
+    start_consumer(topic, "test", [], force_create_topic: false)
+    assert_receive {:consumer_started, _worker, %{segment: 0}}, @receive_timeout
+
+    :ok = System.delete_scalable_topic(topic)
+    :ok = System.create_scalable_topic(topic, 1)
+    publish(topic, [{"key", "after-recreation"}])
+
+    assert_receive {:consumer, _worker, %{payload: "after-recreation"}}, @receive_timeout
+  end
+
+  test "consumes a topic deleted after a split and created again, whose layout epoch starts over",
+       %{namespace: namespace} do
+    topic = System.topic(namespace, "scalable-stream-split-recreated", "topic")
+    :ok = System.create_scalable_topic(topic, 1)
+    :ok = System.split_scalable_segment(topic, 0)
+    start_consumer(topic, "test", [], force_create_topic: false)
+    assert_receive {:consumer_started, _worker, %{segment: 1}}, @receive_timeout
+    assert_receive {:consumer_started, _worker, %{segment: 2}}, @receive_timeout
+
+    :ok = System.delete_scalable_topic(topic)
+    :ok = System.create_scalable_topic(topic, 1)
+    publish(topic, [{"key", "after-recreation"}])
+
+    assert_receive {:consumer, _worker, %{payload: "after-recreation"}}, @receive_timeout
+  end
+
   test "replays a failed delivery before the next message for its key, without logging its payload",
        %{namespace: namespace} do
     topic = System.topic(namespace, "scalable-stream-replay", "topic")

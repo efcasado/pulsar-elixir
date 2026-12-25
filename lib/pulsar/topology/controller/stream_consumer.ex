@@ -97,6 +97,18 @@ defmodule Pulsar.Topology.Controller.StreamConsumer do
   # From a worker this controller has already removed.
   def handle_info({:segment_released, _pid}, state), do: {:noreply, state}
 
+  # The broker leaves the session of a deleted topic open but sends it nothing more, not even once
+  # the topic is created again, so only a new session finds its segments. The backoff of the
+  # reporting workers paces the new sessions.
+  def handle_info({:segment_gone, pid}, %{session: %{kind: :assignment, epoch: epoch}} = state) when is_integer(epoch) do
+    case state.stream.watched do
+      %{^pid => {_monitor, _child_id, :assigned}} -> state |> Controller.drop_session() |> discover()
+      _watched -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:segment_gone, _pid}, state), do: {:noreply, state}
+
   def handle_info(:reconcile_assignment, state), do: reconcile_assignment(state)
   def handle_info(message, state), do: Controller.unexpected(message, state)
 

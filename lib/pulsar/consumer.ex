@@ -199,9 +199,9 @@ defmodule Pulsar.Consumer do
   A queue consumer waits for the workers of every segment in its current layout. A segment
   whose topic the broker has deleted before the layout dropping it arrives has no worker until
   then, so the wait times out in that window. A stream consumer waits for the workers of its
-  assigned segments. An empty assignment is ready once the broker confirms it and any previous
-  workers finish draining, and while a revoked worker drains, the wait goes on even if other
-  workers can deliver.
+  assigned segments, including one whose topic is missing. An empty assignment is ready once the
+  broker confirms it and any previous workers finish draining, and while a revoked worker drains,
+  the wait goes on even if other workers can deliver.
 
   Options:
 

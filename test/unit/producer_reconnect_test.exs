@@ -6,8 +6,6 @@ defmodule Pulsar.Producer.ReconnectTest do
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
   alias Pulsar.Broker
-  alias Pulsar.Broker.Pool
-  alias Pulsar.Client
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -443,18 +441,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   ## Helpers
 
-  # A client whose one connection is a stub answering as `opts` says, so that registering again
-  # reaches it.
-  defp serving(client, opts) do
-    registry = Client.broker_registry(client)
-    start_supervised!({Registry, keys: :unique, name: registry})
-    connection = Supervisor.child_spec({BrokerStub, {tagging(:serving), opts}}, id: {:connection, 0})
-    pool_opts = [strategy: :one_for_one, name: {:via, Registry, {registry, BrokerStub.url()}}]
-    pool_spec = %{id: :pool, type: :supervisor, start: {Supervisor, :start_link, [[connection], pool_opts]}}
-    pool = start_supervised!(pool_spec)
-    [broker] = Pool.connections(pool)
-    broker
-  end
+  defp serving(client, opts), do: BrokerStub.serve(client, tagging(:serving), opts)
 
   defp tagging(tag) do
     test = self()

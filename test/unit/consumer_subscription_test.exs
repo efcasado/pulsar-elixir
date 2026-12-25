@@ -101,7 +101,7 @@ defmodule Pulsar.Consumer.SubscriptionTest do
     end
   end
 
-  describe "attempt/4" do
+  describe "attempt/3" do
     # An unknown client, so that no broker is ever reached.
     setup do
       %{worker: Subscription.init(Worker, Keyword.put(@opts, :client, :no_such_client))}

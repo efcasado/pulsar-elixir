@@ -343,6 +343,15 @@ segment's successors do. A restarted controller rebuilds everything from the ass
 tree and the workers' replies. The controller can process further assignments and start other
 assigned segments while a handoff is in progress, and readiness waits for every handoff to
 finish.
+
+When the scalable topic is deleted, the broker leaves the registration's session open but sends it
+nothing more, even once the topic is created again. A stream worker that finds its segment's topic
+gone therefore keeps subscribing with backoff, and reports each failure to the controller, which
+registers again. The worker subscribes if the new assignment still holds its segment, and is
+released otherwise. Only an active worker can report this, so a consumer with none when its topic
+is deleted keeps the dead session until its connection closes. A worker whose callback completed
+stays stopped if the topic created again assigns a segment with the same id, range and mode.
+
 When a broker reports a conflict that can occur during handoff, the segment worker retries with
 backoff and logs a sustained conflict. The broker uses the same response for a draining owner and
 any other holder of that subscription. `await_ready/2` bounds how long the caller waits.
