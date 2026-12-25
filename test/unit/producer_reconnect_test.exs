@@ -240,7 +240,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = disconnect(state, ctx.broker)
       {second, state} = send_message(state, "during")
       assert published() == []
-      assert map_size(state.pending_frames) == 2
+      assert state.pending_messages == 2
 
       state = registered(state, ctx.broker)
       assert [%{payload: "before", metadata: m1}, %{payload: "during", metadata: m2}] = published()
@@ -388,6 +388,20 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.pending_frames == %{}
     end
 
+    test "reports a send it took meanwhile that ran out of time" do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:pulsar, :producer, :send, :timeout]])
+      on_exit(fn -> :telemetry.detach(ref) end)
+      broker = start_supervised!({BrokerStub, self()}, id: :timeout)
+      %{topic: topic} = state = ProducerState.new(broker, client: :no_such_client, send_timeout: 0)
+
+      {from, state} = state |> disconnect(broker) |> send_message("during")
+      {:noreply, state} = Worker.handle_info(:expire_sends, state)
+
+      assert_replied(from, {:error, :send_timeout})
+      assert_received {[:pulsar, :producer, :send, :timeout], ^ref, %{count: 1}, %{topic: ^topic, sequence_id: nil}}
+      assert state.pending_messages == 0
+    end
+
     test "does not send again the chunks the broker had stored", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
 
@@ -415,10 +429,11 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert_replied(from, {:ok, :deduplicated})
     end
 
-    test "sends every chunk it held while queued, though another producer of its name used their ids", ctx do
+    test "sends every chunk again after it queued, though another producer of its name used their ids", ctx do
       state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
-      state = disconnect(state, ctx.broker)
       {_from, state} = send_message(state, String.duplicate("x", 24))
+      published()
+      state = disconnect(state, ctx.broker)
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 2}

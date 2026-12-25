@@ -166,10 +166,10 @@ counted against the client's restart budgets. In 4.0 the producer registers agai
 keeps those sends:
 
 - It takes new sends while it registers, and once registered sends everything it holds in the
-  order it took them. Only `:send_timeout` and a fence, described below, fail a send it holds, so
-  with `send_timeout: false` a send waits for as long as the broker stays away. A caller's
-  `:timeout` on `send/3` or `await/2` stops waiting with `{:error, :timeout}`, but the producer
-  still sends the message.
+  order it took them. While it is away, only `:send_timeout` and a fence, described below, fail a
+  send it holds, so with `send_timeout: false` a send waits for as long as the broker stays away.
+  A caller's `:timeout` on `send/3` or `await/2` stops waiting with `{:error, :timeout}`, but the
+  producer still sends the message.
 - A message sent again keeps its sequence id. On a topic without deduplication, a message the
   broker stored but had not acknowledged when the connection went down is stored twice. With
   deduplication, its send answers `{:ok, :deduplicated}`.

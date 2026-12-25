@@ -517,9 +517,10 @@ Recovery happens at the narrowest useful boundary:
   connection that reconnects, a broker that closes it, as a topic unload does, or a broker that
   fails to store what it sent, as the Java client treats one. What it sent
   and has not had acknowledged exists only in the client, so it keeps those sends and takes new
-  ones meanwhile, unless it has not been ready yet. Once registered, it sends them all again in
-  order, under their sequence ids.
-  No restart budget is spent. Its sends wait meanwhile, each until its `:send_timeout`.
+  ones meanwhile, unless it has not been ready yet. Once ready, it sends again what it had sent,
+  under the same sequence ids, then what it took meanwhile, numbered after what the broker has
+  stored under its name. No restart budget is spent. Its sends wait meanwhile, each until its
+  `:send_timeout`.
 - A broker that refuses to subscribe or register a worker, whatever its reason, is asked again
   with backoff for as long as it refuses, without a restart. See
   [Error Propagation](#error-propagation).

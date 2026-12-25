@@ -77,13 +77,13 @@ defmodule Pulsar.Producer.Worker do
     :flush_interval,
     :schema,
     :schema_version,
-    # The segment of a scalable topic this worker publishes to, its entry-bucket splits, and the
-    # sends its router gave it before it first registered, newest first. The worker is `:sealed`
-    # once the segment is and it has handed back what it had not had acknowledged. See
-    # Pulsar.Producer.Router.
+    # Sends to encode once it is ready, newest first.
+    {:waiting, []},
+    # The segment of a scalable topic this worker publishes to, and its entry-bucket splits. The
+    # worker is `:sealed` once the segment is and it has handed back what it had not had
+    # acknowledged. See Pulsar.Producer.Router.
     :segment,
-    {:entry_bucket_splits, []},
-    {:waiting, []}
+    {:entry_bucket_splits, []}
   ]
 
   @type phase :: :starting | :ready | :reconnecting | :sealed | {:fenced, {:ProducerFenced, String.t()}}
@@ -345,11 +345,11 @@ defmodule Pulsar.Producer.Worker do
   defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
     do: refuse(state, from, reason)
 
-  # A segment's router sends to it as soon as it starts. It waits to encode those sends until it
-  # has registered: the broker's answer says which sequence id comes next, which a worker that
-  # restarted under the same producer name cannot know before.
-  defp do_send(payload, opts, from, taken_at, admission, %__MODULE__{phase: :starting, segment: segment} = state)
-       when is_integer(segment) do
+  # It waits to encode these until it is ready: only then does the broker say which sequence id comes
+  # next, as another producer of its name may have published meanwhile. A segment's worker does so
+  # from its start, since its router sends to it at once.
+  defp do_send(payload, opts, from, taken_at, admission, %__MODULE__{phase: phase, segment: segment} = state)
+       when phase == :reconnecting or (phase == :starting and is_integer(segment)) do
     if queue_full?(state, admission) do
       refuse(state, from, :producer_queue_full)
     else
@@ -850,11 +850,9 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, state, {:continue, :register_producer}}
   end
 
-  # While the producer reconnects, a frame waits with the rest of its pending sends. One that
-  # finds its connection going down waits the same way: the producer hears of that next, by the
-  # connection's exit or its monitor, and sends it again once it has registered.
-  defp transmit(%__MODULE__{phase: :reconnecting}, _frame), do: :ok
-
+  # A frame that finds its connection going down waits with the rest of its pending sends: the
+  # producer hears of that next, by the connection's exit or its monitor, and sends it again once
+  # it has registered.
   defp transmit(state, frame) do
     case publish(state, frame) do
       {:error, :disconnected} -> :ok
@@ -870,7 +868,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp become_ready(%__MODULE__{phase: :starting} = state), do: release_waiting(%{state | phase: :ready})
-  defp become_ready(%__MODULE__{phase: :reconnecting} = state), do: %{resume(state) | phase: :ready}
+  defp become_ready(%__MODULE__{phase: :reconnecting} = state), do: release_waiting(%{resume(state) | phase: :ready})
   defp become_ready(state), do: state
 
   # Registered again and ready to publish: what the producer is owed answers for goes out again,
@@ -939,6 +937,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp do_flush_batch(%{batch: []} = state), do: state
+  defp do_flush_batch(%{phase: :reconnecting} = state), do: state
 
   defp do_flush_batch(state) do
     state.batch
@@ -1087,14 +1086,20 @@ defmodule Pulsar.Producer.Worker do
       Logger.warning(
         "Producer #{state.producer_name} did not register within #{state.send_timeout}ms, failing #{length(due)} caller(s)"
       )
+
+      :telemetry.execute(
+        [:pulsar, :producer, :send, :timeout],
+        %{count: length(due)},
+        Map.put(producer_metadata(state), :sequence_id, nil)
+      )
     end
 
     answer(%{state | waiting: waiting}, Enum.map(due, &elem(&1, 2)), {:error, :send_timeout})
   end
 
-  # Registered for the first time: what its router gave it meanwhile goes out, in order, except
-  # what has run out of time by its turn, which is answered instead of sent. It took all of it
-  # already, so none of it is refused for want of room.
+  # Ready to publish: what it took meanwhile goes out, in order, except what has run out of time by
+  # its turn, which is answered instead of sent. It took all of it already, so none of it is refused
+  # for want of room.
   defp release_waiting(state) do
     state.waiting
     |> Enum.reverse()

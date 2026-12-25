@@ -393,10 +393,10 @@ batch. Both events carry `sequence_id` alongside the `topic`, `base_topic`, `par
 event fires once per key, so a flush of three keys emits three events rather than one, and their
 counts sum to the batch.
 
-While a producer registers again after losing its broker, an entry or message counts as published
-when the producer takes it, and goes out once the producer has registered. `pending` on the
-disconnect event is the entries waiting for an acknowledgement at that moment, and `count` on the
-resend event is the entries sent again. The disconnect event also carries the `reason`.
+A producer that takes a message while it registers again after losing its broker publishes it, and
+counts it as published, once it is ready. `pending` on the disconnect event is the entries waiting
+for an acknowledgement at that moment, and `count` on the resend event is the entries sent again.
+The disconnect event also carries the `reason`.
 
 On the consumer side, `[:pulsar, :consumer, :message, :nacked]` counts messages while
 `[:pulsar, :consumer, :redelivery, :requested]` counts entries, since redelivery is asked for per
