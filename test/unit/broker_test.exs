@@ -341,6 +341,19 @@ defmodule Pulsar.BrokerTest do
     Protocol.decode(head <> body)
   end
 
+  test "disconnects when its current socket closes or fails, over TCP or TLS" do
+    broker = %Broker{socket: :current_socket}
+
+    for event <- [
+          {:tcp_closed, :current_socket},
+          {:ssl_closed, :current_socket},
+          {:tcp_error, :current_socket, :etimedout},
+          {:ssl_error, :current_socket, :etimedout}
+        ] do
+      assert {:next_state, :disconnected, ^broker} = Broker.connected(:info, event, broker)
+    end
+  end
+
   test "ignores lifecycle events from stale sockets" do
     broker = %Broker{socket: :current_socket}
 
