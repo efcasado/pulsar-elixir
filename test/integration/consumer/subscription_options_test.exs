@@ -1,8 +1,6 @@
 defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
   use Pulsar.Test.Case, async: true
 
-  alias Pulsar.Consumer.Worker
-
   @consumer_callback Pulsar.Test.Support.DummyConsumer
   @messages [
     {"key1", "Message 1 for key1"},
@@ -188,7 +186,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
 
     assert [%{payload: "m1"}, %{payload: "m2"}] = receive_messages(worker, 2)
     # Wait for both immediate ACKs to reach the connection before killing the worker.
-    assert Worker.ready?(worker, 5_000)
+    assert GenServer.call(worker, :ready?)
 
     ref = Process.monitor(worker)
     Process.exit(worker, :kill)

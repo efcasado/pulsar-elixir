@@ -7,8 +7,6 @@ defmodule Pulsar.Topology do
 
   alias Pulsar.Backoff
   alias Pulsar.Client
-  alias Pulsar.Consumer.Worker, as: ConsumerWorker
-  alias Pulsar.Producer.Worker, as: ProducerWorker
   alias Pulsar.Topology.Controller
   alias Pulsar.Topology.Root
 
@@ -59,7 +57,7 @@ defmodule Pulsar.Topology do
          %{kind: kind, pid: controller} <- controller_child(children),
          true <- expected_kind in [nil, kind],
          {:ok, shape} <- controller_ready(controller, deadline) do
-      if is_nil(expected_kind), do: :ok, else: workers_readiness(root, kind, shape, deadline)
+      if is_nil(expected_kind), do: :ok, else: workers_readiness(root, shape, deadline)
     else
       {:error, _reason} = error -> error
       _not_a_matching_root -> {:error, :not_found}
@@ -78,17 +76,16 @@ defmodule Pulsar.Topology do
     end
   end
 
-  defp workers_readiness(root, kind, shape, deadline) do
+  defp workers_readiness(root, shape, deadline) do
     # Discovery can finish while we wait for its status, so take the partition snapshot afterward.
     children = supervisor_children(root, remaining(deadline))
     partitions = partitions_from(children)
-    worker_module = worker_module(kind)
 
     # A stream consumer can be assigned no segments at all, and is then ready with none, as long as
     # its root is still there: one that went down since its status was read has no children.
     has_assignment? = partitions != [] or (shape == :stream and children != [])
 
-    if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, worker_module, deadline)) and
+    if has_assignment? and Enum.all?(partitions, &partition_ready?(&1, deadline)) and
          router_ready?(children, deadline) do
       :ok
     else
@@ -96,31 +93,26 @@ defmodule Pulsar.Topology do
     end
   end
 
-  defp partition_ready?({_index, partition}, worker_module, deadline) do
-    worker = partition_worker(partition, remaining(deadline))
-    is_pid(worker) and worker_ready?(worker_module, worker, deadline)
+  defp partition_ready?({_index, partition}, deadline) do
+    partition |> partition_worker(remaining(deadline)) |> process_ready?(deadline)
   end
 
   # A scalable producer also waits for its router to know a worker for each active segment. Any
   # other resource has no router.
   defp router_ready?(children, deadline) do
     case router_from(children) do
-      router when is_pid(router) -> GenServer.call(router, :ready?, remaining(deadline))
       :none -> true
-      _restarting -> false
+      router -> process_ready?(router, deadline)
     end
+  end
+
+  defp process_ready?(pid, deadline) when is_pid(pid) do
+    GenServer.call(pid, :ready?, remaining(deadline))
   catch
     :exit, {_reason, {GenServer, :call, _call}} -> false
   end
 
-  defp worker_ready?(worker_module, worker, deadline) do
-    worker_module.ready?(worker, remaining(deadline))
-  catch
-    :exit, {_reason, {GenServer, :call, _call}} -> false
-  end
-
-  defp worker_module(:consumers), do: ConsumerWorker
-  defp worker_module(:producers), do: ProducerWorker
+  defp process_ready?(_not_running, _deadline), do: false
 
   @spec deadline(timeout()) :: integer() | :infinity
   def deadline(:infinity), do: :infinity
