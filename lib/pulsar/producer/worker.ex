@@ -360,7 +360,7 @@ defmodule Pulsar.Producer.Worker do
 
   defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: phase} = state)
        when phase in [:starting, :sealed] do
-    Logger.warning("Producer #{state.producer_name} is waiting, cannot send message")
+    Logger.debug("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end

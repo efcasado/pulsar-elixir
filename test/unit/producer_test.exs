@@ -1,8 +1,10 @@
 defmodule Pulsar.ProducerTest do
   use ExUnit.Case, async: true
 
+  alias Pulsar.Client
   alias Pulsar.Hash
   alias Pulsar.Producer
+  alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology.Root
 
   defmodule RoutingWorker do
@@ -60,6 +62,58 @@ defmodule Pulsar.ProducerTest do
 
       assert Producer.send(supervisor, "payload") == {:error, :not_found}
       assert Process.alive?(supervisor)
+    end
+  end
+
+  describe "send/3 with a finite timeout" do
+    test "waits for the topology to be discovered" do
+      root = start_routing_topology()
+      assert Producer.send(root, "payload") == {:error, :not_ready}
+
+      task = Utils.start_waiting(fn -> Producer.send(root, "payload", timeout: 5_000) end)
+      start_partitions(root, 1)
+
+      assert Task.await(task) == {:ok, 0}
+    end
+
+    test "waits for a worker that is replaced" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+      partition = partition_supervisor(root, 0)
+      :ok = Supervisor.terminate_child(partition, {:routing_worker, 0})
+      assert Producer.send(root, "payload") == {:error, :not_ready}
+
+      task = Utils.start_waiting(fn -> Producer.send(root, "payload", timeout: 5_000) end)
+      {:ok, _worker} = Supervisor.restart_child(partition, {:routing_worker, 0})
+
+      assert Task.await(task) == {:ok, 0}
+    end
+
+    test "does not move to another producer that takes the name" do
+      client = :"producer-wait-#{System.unique_integer([:positive])}"
+
+      root = start_routing_topology(name: :orders, registry: Client.registry(:producers, client))
+      task = Utils.start_waiting(fn -> Producer.send(:orders, "payload", client: client, timeout: 5_000) end)
+
+      Supervisor.stop(root)
+      assert_receive :routing_resolution_started
+      {:ok, replacement} = Client.lookup(:producers, :orders, client)
+      assert replacement != root
+      start_partitions(replacement, 1)
+
+      assert Task.await(task) == {:error, :not_found}
+    end
+
+    test "is not held past it by a supervisor that does not answer" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+
+      for supervisor <- [partition_supervisor(root, 0), root] do
+        :sys.suspend(supervisor)
+        task = Task.async(fn -> Producer.send(root, "payload", timeout: 50) end)
+        assert Task.yield(task, 1_000) == {:ok, {:error, :timeout}}
+        :sys.resume(supervisor)
+      end
     end
   end
 
@@ -149,7 +203,10 @@ defmodule Pulsar.ProducerTest do
 
   defp start_routing_topology(extra_opts \\ []) do
     test_pid = self()
-    registry = :"producer-routing-registry-#{System.unique_integer([:positive])}"
+
+    {registry, extra_opts} =
+      Keyword.pop_lazy(extra_opts, :registry, fn -> :"producer-routing-registry-#{System.unique_integer([:positive])}" end)
+
     start_supervised!({Registry, keys: :unique, name: registry})
 
     resolver = fn _topic, _opts ->
@@ -197,6 +254,11 @@ defmodule Pulsar.ProducerTest do
       restart: :permanent,
       type: :supervisor
     }
+  end
+
+  defp partition_supervisor(root, index) do
+    {_id, supervisor, _type, _modules} = root |> Supervisor.which_children() |> List.keyfind({:partition, index}, 0)
+    supervisor
   end
 
   defp start_partitions(root, count) do

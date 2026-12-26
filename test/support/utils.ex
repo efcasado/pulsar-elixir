@@ -71,6 +71,20 @@ defmodule Pulsar.Test.Support.Utils do
     end)
   end
 
+  @doc """
+  Runs `send`, a send with a finite timeout, in a task, and returns the task once the send has been
+  refused and is waiting to try again.
+  """
+  def start_waiting(send) do
+    %{pid: pid} = task = Task.async(fn -> receive do: (:start -> send.()) end)
+    :erlang.trace_pattern({Process, :sleep, 1}, true, [])
+    :erlang.trace(pid, true, [:call])
+    send(pid, :start)
+    assert_receive {:trace, ^pid, :call, {Process, :sleep, _wait}}, 5_000
+    :erlang.trace(pid, false, [:call])
+    task
+  end
+
   @default_timeout 10_000
   @default_interval_ms 100
 

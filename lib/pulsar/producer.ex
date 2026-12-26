@@ -26,6 +26,7 @@ defmodule Pulsar.Producer do
   #{Pulsar.Producer.Options.docs()}
   """
 
+  alias Pulsar.Backoff
   alias Pulsar.Client
   alias Pulsar.Hash
   alias Pulsar.Producer.Options
@@ -92,8 +93,8 @@ defmodule Pulsar.Producer do
   ones known up front: a producer added here is not recreated if the client restarts.
 
   Returns once the stable producer supervisor has been registered. Topic discovery and
-  worker initialization continue asynchronously; publishing returns `{:error, :not_ready}`
-  until discovery completes.
+  worker initialization continue asynchronously. Until they complete, publishing returns
+  `{:error, :not_ready}`, or waits if `send/3` is given a positive, finite `:timeout`.
   """
   @spec start(keyword() | String.t()) :: DynamicSupervisor.on_start_child()
   def start(topic) when is_binary(topic), do: start(topic: topic)
@@ -140,7 +141,10 @@ defmodule Pulsar.Producer do
 
   Returns `{:error, :not_ready}` until it can publish: while its topic topology is being
   discovered, while the partition it routed to is between lives, and while the worker it
-  reached is still registering with its broker.
+  reached is still registering with its broker. With a positive, finite `:timeout` it waits for
+  a worker instead, and needs only the one the message is routed to, where `await_ready/2`
+  waits for all of them. It never moves to another producer that takes the name: one that stops
+  during the wait answers `{:error, :not_found}` or `{:error, {:producer_died, reason}}`.
 
   A message too large for the broker is refused here rather than sent, since the broker would
   answer it by closing a connection shared with every other producer and consumer:
@@ -202,11 +206,14 @@ defmodule Pulsar.Producer do
   - `:deliver_at_time` / `:deliver_after` - delayed delivery. `:deliver_after` counts from this
     call. The broker delays whole entries, so a delayed message is published on its own rather
     than joining a batch
-  - `:timeout` - how long to wait, in milliseconds, answering `{:error, :timeout}` if it passes.
-    Defaults to `:infinity`. With the default producer settings, `:send_timeout` remains the
+  - `:timeout` - how long to wait, in milliseconds, for a worker to take the message and the
+    broker to answer, returning `{:error, :timeout}` if it passes. Giving up does not cancel a send
+    that reached a worker, or the router of a scalable producer, so the message may still be
+    published, including by a worker that was registering when it arrived. Defaults to `:infinity`,
+    which makes one attempt. With the default producer settings, `:send_timeout` remains the
     deadline; if `:send_timeout` is disabled, the wait can be unbounded. `:send_timeout` is counted
     from when the producer takes the message, so it does not bound the wait for a producer that has
-    not finished registering. Giving up here does not cancel the send
+    not finished registering
   - `:client` - the client to resolve a producer name against
 
   ## Examples
@@ -220,10 +227,35 @@ defmodule Pulsar.Producer do
 
   def send(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
-    case send_async(producer, message, opts) do
-      {:ok, ref} -> await(ref, Keyword.get(opts, :timeout, :infinity))
-      {:error, _reason} = error -> error
+    case Keyword.get(opts, :timeout, :infinity) do
+      timeout when is_integer(timeout) and timeout > 0 ->
+        deadline = Topology.deadline(timeout)
+
+        with {:ok, producer, kind} <- resolve(producer, opts),
+             do: send_by(deadline, producer, kind, message, fix_delivery(opts))
+
+      timeout ->
+        with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
     end
+  end
+
+  # Whatever answers `:not_ready` has not taken the message, so it is safe to try again.
+  defp send_by(deadline, producer, kind, message, opts) do
+    result =
+      if Topology.remaining(deadline) == 0,
+        do: {:error, :timeout},
+        else: publish(producer, kind, message, opts, deadline)
+
+    with {:error, :not_ready} <- result do
+      # A short wait throughout, so that a worker ready late in the timeout still gets the message.
+      Process.sleep(min(Backoff.next(0), Topology.remaining(deadline)))
+      send_by(deadline, producer, kind, message, opts)
+    end
+  end
+
+  defp publish(producer, kind, message, opts, deadline) do
+    with {:ok, ref} <- publish_async(producer, kind, message, opts, deadline),
+         do: await(ref, Topology.remaining(deadline))
   end
 
   @doc """
@@ -249,19 +281,22 @@ defmodule Pulsar.Producer do
           {:ok, reference()} | {:error, term()}
   def send_async(producer, message, opts \\ [])
 
-  def send_async(producer, message, opts) when is_pid(producer) and is_binary(message) do
-    publish_async(producer, message, opts)
+  def send_async(producer, message, opts)
+      when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
+    with {:ok, producer, kind} <- resolve(producer, opts),
+         do: publish_async(producer, kind, message, fix_delivery(opts), :infinity)
   end
 
-  def send_async(name, message, opts) when (is_binary(name) or is_atom(name)) and is_binary(message) do
-    case Client.lookup(:producers, name, Keyword.get(opts, :client, :default)) do
-      {:ok, pid} -> publish_async(pid, message, opts)
-      {:error, :not_found} = error -> error
-    end
+  # Once per send, as a root that has since stopped would read as a worker. Only roots have names.
+  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer, Topology.kind(producer)}
+
+  defp resolve(name, opts) do
+    with {:ok, root} <- Client.lookup(:producers, name, Keyword.get(opts, :client, :default)), do: {:ok, root, :root}
   end
 
   @doc """
-  Waits for a send started by `send_async/3`, answering as `send/3` would have.
+  Waits for a send started by `send_async/3`, answering as `send/3` would have in one attempt: a
+  worker that is not ready is reported as `{:error, :not_ready}`, not waited for.
 
   A producer that goes down before answering is reported as `{:error, {:producer_died, reason}}`.
 
@@ -319,31 +354,32 @@ defmodule Pulsar.Producer do
 
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
-  defp publish_async(producer, message, opts) do
-    opts = fix_delivery(opts)
-
-    case resolve_worker(producer, opts) do
-      {:ok, worker} when worker == self() ->
-        {:error, :calling_self}
-
-      # The router answers `:calling_self` itself, for a send it would route to its caller.
-      {:ok, {:router, router}} ->
-        ref = Process.monitor(router, alias: :demonitor)
-        GenServer.cast(router, {:route, message, opts, {ref, ref}, self()})
-
-        {:ok, ref}
-
-      {:ok, worker} ->
-        ref = Process.monitor(worker, alias: :demonitor)
-        GenServer.cast(worker, {:send_message, message, opts, {ref, ref}})
-
-        {:ok, ref}
-
-      {:error, _reason} = error ->
-        error
+  defp publish_async(producer, kind, message, opts, deadline) do
+    with {:ok, worker} <- resolve_worker(producer, kind, opts, deadline) do
+      if Topology.remaining(deadline) == 0,
+        do: {:error, :timeout},
+        else: hand_over(worker, message, opts)
     end
   catch
+    :exit, {:timeout, {GenServer, :call, _call}} -> {:error, :timeout}
     :exit, reason -> {:error, {:producer_died, reason}}
+  end
+
+  defp hand_over(worker, _message, _opts) when worker == self(), do: {:error, :calling_self}
+
+  # The router answers `:calling_self` itself, for a send it would route to its caller.
+  defp hand_over({:router, router}, message, opts) do
+    ref = Process.monitor(router, alias: :demonitor)
+    GenServer.cast(router, {:route, message, opts, {ref, ref}, self()})
+
+    {:ok, ref}
+  end
+
+  defp hand_over(worker, message, opts) do
+    ref = Process.monitor(worker, alias: :demonitor)
+    GenServer.cast(worker, {:send_message, message, opts, {ref, ref}})
+
+    {:ok, ref}
   end
 
   # A delay counts from this call, however long the send then waits for a producer, or moves
@@ -364,20 +400,14 @@ defmodule Pulsar.Producer do
     end
   end
 
-  defp resolve_worker(producer, opts) do
-    case Topology.kind(producer) do
-      :worker ->
-        {:ok, producer}
+  defp resolve_worker(worker, :worker, _opts, _deadline), do: {:ok, worker}
+  defp resolve_worker(_supervisor, :supervisor, _opts, _deadline), do: {:error, :not_found}
 
-      :supervisor ->
-        {:error, :not_found}
-
-      :root ->
-        case Topology.routing(producer) do
-          {:router, router} -> route_scalable(router, opts)
-          {:partitions, partitions, hashing_scheme} -> route(partitions, hashing_scheme, opts)
-          {:error, :not_found} = error -> error
-        end
+  defp resolve_worker(root, :root, opts, deadline) do
+    case Topology.routing(root, Topology.remaining(deadline)) do
+      {:router, router} -> route_scalable(router, opts)
+      {:partitions, partitions, hashing_scheme} -> route(partitions, hashing_scheme, opts, deadline)
+      {:error, :not_found} = error -> error
     end
   end
 
@@ -389,9 +419,9 @@ defmodule Pulsar.Producer do
     end
   end
 
-  defp route([], _hashing_scheme, _opts), do: {:error, :not_ready}
+  defp route([], _hashing_scheme, _opts, _deadline), do: {:error, :not_ready}
 
-  defp route(partitions, hashing_scheme, opts) do
+  defp route(partitions, hashing_scheme, opts, deadline) do
     # Missing partitions are added highest-first, so the contiguous width stays at the old
     # modulus until every new slot exists. Restarting partitions remain present and retain their
     # slot, avoiding a temporary key remap during either growth or recovery.
@@ -403,7 +433,7 @@ defmodule Pulsar.Producer do
         index = select_partition(opts, hashing_scheme, width)
 
         case List.keyfind(partitions, index, 0) do
-          {_index, partition} -> partition |> Topology.partition_worker() |> available()
+          {_index, partition} -> partition |> Topology.partition_worker(Topology.remaining(deadline)) |> available()
           nil -> {:error, {:partition_not_found, index}}
         end
     end

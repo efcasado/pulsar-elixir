@@ -45,6 +45,11 @@ defmodule Pulsar.Topology.ScalableTest do
     def handle_call(:ready?, _from, opts), do: {:reply, true, opts}
     def handle_call(:opts, _from, opts), do: {:reply, opts, opts}
 
+    def handle_cast({:send_message, payload, _send_opts, from, _taken_at, _admission}, opts) do
+      GenServer.reply(from, {:ok, payload})
+      {:noreply, opts}
+    end
+
     def handle_info({:segment_sealed, router}, opts) do
       test = opts[:init_args]
       send(router, {:handed_back, self()})
@@ -783,6 +788,17 @@ defmodule Pulsar.Topology.ScalableTest do
   end
 
   describe "a producer" do
+    test "lets a send with a finite timeout wait for the first layout" do
+      broker = fake_broker()
+      {root, controller} = start_producer([{:ok, broker, 1}])
+      assert Pulsar.Producer.send(root, "payload") == {:error, :not_ready}
+
+      task = Utils.start_waiting(fn -> Pulsar.Producer.send(root, "payload", timeout: 5_000) end)
+      push_layout(controller, broker, 1, 0, [segment(0, 0x0000, 0xFFFF)])
+
+      assert Task.await(task) == {:ok, "payload"}
+    end
+
     test "keeps a worker on each active segment, and tells its router the layout" do
       broker = fake_broker()
       {root, controller} = start_producer([{:ok, broker, 1}])

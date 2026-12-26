@@ -28,8 +28,13 @@ defmodule Pulsar.Producer.SendAsyncTest do
 
     def handle_cast({:send_message, _payload, _opts, _from}, :silent = state), do: {:noreply, state}
 
-    def handle_cast({:send_message, payload, _opts, from}, {:hold, owner} = state) do
-      send(owner, {:held_send, from, payload})
+    def handle_cast({:send_message, payload, opts, from}, {:hold, owner} = state) do
+      send(owner, {:held_send, from, payload, opts})
+      {:noreply, state}
+    end
+
+    def handle_cast({:send_message, _payload, _opts, from}, {:answer, answer} = state) do
+      GenServer.reply(from, answer)
       {:noreply, state}
     end
 
@@ -175,7 +180,7 @@ defmodule Pulsar.Producer.SendAsyncTest do
       worker = start_supervised!({StubWorker, {:hold, self()}})
       ref = send_async_to(worker, "a")
 
-      assert_receive {:held_send, from, "a"}
+      assert_receive {:held_send, from, "a", _opts}
       assert {:error, :timeout} = Producer.await(ref, 0)
 
       GenServer.reply(from, {:ok, "a"})
@@ -237,6 +242,84 @@ defmodule Pulsar.Producer.SendAsyncTest do
 
       assert {:error, {:producer_died, :shutdown}} = Task.await(task)
     end
+  end
+
+  describe "send/3 with a finite timeout" do
+    setup do
+      %{worker: start_supervised!({StubWorker, {:hold, self()}})}
+    end
+
+    test "asks again until the worker takes the send", %{worker: worker} do
+      task = Task.async(fn -> Producer.send(worker, "a", timeout: 5_000) end)
+
+      # The wait must not grow, or it would outlast a worker that becomes ready late in the timeout.
+      for _attempt <- 1..10 do
+        assert_receive {:held_send, from, "a", _opts}, 500
+        GenServer.reply(from, {:error, :not_ready})
+      end
+
+      assert_receive {:held_send, from, "a", _opts}, 500
+      GenServer.reply(from, {:ok, :message_id})
+
+      assert Task.await(task) == {:ok, :message_id}
+      refute_received {:held_send, _from, _payload, _opts}
+    end
+
+    test "counts :deliver_after from the call", %{worker: worker} do
+      earliest = System.system_time(:millisecond) + 60_000
+      task = Task.async(fn -> Producer.send(worker, "a", timeout: 5_000, deliver_after: 60_000) end)
+
+      assert_receive {:held_send, from, "a", first}
+      assert Keyword.fetch!(first, :deliver_at_time) >= earliest
+      GenServer.reply(from, {:error, :not_ready})
+
+      assert_receive {:held_send, from, "a", second}, 500
+      assert Keyword.fetch!(second, :deliver_at_time) == Keyword.fetch!(first, :deliver_at_time)
+      GenServer.reply(from, {:ok, :message_id})
+      assert Task.await(task) == {:ok, :message_id}
+    end
+
+    test "answers :timeout when no worker takes the send in time" do
+      worker = start_supervised!({StubWorker, {:answer, {:error, :not_ready}}}, id: :refusing)
+
+      assert Producer.send(worker, "a", timeout: 50) == {:error, :timeout}
+    end
+
+    test "does not send again what a worker has taken", %{worker: worker} do
+      assert Producer.send(worker, "a", timeout: 20) == {:error, :timeout}
+      assert_receive {:held_send, _from, "a", _opts}
+      refute_received {:held_send, _from, _payload, _opts}
+    end
+
+    test "reports a worker that goes down with the send", %{worker: worker} do
+      task = Task.async(fn -> Producer.send(worker, "a", timeout: 5_000) end)
+      assert_receive {:held_send, _from, "a", _opts}
+      GenServer.stop(worker, :shutdown)
+
+      assert Task.await(task) == {:error, {:producer_died, :shutdown}}
+    end
+
+    test "answers any other refusal at once", %{worker: worker} do
+      task = Task.async(fn -> Producer.send(worker, "a", timeout: 5_000) end)
+      assert_receive {:held_send, from, "a", _opts}
+      GenServer.reply(from, {:error, :producer_queue_full})
+
+      assert Task.await(task) == {:error, :producer_queue_full}
+    end
+  end
+
+  test "makes one attempt without a finite timeout" do
+    worker = start_supervised!({StubWorker, {:answer, {:error, :not_ready}}})
+
+    assert Producer.send(worker, "a") == {:error, :not_ready}
+    assert Producer.send(worker, "a", timeout: :infinity) == {:error, :not_ready}
+  end
+
+  test "hands the send over with a timeout of 0" do
+    worker = start_supervised!({StubWorker, {:hold, self()}})
+
+    assert Producer.send(worker, "a", timeout: 0) == {:error, :timeout}
+    assert_receive {:held_send, _from, "a", _opts}
   end
 
   ## Helpers

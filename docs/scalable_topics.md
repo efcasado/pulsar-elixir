@@ -45,8 +45,9 @@ bits of its 32-bit Murmur3 hash, as the Java client computes it, so producers of
 send a key to the same segment. A message without a key goes to any active segment.
 
 Until the producer has the topic's first layout, `Pulsar.Producer.await/2` answers its sends
-`{:error, :not_ready}`, rather than `send_async/3` itself. `Pulsar.Producer.await_ready/2` waits
-for the layout, and for a producer registered on every active segment.
+`{:error, :not_ready}`, rather than `send_async/3` itself. `Pulsar.Producer.send/3` with a positive,
+finite `:timeout` waits for the layout. `Pulsar.Producer.await_ready/2` also waits for a producer
+registered on every active segment.
 
 ### Consuming as a Queue
 
