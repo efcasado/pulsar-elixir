@@ -265,7 +265,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert published() == []
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_name: state.producer_name, producer_ready: true}
-      {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
+      {:noreply, state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
       assert [%{payload: "before"}] = published()
       assert state.phase == :ready
     end
@@ -279,7 +279,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 10}
-      {:noreply, _state} = Worker.handle_info({:broker_message, success}, state)
+      {:noreply, _state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
 
       assert [
                %{payload: "before", metadata: %{sequence_id: 1}},
@@ -290,12 +290,12 @@ defmodule Pulsar.Producer.ReconnectTest do
     test "numbers a batch that came due meanwhile after what another producer of its name stored", ctx do
       {_from, state} = send_message(%{ctx.state | batch_enabled: true}, "batched")
       state = disconnect(state, ctx.broker)
-      {:noreply, state} = Worker.handle_info(:flush_batch, state)
+      {:noreply, state} = ProducerState.written(Worker.handle_info(:flush_batch, state))
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 10}
-      {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
-      {:noreply, _state} = Worker.handle_info(:flush_batch, state)
+      {:noreply, state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
+      {:noreply, _state} = ProducerState.written(Worker.handle_info(:flush_batch, state))
 
       assert [%{metadata: %{sequence_id: 11}}] = published()
     end
@@ -357,17 +357,13 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.phase == :ready
     end
 
-    test "answers a frame the new broker refuses and sends the rest" do
-      # The stub refuses the second publish it sees: the first message, sent again.
-      broker = start_supervised!({BrokerStub, {self(), refuse: [1]}}, id: :refusing)
-      state = ProducerState.new(broker, client: :no_such_client)
-
-      {first, state} = send_message(state, "before")
+    test "answers a frame too large for the new broker and sends the rest", ctx do
+      {first, state} = send_message(ctx.state, String.duplicate("x", 500))
       published()
-      state = disconnect(state, broker)
+      state = disconnect(state, ctx.broker)
       {second, state} = send_message(state, "during")
 
-      state = registered(state, broker)
+      state = registered(%{state | broker_max_message_size: 200}, ctx.broker)
       assert [%{payload: "during", metadata: %{sequence_id: sequence_id}}] = published()
       assert_replied(first, {:error, :message_too_large})
 
@@ -438,7 +434,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
 
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 2}
-      {:noreply, _state} = Worker.handle_info({:broker_message, success}, state)
+      {:noreply, _state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
 
       assert [1, 2, 3] = Enum.map(published(), & &1.metadata.sequence_id)
     end
@@ -501,7 +497,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "numbers its sends after what the broker stored while it queued", %{state: state} do
       success = %Binary.CommandProducerSuccess{request_id: 9, producer_ready: true, last_sequence_id: 41}
-      {:noreply, state} = Worker.handle_info({:broker_message, success}, state)
+      {:noreply, state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
 
       {_from, _state} = send_message(state, "first")
       assert [%{metadata: %{sequence_id: 42}}] = published()
@@ -521,7 +517,9 @@ defmodule Pulsar.Producer.ReconnectTest do
   describe "a restarted worker" do
     test "asks with the epoch its predecessor was given once its queued registration succeeded", ctx do
       success = %Binary.CommandProducerSuccess{request_id: 7, producer_ready: true, topic_epoch: 3}
-      {:noreply, _state} = Worker.handle_info({:broker_message, success}, %{ctx.state | registration_request_id: 7})
+
+      {:noreply, _state} =
+        ProducerState.written(Worker.handle_info({:broker_message, success}, %{ctx.state | registration_request_id: 7}))
 
       opts =
         [topic: ctx.state.topic, access_mode: :wait_for_exclusive]
@@ -551,7 +549,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
-    {:noreply, state} = Worker.handle_cast({:send_message, payload, [], from}, state)
+    {:noreply, state} = ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))
     {from, state}
   end
 
@@ -567,7 +565,7 @@ defmodule Pulsar.Producer.ReconnectTest do
     state = %{state | broker_pid: broker, persisted_sequence_id: Keyword.get(opts, :persisted, -1)}
 
     {:noreply, state, {:continue, :start_batch_timer}} =
-      Worker.handle_continue({:registered, Keyword.get(opts, :ready, true)}, state)
+      ProducerState.written(Worker.handle_continue({:registered, Keyword.get(opts, :ready, true)}, state))
 
     state
   end

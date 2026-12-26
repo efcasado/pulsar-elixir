@@ -10,6 +10,9 @@ defmodule Pulsar.Producer.BatchTest do
   alias Pulsar.Test.Support.ProducerState
 
   @deliver_at_time 1_900_000_000_000
+  # A frame's size limit that lets through a batch of one short message, but not of two.
+  @fits_one_message 70
+  @fits_one_keyed_message 95
   @payload_of_60_bytes String.duplicate("x", 60)
   # The broker divides each segment's entry hashes into four equal buckets.
   @entry_bucket_splits [16_384, 32_768, 49_152]
@@ -129,8 +132,13 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   describe "an entry the broker would refuse" do
+    # Both are part of the frame, so its size depends on them.
+    setup %{state: state} do
+      %{state: %{state | producer_id: 1, producer_name: "p"}}
+    end
+
     test "is split in two, in order, when its messages could each be published", %{state: state} do
-      state = %{state | batch_max_bytes: false, broker_max_message_size: 60}
+      state = %{state | batch_max_bytes: false, broker_max_message_size: @fits_one_message}
       flush(state, [[], []])
 
       assert [first, second] = published()
@@ -140,14 +148,21 @@ defmodule Pulsar.Producer.BatchTest do
     end
 
     test "splits again a half that still does not fit", %{state: state} do
-      state = %{state | batch_max_bytes: false, broker_max_message_size: 60}
+      state = %{state | batch_max_bytes: false, broker_max_message_size: @fits_one_message}
       flush(state, [[], [], [], []])
 
       assert Enum.map(published(), &payloads_in_batch(&1.payload)) == [["msg-0"], ["msg-1"], ["msg-2"], ["msg-3"]]
     end
 
     test "stamps each half of a scalable topic's entry with the hashes it holds", %{state: state} do
-      state = %{state | segment: 0, entry_bucket_splits: [], batch_max_bytes: false, broker_max_message_size: 60}
+      state = %{
+        state
+        | segment: 0,
+          entry_bucket_splits: [],
+          batch_max_bytes: false,
+          broker_max_message_size: @fits_one_keyed_message
+      }
+
       flush(state, [[partition_key: "orders-1"], [partition_key: "a"]])
 
       assert [first, second] = published()
@@ -155,12 +170,20 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.metadata.entry_hash_min, second.metadata.entry_hash_max} == {27_058, 27_058}
     end
 
-    test "is published as is when it holds one message", %{state: state} do
-      state = %{state | broker_max_message_size: 50}
-      {:noreply, _state} = send_message(%{state | batch_size: 1}, @payload_of_60_bytes, [])
+    test "is refused when it holds one message, and leaves its sequence id for the next", %{state: state} do
+      state = %{state | batch_max_bytes: false, broker_max_message_size: @fits_one_message, batch_size: 1}
+      [large, small, last] = for _ <- 1..3, do: {self(), make_ref()}
 
-      assert [entry] = published()
-      assert entry.metadata.num_messages_in_batch == 1
+      {:noreply, state} = send_message(state, String.duplicate("x", 200), [], large)
+      {:noreply, state} = send_message(state, "msg-1", [], small)
+      {:noreply, state} = send_message(state, "msg-2", [], last)
+
+      assert [first, second] = published()
+      assert {first.command.sequence_id, second.command.sequence_id} == {1, 2}
+      assert_replied(large, {:error, :message_too_large})
+      refute_replied(small)
+      refute_replied(last)
+      assert {state.sequence_id, state.pending_messages, map_size(state.pending_frames)} == {2, 2, 2}
     end
   end
 
@@ -233,7 +256,11 @@ defmodule Pulsar.Producer.BatchTest do
 
     test "counts a batch's deadline from the oldest send its router took", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
-      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+
+      {:noreply, state} =
+        ProducerState.written(
+          Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+        )
 
       assert state.batch_started_at == taken_at
     end
@@ -309,36 +336,20 @@ defmodule Pulsar.Producer.BatchTest do
       assert payloads_in_batch(second.payload) == ["msg-1"]
     end
 
-    test "an entry the broker refuses fails its own callers and leaves the rest alone", %{state: state} do
-      refuses_second_entry = start_supervised!({BrokerStub, {self(), refuse: [1]}}, id: :refuses_second_entry)
-      state = %{key_based(state) | broker_pid: refuses_second_entry, batch_size: 3}
-      first_a = {self(), make_ref()}
-      b = {self(), make_ref()}
-      second_a = {self(), make_ref()}
+    test "an entry too large for the broker fails its own callers and leaves the rest alone", %{state: state} do
+      state = %{key_based(state) | batch_size: 3, broker_max_message_size: 200}
+      [first_a, b, second_a] = for _ <- 1..3, do: {self(), make_ref()}
 
-      {:noreply, state} = Worker.handle_cast({:send_message, "msg-0", [partition_key: "a"], first_a}, state)
-      {:noreply, state} = Worker.handle_cast({:send_message, "msg-1", [partition_key: "b"], b}, state)
-      {:noreply, state} = Worker.handle_cast({:send_message, "msg-2", [partition_key: "a"], second_a}, state)
+      {:noreply, state} = send_message(state, "msg-0", [partition_key: "a"], first_a)
+      {:noreply, state} = send_message(state, String.duplicate("x", 300), [partition_key: "b"], b)
+      {:noreply, state} = send_message(state, "msg-2", [partition_key: "a"], second_a)
 
       assert [entry] = published()
       assert payloads_in_batch(entry.payload) == ["msg-0", "msg-2"]
-      assert state.sequence_id == 2
-      assert map_size(state.pending_frames) == 1
+      assert {state.sequence_id, map_size(state.pending_frames)} == {2, 1}
       assert_replied(b, {:error, :message_too_large})
       refute_replied(first_a)
       refute_replied(second_a)
-    end
-
-    test "keeps the ids of a refused entry for the next one, having sent nothing", %{state: state} do
-      refuses_first_entry = start_supervised!({BrokerStub, {self(), refuse: [0]}}, id: :refuses_first_entry)
-      state = %{key_based(state) | broker_pid: refuses_first_entry}
-
-      state = flush(state, [[partition_key: "a"], [partition_key: "b"]])
-
-      assert [entry] = published()
-      assert entry.command.sequence_id == 1
-      assert state.sequence_id == 1
-      assert map_size(state.pending_frames) == 1
     end
   end
 
@@ -399,8 +410,8 @@ defmodule Pulsar.Producer.BatchTest do
     end
   end
 
-  defp send_message(state, payload, opts) do
-    Worker.handle_cast({:send_message, payload, opts, {self(), make_ref()}}, state)
+  defp send_message(state, payload, opts, from \\ {self(), make_ref()}) do
+    ProducerState.written(Worker.handle_cast({:send_message, payload, opts, from}, state))
   end
 
   defp key_based(state), do: %{state | batch_builder: :key_based}

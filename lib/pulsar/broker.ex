@@ -223,12 +223,12 @@ defmodule Pulsar.Broker do
   end
 
   @doc """
-  Publishes a message to the broker.
-  It expects the message to be already encoded in the Pulsar binary protocol format.
+  Writes a producer's encoded frames to the broker, in one write. The producer keeps each within
+  `get_max_message_size/1`.
   """
-  @spec publish_message(GenServer.server(), binary()) :: :ok | {:error, term()}
-  def publish_message(broker, encoded_message) do
-    :gen_statem.call(broker, {:publish_message, encoded_message})
+  @spec publish(GenServer.server(), [binary()]) :: :ok | {:error, term()}
+  def publish(broker, frames) do
+    :gen_statem.call(broker, {:publish, frames})
   end
 
   @doc """
@@ -578,15 +578,8 @@ defmodule Pulsar.Broker do
     :keep_state_and_data
   end
 
-  # An oversized frame is answered by closing the connection, which would take down every
-  # consumer and producer registered here.
-  def connected({:call, from}, {:publish_message, encoded_message}, %__MODULE__{max_message_size: limit} = broker)
-      when is_integer(limit) and byte_size(encoded_message) > limit do
-    {:keep_state, broker, [{:reply, from, {:error, :message_too_large}}]}
-  end
-
-  def connected({:call, from}, {:publish_message, encoded_message}, broker) do
-    case write(broker, encoded_message) do
+  def connected({:call, from}, {:publish, frames}, broker) do
+    case write(broker, frames) do
       :ok ->
         {:keep_state, broker, [{:reply, from, :ok}]}
 

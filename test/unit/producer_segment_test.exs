@@ -20,7 +20,10 @@ defmodule Pulsar.Producer.SegmentTest do
     test "counts a send's timeout from when its router first took it", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
 
-      {:noreply, state} = Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+      {:noreply, state} =
+        ProducerState.written(
+          Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+        )
 
       assert [%{taken_at: ^taken_at}] = Map.values(state.pending_frames)
     end
@@ -30,7 +33,9 @@ defmodule Pulsar.Producer.SegmentTest do
       taken_at = System.monotonic_time(:millisecond) - 2_000
 
       {:noreply, _state} =
-        Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
+        ProducerState.written(
+          Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
+        )
 
       assert published() == []
       assert_replied(from, {:error, :send_timeout})
@@ -43,7 +48,9 @@ defmodule Pulsar.Producer.SegmentTest do
       taken_at = System.monotonic_time(:millisecond) - 29_950
 
       {:noreply, state} =
-        Worker.handle_cast({:send_message, "older", [], {self(), make_ref()}, taken_at, :accepted}, state)
+        ProducerState.written(
+          Worker.handle_cast({:send_message, "older", [], {self(), make_ref()}, taken_at, :accepted}, state)
+        )
 
       assert Process.read_timer(state.send_timeout_timer) <= 50
     end
@@ -252,7 +259,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
-    {:noreply, state} = Worker.handle_cast({:send_message, payload, [], from}, state)
+    {:noreply, state} = ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))
     {from, state}
   end
 
@@ -260,7 +267,9 @@ defmodule Pulsar.Producer.SegmentTest do
     from = {self(), make_ref()}
 
     {:noreply, state} =
-      Worker.handle_cast({:send_message, payload, [], from, System.monotonic_time(:millisecond), admission}, state)
+      ProducerState.written(
+        Worker.handle_cast({:send_message, payload, [], from, System.monotonic_time(:millisecond), admission}, state)
+      )
 
     {from, state}
   end
@@ -273,7 +282,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
   defp registered(state, broker) do
     {:noreply, state, {:continue, :start_batch_timer}} =
-      Worker.handle_continue({:registered, true}, %{state | broker_pid: broker})
+      ProducerState.written(Worker.handle_continue({:registered, true}, %{state | broker_pid: broker}))
 
     state
   end

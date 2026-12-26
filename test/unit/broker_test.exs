@@ -208,7 +208,7 @@ defmodule Pulsar.BrokerTest do
     broker = %Broker{socket_module: :gen_tcp, socket: client}
 
     assert {:next_state, :disconnected, ^broker, [{:reply, :from, {:error, :disconnected}}]} =
-             Broker.connected({:call, :from}, {:publish_message, <<0>>}, broker)
+             Broker.connected({:call, :from}, {:publish, [<<0>>]}, broker)
   end
 
   test "releases the monitors it held when the connection goes" do

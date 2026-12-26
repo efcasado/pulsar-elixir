@@ -19,6 +19,20 @@ defmodule Pulsar.Test.Support.ProducerState do
     struct(Worker, Map.merge(defaults(broker), Map.new(overrides)))
   end
 
+  @doc """
+  Performs the write a callback has queued, which a worker does on a message to itself, and returns
+  the callback's result with the state after it.
+  """
+  def written(result) do
+    receive do
+      :write ->
+        {:noreply, state} = Worker.handle_info(:write, elem(result, 1))
+        put_elem(result, 1, state)
+    after
+      0 -> result
+    end
+  end
+
   defp defaults(broker) do
     unique = System.unique_integer([:positive])
     topic = "persistent://public/default/producer-state-#{unique}"

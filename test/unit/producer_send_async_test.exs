@@ -340,6 +340,6 @@ defmodule Pulsar.Producer.SendAsyncTest do
   defp cast_with_ref(state, payload) do
     ref = make_ref()
 
-    {ref, Worker.handle_cast({:send_message, payload, [], {self(), ref}}, state)}
+    {ref, ProducerState.written(Worker.handle_cast({:send_message, payload, [], {self(), ref}}, state))}
   end
 end
