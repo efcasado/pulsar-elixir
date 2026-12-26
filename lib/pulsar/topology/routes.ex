@@ -53,22 +53,24 @@ defmodule Pulsar.Topology.Routes do
   end
 
   @doc """
-  Finds what takes a send to `producer`. Returns `:error` for a pid that is not a started root: a
-  worker, a supervisor, a root still starting, or a process that has exited.
+  Finds the worker or router that takes a send to `producer`. It is not checked to be running, as
+  that would wait for a busy one. Returns `:error` for a process that is not a started root: a
+  worker, a supervisor, or a root still starting.
   """
-  @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found} | :error
+  @spec find(pid(), binary() | nil) ::
+          {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found | {:producer_died, :noproc}} | :error
   def find(producer, partition_key) do
     case Process.info(producer, {:dictionary, __MODULE__}) do
       {_key, :undefined} -> :error
       {_key, :none} -> {:error, :not_found}
       {_key, routes} -> route(routes, partition_key)
-      nil -> :error
+      nil -> {:error, {:producer_died, :noproc}}
     end
   end
 
   defp route(routes, partition_key) do
     case lookup(routes, :router) do
-      {:router, router} -> with {:ok, router} <- running(router), do: {:ok, {:router, router}}
+      {:router, router} -> {:ok, {:router, router}}
       nil -> route_partition(routes, partition_key)
       :gone -> {:error, :not_found}
     end
@@ -77,7 +79,7 @@ defmodule Pulsar.Topology.Routes do
   defp route_partition(routes, partition_key) do
     with {:partitions, count, hashing_scheme} <- lookup(routes, :partitions),
          {_index, worker} <- lookup(routes, select(partition_key, hashing_scheme, count)) do
-      running(worker)
+      {:ok, worker}
     else
       nil -> {:error, :not_ready}
       :gone -> {:error, :not_found}
@@ -93,7 +95,4 @@ defmodule Pulsar.Topology.Routes do
 
   defp select(nil, _hashing_scheme, count), do: :rand.uniform(count) - 1
   defp select(partition_key, hashing_scheme, count), do: Hash.partition(hashing_scheme, partition_key, count)
-
-  # One that has gone stays in the table until its replacement starts.
-  defp running(pid), do: if(Process.alive?(pid), do: {:ok, pid}, else: {:error, :not_ready})
 end
