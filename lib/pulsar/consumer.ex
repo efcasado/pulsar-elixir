@@ -349,13 +349,14 @@ defmodule Pulsar.Consumer do
   2,147,483,647 permits, the most the broker accepts. A batch can leave a consumer owing permits;
   see [Flow Control](#module-flow-control). Permits granted here go towards that first.
 
-  Takes the stable consumer root, one of its worker pids, or its name. Every live worker behind
-  a root is granted the permits before any error is returned. Retrying by name is safe, since a
-  worker that already holds permits is only over-credited, and a worker that refused has usually
-  been replaced by one with a different pid. A configured partition with no live worker is
-  `{:error, :no_consumers_available}`. When partitions fail for different reasons, any one of
-  their errors is returned. A queue consumer's segment whose topic the broker has deleted before
-  the layout dropping it arrives has no worker until then, and reads as unavailable.
+  Takes the stable consumer root, one of its worker pids, or its name. A grant through a root
+  tries every live worker and returns the first worker error. If all live workers accept the
+  grant but a configured partition has no live worker, it returns `{:error, :no_consumers_available}`.
+  A queue consumer's segment whose topic the broker has deleted before the layout dropping it
+  arrives has no worker until then, and reads as unavailable.
+
+  Retrying by name is safe, since a worker that already holds permits is only over-credited,
+  and a worker that refused has usually been replaced by one with a different pid.
 
   A root that belongs to a producer returns `{:error, :not_found}`.
 
@@ -391,25 +392,23 @@ defmodule Pulsar.Consumer do
     end
   end
 
-  # A partition stays listed while its worker is down, so an empty list means that none have been
-  # started or assigned yet.
+  # A partition stays listed while its worker is down.
   defp grant_all([], _permits), do: {:error, :not_ready}
 
   defp grant_all(partitions, permits) do
-    partitions
-    |> Enum.map(fn {_index, worker} -> grant(worker, permits) end)
-    |> Enum.find(:ok, &(&1 != :ok))
+    results = for {_index, worker} <- partitions, is_pid(worker), do: grant(worker, permits)
+    fallback = if length(results) < length(partitions), do: {:error, :no_consumers_available}, else: :ok
+
+    Enum.find(results, fallback, &(&1 != :ok))
   end
 
   # A worker listed a moment ago can be gone by the time it is called, which exits rather than
   # answering; that is a failure to report, not one to propagate.
-  defp grant(worker, permits) when is_pid(worker) do
+  defp grant(worker, permits) do
     Worker.send_flow(worker, permits)
   catch
     :exit, reason -> {:error, reason}
   end
-
-  defp grant(_not_running, _permits), do: {:error, :no_consumers_available}
 
   @doc """
   Returns the topic a consumer is subscribed to.

@@ -252,6 +252,20 @@ defmodule Pulsar.TopologyTest do
       assert Task.await(grant) == {:error, :refused}
     end
 
+    test "returns the first worker refusal even when an earlier partition is down", %{root: root} do
+      [{index, _worker} | _] = Topology.partitions(root)
+      :ok = Supervisor.terminate_child(root, {:partition, index})
+
+      grant = Task.async(fn -> Pulsar.Consumer.send_flow(root, 1) end)
+
+      assert_receive {{:send_flow, 1}, _worker, first}
+      GenServer.reply(first, {:error, :not_ready})
+      assert_receive {{:send_flow, 1}, _worker, second}
+      GenServer.reply(second, {:error, :refused})
+
+      assert Task.await(grant) == {:error, :not_ready}
+    end
+
     test "grants every other worker its permits after one exits", %{root: root, workers: workers} do
       grant = Task.async(fn -> Pulsar.Consumer.send_flow(root, 1) end)
 
@@ -775,6 +789,7 @@ defmodule Pulsar.TopologyTest do
       assert Process.alive?(root)
       assert Topology.partitions(root) == [{0, :undefined}]
       assert Topology.workers(root) == []
+      assert Pulsar.Consumer.send_flow(root, 1) == {:error, :no_consumers_available}
     end
 
     test "leaves nothing behind once the resource has been stopped" do
