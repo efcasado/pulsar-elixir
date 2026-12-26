@@ -149,7 +149,6 @@ defmodule Pulsar.Protocol do
 
   defp encode_message_metadata(metadata, _batch?), do: Binary.MessageMetadata.encode(metadata)
 
-  # Joins the pieces only here, so that a payload is copied once.
   defp frame(command, rest) do
     command_size = byte_size(command)
     total_size = 4 + command_size + IO.iodata_length(rest)
