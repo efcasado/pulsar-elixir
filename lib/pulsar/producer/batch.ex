@@ -67,14 +67,11 @@ defmodule Pulsar.Producer.Batch do
   Encodes an entry whose messages, oldest first, take the sequence ids from `sequence_id` on.
   Returns `metadata` with what describes the entry, and its payload, uncompressed.
   """
-  @spec encode(t(), integer(), Binary.MessageMetadata.t()) :: {Binary.MessageMetadata.t(), binary()}
+  @spec encode(t(), integer(), Binary.MessageMetadata.t()) :: {Binary.MessageMetadata.t(), iodata()}
   def encode([{first, _from} | _rest] = entry, sequence_id, metadata) do
     count = length(entry)
 
-    payload =
-      entry
-      |> Enum.with_index(fn {message, _from}, index -> encode_message(message, sequence_id + index) end)
-      |> IO.iodata_to_binary()
+    payload = Enum.with_index(entry, fn {message, _from}, index -> encode_message(message, sequence_id + index) end)
 
     metadata = %{
       metadata
@@ -83,7 +80,7 @@ defmodule Pulsar.Producer.Batch do
         # high-water mark short of what was handed out.
         highest_sequence_id: sequence_id + count - 1,
         num_messages_in_batch: count,
-        uncompressed_size: byte_size(payload),
+        uncompressed_size: IO.iodata_length(payload),
         # Key_Shared reads the sticky key off the entry rather than the messages inside it, and
         # invents one per entry when it finds none, scattering a key across consumers.
         partition_key: first.partition_key,
@@ -104,6 +101,6 @@ defmodule Pulsar.Producer.Batch do
         sequence_id: sequence_id
       })
 
-    <<byte_size(metadata)::32, metadata::binary, message.payload::binary>>
+    [<<byte_size(metadata)::32>>, metadata, message.payload]
   end
 end
