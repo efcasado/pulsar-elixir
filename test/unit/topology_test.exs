@@ -580,7 +580,7 @@ defmodule Pulsar.TopologyTest do
     @tag telemetry_listen: [[:pulsar, :topology, :reconciliation, :stop]]
     test "periodically reconciles partitions added after initialization" do
       test_pid = self()
-      responses = start_supervised!({Agent, fn -> [2, 4, 2] end})
+      responses = start_supervised!({Agent, fn -> [2, 4, 2, 0] end})
 
       resolver = fn _topic, _opts ->
         partitions =
@@ -595,41 +595,40 @@ defmodule Pulsar.TopologyTest do
 
       {root, _registry} = start_async_topology(resolver, partition_discovery_interval_ms: 10)
 
-      assert_receive {:resolved, 2}
       :ok = Topology.await_ready(root, 1_000)
 
-      assert_receive {:telemetry_event,
-                      %{
-                        metadata: %{
-                          desired_partition_count: 2,
-                          partition_count: 2,
-                          success: true
-                        }
-                      }}
+      for {desired, count, added} <- [{2, 2, [0, 1]}, {4, 4, [2, 3]}, {2, 4, []}, {0, 4, []}] do
+        assert_receive {:resolved, ^desired}
 
-      assert_receive {:resolved, 4}
-
-      assert_receive {:telemetry_event,
-                      %{
-                        metadata: %{
-                          desired_partition_count: 4,
-                          partition_count: 4,
-                          success: true
-                        }
-                      }}
-
-      assert_receive {:resolved, 2}
-
-      assert_receive {:telemetry_event,
-                      %{
-                        metadata: %{
-                          desired_partition_count: 2,
-                          partition_count: 4,
-                          success: true
-                        }
-                      }}
+        assert_receive {:telemetry_event,
+                        %{
+                          metadata: %{
+                            desired_partition_count: ^desired,
+                            partition_count: ^count,
+                            added_partitions: ^added,
+                            success: true
+                          }
+                        }}
+      end
 
       assert length(Topology.partitions(root)) == 4
+    end
+
+    test "a non-partitioned topic keeps its worker and refuses a switch to partitions" do
+      {root, _registry} = start_topology(0)
+      [{0, worker}] = Topology.partitions(root)
+
+      assert {:ok, %{partition_count: 0, added_partitions: []}} = Root.reconcile(root, 0, %{})
+      assert {:error, {:incompatible_topology, :non_partitioned, 2}} = Root.reconcile(root, 2, %{})
+      assert Topology.partitions(root) == [{0, worker}]
+    end
+
+    test "refuses a tree with both a non-partitioned topic and a partition" do
+      {root, _registry} = start_topology(0)
+      {:ok, spec} = :supervisor.get_childspec(root, {:topic, :non_partitioned})
+      {:ok, _partition} = Supervisor.start_child(root, %{spec | id: {:partition, 0}})
+
+      assert {:error, :inconsistent_topology} = Root.reconcile(root, 2, %{})
     end
 
     test "adds missing partitions in order, so a failure leaves no gap" do
