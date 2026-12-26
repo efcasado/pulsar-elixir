@@ -880,9 +880,9 @@ defmodule Pulsar.Producer.Worker do
   # A send answered before its turn, as one that ran out of time, is no longer pending and so not
   # written.
   #
-  # Frames that find their connection going down wait with the rest of its pending sends: the
-  # producer hears of that next, by the connection's exit or its monitor, and sends them again once
-  # it has registered.
+  # Frames that find their connection going down, or already back up without this producer, wait with
+  # the rest of its pending sends: the producer hears of that next, by the connection's exit or its
+  # monitor, and sends them again once it has registered.
   defp write(state) do
     frames =
       for sequence_id <- Enum.reverse(state.unwritten),
@@ -890,7 +890,7 @@ defmodule Pulsar.Producer.Worker do
           do: frame
 
     try do
-      Pulsar.Broker.publish(state.broker_pid, frames)
+      Pulsar.Broker.publish(state.broker_pid, state.producer_id, frames)
     catch
       # The connection exited while the call was in flight; its monitor reports it.
       :exit, _reason -> :ok

@@ -1,6 +1,6 @@
 defmodule Pulsar.Test.Support.BrokerStub do
   @moduledoc """
-  Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish/2`
+  Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish/3`
   makes, and hands the frames to the test process so they can be decoded. Answers a lookup with `url/0`,
   a consumer's or producer's registration, and refuses a producer's create. Never answers a scalable session open, as a connection
   busy past the caller's timeout.
@@ -109,7 +109,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
     {:reply, :ok, state}
   end
 
-  def handle_call({:publish, frames}, _from, state) do
+  def handle_call({:publish, _producer_id, frames}, _from, state) do
     send(state.notify_pid, {:published, frames})
     {:reply, :ok, state}
   end

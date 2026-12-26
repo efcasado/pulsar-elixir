@@ -224,11 +224,12 @@ defmodule Pulsar.Broker do
 
   @doc """
   Writes a producer's encoded frames to the broker, in one write. The producer keeps each within
-  `get_max_message_size/1`.
+  `get_max_message_size/1`. Refuses them with `{:error, :disconnected}` if the producer has not
+  registered since the connection was last lost.
   """
-  @spec publish(GenServer.server(), [binary()]) :: :ok | {:error, term()}
-  def publish(broker, frames) do
-    :gen_statem.call(broker, {:publish, frames})
+  @spec publish(GenServer.server(), integer(), [binary()]) :: :ok | {:error, :disconnected}
+  def publish(broker, producer_id, frames) do
+    :gen_statem.call(broker, {:publish, producer_id, frames})
   end
 
   @doc """
@@ -578,7 +579,14 @@ defmodule Pulsar.Broker do
     :keep_state_and_data
   end
 
-  def connected({:call, from}, {:publish, frames}, broker) do
+  # A server closes the connection, and so every producer and consumer on it, over a frame for a
+  # producer it does not know.
+  def connected({:call, from}, {:publish, producer_id, _frames}, %__MODULE__{registrations: registrations})
+      when not is_map_key(registrations, producer_id) do
+    {:keep_state_and_data, [{:reply, from, {:error, :disconnected}}]}
+  end
+
+  def connected({:call, from}, {:publish, _producer_id, frames}, broker) do
     case write(broker, frames) do
       :ok ->
         {:keep_state, broker, [{:reply, from, :ok}]}

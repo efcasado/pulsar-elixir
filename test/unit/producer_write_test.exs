@@ -70,6 +70,20 @@ defmodule Pulsar.Producer.WriteTest do
     assert [["a", "b"]] = payloads()
   end
 
+  test "what the connection refused to write is sent once the producer registers again", %{state: state, broker: broker} do
+    refusing = refusing_a_write()
+    state = %{state | broker_pid: refusing} |> queue("a") |> write()
+
+    {:noreply, state, {:continue, :register_producer}} =
+      Worker.handle_info({:EXIT, refusing, :broker_disconnected}, state)
+
+    {:noreply, state, _continue} = Worker.handle_continue({:registered, true}, %{state | broker_pid: broker})
+    state |> queue("b") |> write()
+
+    assert_received :refused
+    assert [["a", "b"]] = payloads()
+  end
+
   test "what was not written when the segment was sealed is dropped, even if the close times out", ctx do
     state = queue(%{ctx.state | segment: 0, broker_pid: never_answering_a_close()}, "a")
 
@@ -93,6 +107,18 @@ defmodule Pulsar.Producer.WriteTest do
     Worker.terminate(:shutdown, queue(state, "a"))
 
     assert [["a"]] = payloads()
+  end
+
+  defp refusing_a_write do
+    test = self()
+
+    spawn(fn ->
+      receive do
+        {:"$gen_call", from, {:publish, _producer_id, _frames}} ->
+          send(test, :refused)
+          GenServer.reply(from, {:error, :disconnected})
+      end
+    end)
   end
 
   # Its exit reads to the caller as a call that timed out, without the wait.
