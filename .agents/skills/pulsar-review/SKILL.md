@@ -14,8 +14,11 @@ description: Independently review a pulsar-elixir pull request, branch, or uncom
 3. Check project conventions. Use [AGENTS.md](../../../AGENTS.md), the relevant portion of
    [CONTRIBUTING.md](../../../CONTRIBUTING.md), and nearby code. For OTP changes, check ownership,
    failure propagation, and recovery against the [architecture guide](../../../docs/architecture.md).
-   Apply the [deslop](../deslop/SKILL.md) checks to indirection, options, fallbacks, and comments.
-4. Check whether the tests would catch the reported problem. Follow
+4. Challenge unnecessary complexity even when the code works and the tests pass. Apply the
+   [deslop](../deslop/SKILL.md) checks to the whole changed path. For each simplification you
+   propose, name what can be removed and explain how the simpler version preserves the contract,
+   including who handles failures.
+5. Check whether the tests would catch the reported problem. Follow
    [Writing tests](../../../CONTRIBUTING.md#writing-tests), especially what the test observes and
    which event makes the assertion meaningful.
 
