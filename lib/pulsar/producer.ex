@@ -273,8 +273,9 @@ defmodule Pulsar.Producer do
   producer's `:DOWN` message arrive in its mailbox. If the reference is never awaited, the reply
   remains unread there.
 
-  Routing failures, such as a producer still discovering its topology, are returned immediately.
-  Once a worker accepts the send, producer errors such as a full queue are returned by `await/2`.
+  Routing failures, such as a producer still discovering its topology or one that has stopped, are
+  returned immediately. Errors of the worker it routes to, such as a full queue, are returned by
+  `await/2`.
   """
   @spec send_async(pid() | String.t() | atom(), binary(), keyword()) ::
           {:ok, reference()} | {:error, term()}
@@ -291,7 +292,8 @@ defmodule Pulsar.Producer do
 
   @doc """
   Waits for a send started by `send_async/3`, answering as `send/3` would have in one attempt: a
-  worker that is not ready is reported as `{:error, :not_ready}`, not waited for.
+  worker that is not ready, or that had stopped before the send reached it, is reported as
+  `{:error, :not_ready}`, not waited for.
 
   A producer that goes down before answering is reported as `{:error, {:producer_died, reason}}`.
 
@@ -306,6 +308,10 @@ defmodule Pulsar.Producer do
       {^ref, reply} ->
         Process.demonitor(ref, [:flush])
         reply
+
+      # It had stopped before it was monitored, and so before it was sent the message.
+      {:DOWN, ^ref, :process, _pid, :noproc} ->
+        {:error, :not_ready}
 
       {:DOWN, ^ref, :process, _pid, reason} ->
         {:error, {:producer_died, reason}}
@@ -396,7 +402,6 @@ defmodule Pulsar.Producer do
         # Its name is registered before its init/1 runs.
         :root -> {:error, :not_ready}
         :supervisor -> {:error, :not_found}
-        # Or a pid that has exited, which the monitor in hand_over/3 reports.
         :worker -> {:ok, producer}
       end
     end

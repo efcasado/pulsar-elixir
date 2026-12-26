@@ -106,6 +106,14 @@ defmodule Pulsar.ProducerTest do
       assert Task.await(task) == {:ok, 0}
     end
 
+    test "ends at once when the producer has stopped" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+      Supervisor.stop(root)
+
+      assert Producer.send(root, "payload", timeout: 5_000) == {:error, {:producer_died, :noproc}}
+    end
+
     test "does not move to another producer that takes the name" do
       client = :"producer-wait-#{System.unique_integer([:positive])}"
 
@@ -125,6 +133,24 @@ defmodule Pulsar.ProducerTest do
       root = start_routing_topology()
 
       assert Producer.send(root, "payload", timeout: 50) == {:error, :timeout}
+    end
+  end
+
+  describe "send_async/3" do
+    test "is answered as not ready for a worker that has stopped" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+      :ok = Supervisor.terminate_child(partition_supervisor(root, 0), RoutingWorker)
+
+      assert {:ok, ref} = Producer.send_async(root, "payload")
+      assert Producer.await(ref) == {:error, :not_ready}
+    end
+
+    test "is refused for a producer that has stopped" do
+      root = start_routing_topology()
+      Supervisor.stop(root)
+
+      assert Producer.send_async(root, "payload") == {:error, {:producer_died, :noproc}}
     end
   end
 
