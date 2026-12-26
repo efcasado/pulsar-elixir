@@ -90,71 +90,33 @@ defmodule Pulsar.Topology.Root do
   def reconcile(root, desired, config) when is_integer(desired) and desired >= 0 do
     children = Supervisor.which_children(root)
 
-    case reconcile_children(root, children, desired, config) do
-      {:ok, partition_count, added_partitions} ->
-        put_partitions(config, desired)
-        {:ok, %{partition_count: partition_count, added_partitions: added_partitions}}
+    non_partitioned? = Enum.any?(children, &match?({{:topic, :non_partitioned}, _, :supervisor, _}, &1))
+    partitions = for {{:partition, index}, _pid, :supervisor, _modules} <- children, do: index
 
-      {:error, _reason} = error ->
-        error
+    result =
+      case {non_partitioned?, partitions, desired} do
+        {true, [_ | _], _} -> {:error, :inconsistent_topology}
+        {true, [], 0} -> {:ok, []}
+        {true, [], _} -> {:error, {:incompatible_topology, :non_partitioned, desired}}
+        {false, [], 0} -> with :ok <- start_partition(root, topic_child_spec(config)), do: {:ok, [0]}
+        {false, _, 0} -> {:ok, []}
+        {false, _, _} -> add_missing_partitions(root, desired, partitions, config)
+      end
+
+    with {:ok, added} <- result do
+      put_partitions(config, desired)
+      {:ok, %{partition_count: max(desired, partition_width(partitions)), added_partitions: added}}
     end
   end
+
+  defp partition_width([]), do: 0
+  defp partition_width(partitions), do: Enum.max(partitions) + 1
 
   # A non-partitioned topic counts zero partitions, and has one worker.
   defp put_partitions(%{routes: routes, opts: opts}, desired),
     do: Routes.put_partitions(routes, max(desired, 1), opts[:hashing_scheme])
 
   defp put_partitions(_consumer, _desired), do: :ok
-
-  defp reconcile_children(root, children, desired, config) do
-    topic? = Enum.any?(children, &match?({{:topic, :non_partitioned}, _, :supervisor, _}, &1))
-
-    partitions =
-      Enum.flat_map(children, fn
-        {{:partition, index}, _pid, :supervisor, _modules} -> [index]
-        _child -> []
-      end)
-
-    reconcile_shape(topology_shape(topic?, partitions), root, desired, config)
-  end
-
-  defp topology_shape(true, partitions) do
-    if partitions == [], do: :non_partitioned, else: :inconsistent
-  end
-
-  defp topology_shape(false, partitions) do
-    if partitions == [], do: :empty, else: {:partitioned, partitions}
-  end
-
-  defp reconcile_shape(:non_partitioned, _root, 0, _config), do: {:ok, 0, []}
-
-  defp reconcile_shape(:non_partitioned, _root, desired, _config) do
-    {:error, {:incompatible_topology, :non_partitioned, desired}}
-  end
-
-  defp reconcile_shape(:inconsistent, _root, _desired, _config) do
-    {:error, :inconsistent_topology}
-  end
-
-  defp reconcile_shape({:partitioned, partitions}, _root, 0, _config) do
-    {:ok, partition_width(partitions), []}
-  end
-
-  defp reconcile_shape({:partitioned, partitions}, root, desired, config) do
-    with {:ok, added_partitions} <- add_missing_partitions(root, desired, partitions, config) do
-      {:ok, max(desired, partition_width(partitions)), added_partitions}
-    end
-  end
-
-  defp reconcile_shape(:empty, root, 0, config) do
-    with :ok <- start_partition(root, topic_child_spec(config)), do: {:ok, 0, [0]}
-  end
-
-  defp reconcile_shape(:empty, root, desired, config) do
-    with {:ok, added_partitions} <- add_missing_partitions(root, desired, [], config) do
-      {:ok, desired, added_partitions}
-    end
-  end
 
   @typep segment_outcome :: %{
            segment_count: non_neg_integer(),
@@ -245,10 +207,8 @@ defmodule Pulsar.Topology.Root do
     end)
   end
 
-  defp partition_width(partitions), do: Enum.max(partitions) + 1
-
   defp add_missing_partitions(root, desired, existing, config) do
-    missing = Enum.reject(0..(desired - 1), &(&1 in existing))
+    missing = Enum.to_list(0..(desired - 1)) -- existing
 
     Enum.reduce_while(missing, {:ok, missing}, fn index, added ->
       case start_partition(root, partition_child_spec(index, config)) do
