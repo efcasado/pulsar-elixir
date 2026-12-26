@@ -929,6 +929,31 @@ defmodule Pulsar.Consumer.WorkerTest do
       assert invalid.validation_error == :decompression_failed
     end
 
+    test "a repeated chunk replaces the payload and ACK id but keeps both deliveries in arrival order" do
+      state = struct(reporting_state(), max_pending_chunked_messages: 1)
+      compressed = :zlib.compress(@chunked)
+      <<first, rest::binary>> = compressed
+      original = chunk_delivery(0, "bad", uncompressed_size: byte_size(@chunked), total_chunk_msg_size: 1)
+
+      {:broker_message, {command, bytes}} =
+        chunk_delivery(0, <<first>>, uncompressed_size: 1, total_chunk_msg_size: byte_size(compressed))
+
+      replacement = put_in(command.message_id.entryId, 3)
+
+      {:noreply, state} = Worker.handle_info(original, state)
+      {:noreply, state} = Worker.handle_info({:broker_message, {replacement, bytes}}, state)
+      refute_received {:handled, _}
+      refute_received {:invalid, _}
+
+      {:noreply, state} = Worker.handle_info(chunk_delivery(1, rest, []), state)
+      assert_received {:handled, message}
+      assert message.payload == @chunked
+      assert Enum.sort(Enum.map(message.message_id, & &1.entryId)) == [2, 3]
+      assert Enum.map(message.raw.command, & &1.message_id.entryId) == [1, 3, 2]
+      assert Enum.map(message.raw.metadata, & &1.chunk_id) == [0, 0, 1]
+      assert state.flow_outstanding_permits == 97
+    end
+
     test "uses chunk zero metadata when chunks arrive out of order" do
       compressed = :zlib.compress(@chunked)
       half = div(byte_size(compressed), 2)
@@ -937,11 +962,17 @@ defmodule Pulsar.Consumer.WorkerTest do
       inconsistent = [uncompressed_size: 1, total_chunk_msg_size: byte_size(compressed)]
       state = struct(reporting_state(), max_pending_chunked_messages: 10)
 
-      {:noreply, state} = Worker.handle_info(chunk_delivery(1, second, inconsistent), state)
+      {:broker_message, {command, bytes}} = chunk_delivery(1, second, inconsistent)
+      broker = Binary.BrokerEntryMetadata.encode(%Binary.BrokerEntryMetadata{index: 42})
+      entry = <<0x0E02::16, byte_size(broker)::32, broker::binary, bytes::binary>>
+
+      {:noreply, state} = Worker.handle_info({:broker_message, {command, entry}}, state)
       {:noreply, _state} = Worker.handle_info(chunk_delivery(0, first, canonical), state)
 
       assert_received {:handled, message}
       assert message.payload == @chunked
+      assert Enum.map(message.raw.metadata, & &1.chunk_id) == [1, 0]
+      assert [%{index: 42}, nil] = message.raw.broker_metadata
     end
   end
 
@@ -1060,6 +1091,9 @@ defmodule Pulsar.Consumer.WorkerTest do
       refute_received {:handled, _message}
       assert invalid.validation_error == :incomplete_chunked_message
       assert invalid.chunk_metadata.error == :expired
+      assert invalid.chunk_metadata.received_chunks == 2
+      assert invalid.payload == "first second"
+      assert Enum.map(invalid.raw.metadata, & &1.chunk_id) == [0, 1]
 
       ack = sent_ack()
       assert ack.validation_error == nil
