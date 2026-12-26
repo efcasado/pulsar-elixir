@@ -627,15 +627,18 @@ it. `Pulsar.Broker` routes a session's updates by its session id and closes the 
 for a watcher that exits.
 
 After a metadata lookup, the controller reconciles the root and remembers the resulting partition
-count. A pass adds missing partitions from highest index to lowest. Existing partitions are not
+count. A pass adds missing partitions in order. Existing partitions are not
 replaced, partitions that have been stopped are left alone, and a lower metadata result never
 removes partitions.
 
-Starting higher indexes first lets producer routing treat growth as one transition. Routing
-uses the contiguous partition range beginning at zero, so a partial 4-to-6 expansion continues
-to use modulus 4 until both new partitions exist, then switches directly to modulus 6. Restarting
-or stopped partitions retain their slots and return an availability error instead of temporarily
-moving the key to another partition.
+The controller tells a producer the partition count only once every partition is in the tree, so a
+partial 4-to-6 expansion continues to use modulus 4, then switches directly to modulus 6. A
+partition whose worker is restarting or stopped keeps its place, and a send to it answers
+`{:error, :not_ready}` instead of temporarily moving the key to another partition.
+
+A send calls no supervisor. A producer's root owns a table with the pid of each partition's worker,
+or of a scalable producer's router. The supervisor that starts one enters it, over the entry its
+predecessor had, and the table goes with the root.
 
 A public name resolves through the client registry to the stable root. The facades classify a
 pid from its OTP initial call, read partition identity from the root's child ids, and traverse only

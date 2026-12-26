@@ -28,12 +28,12 @@ defmodule Pulsar.Producer do
 
   alias Pulsar.Backoff
   alias Pulsar.Client
-  alias Pulsar.Hash
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
   alias Pulsar.Topology
   alias Pulsar.Topology.Root
+  alias Pulsar.Topology.Routes
 
   @typedoc """
   What a chunked send is answered with, since its message spans several broker messages.
@@ -254,8 +254,7 @@ defmodule Pulsar.Producer do
   end
 
   defp publish(producer, kind, message, opts, deadline) do
-    with {:ok, ref} <- publish_async(producer, kind, message, opts, deadline),
-         do: await(ref, Topology.remaining(deadline))
+    with {:ok, ref} <- publish_async(producer, kind, message, opts), do: await(ref, Topology.remaining(deadline))
   end
 
   @doc """
@@ -284,7 +283,7 @@ defmodule Pulsar.Producer do
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
     with {:ok, producer, kind} <- resolve(producer, opts),
-         do: publish_async(producer, kind, message, fix_delivery(opts), :infinity)
+         do: publish_async(producer, kind, message, fix_delivery(opts))
   end
 
   # Once per send, as a root that has since stopped would read as a worker. Only roots have names.
@@ -354,15 +353,8 @@ defmodule Pulsar.Producer do
 
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
-  defp publish_async(producer, kind, message, opts, deadline) do
-    with {:ok, worker} <- resolve_worker(producer, kind, opts, deadline) do
-      if Topology.remaining(deadline) == 0,
-        do: {:error, :timeout},
-        else: hand_over(worker, message, opts)
-    end
-  catch
-    :exit, {:timeout, {GenServer, :call, _call}} -> {:error, :timeout}
-    :exit, reason -> {:error, {:producer_died, reason}}
+  defp publish_async(producer, kind, message, opts) do
+    with {:ok, worker} <- resolve_worker(producer, kind, opts), do: hand_over(worker, message, opts)
   end
 
   defp hand_over(worker, _message, _opts) when worker == self(), do: {:error, :calling_self}
@@ -400,63 +392,16 @@ defmodule Pulsar.Producer do
     end
   end
 
-  defp resolve_worker(worker, :worker, _opts, _deadline), do: {:ok, worker}
-  defp resolve_worker(_supervisor, :supervisor, _opts, _deadline), do: {:error, :not_found}
+  defp resolve_worker(worker, :worker, _opts), do: {:ok, worker}
+  defp resolve_worker(_supervisor, :supervisor, _opts), do: {:error, :not_found}
 
-  defp resolve_worker(root, :root, opts, deadline) do
-    case Topology.routing(root, Topology.remaining(deadline)) do
-      {:router, router} -> route_scalable(router, opts)
-      {:partitions, partitions, hashing_scheme} -> route(partitions, hashing_scheme, opts, deadline)
-      {:error, :not_found} = error -> error
-    end
-  end
-
-  # A key is checked here, so that a bad one fails its caller rather than the router.
-  defp route_scalable(router, opts) do
+  # A bad key fails its caller here, rather than the router.
+  defp resolve_worker(root, :root, opts) do
     case Keyword.get(opts, :partition_key) do
-      key when is_binary(key) or is_nil(key) -> with {:ok, router} <- available(router), do: {:ok, {:router, router}}
+      key when is_binary(key) or is_nil(key) -> Routes.find(root, key)
       _key -> raise ArgumentError, ":partition_key must be a binary"
     end
   end
-
-  defp route([], _hashing_scheme, _opts, _deadline), do: {:error, :not_ready}
-
-  defp route(partitions, hashing_scheme, opts, deadline) do
-    # Missing partitions are added highest-first, so the contiguous width stays at the old
-    # modulus until every new slot exists. Restarting partitions remain present and retain their
-    # slot, avoiding a temporary key remap during either growth or recovery.
-    case routing_width(partitions) do
-      0 ->
-        {:error, :not_ready}
-
-      width ->
-        index = select_partition(opts, hashing_scheme, width)
-
-        case List.keyfind(partitions, index, 0) do
-          {_index, partition} -> partition |> Topology.partition_worker(Topology.remaining(deadline)) |> available()
-          nil -> {:error, {:partition_not_found, index}}
-        end
-    end
-  end
-
-  defp routing_width(partitions) do
-    partitions
-    |> Enum.map(&elem(&1, 0))
-    |> Enum.sort()
-    |> Enum.reduce_while(0, fn index, width ->
-      if index == width, do: {:cont, width + 1}, else: {:halt, width}
-    end)
-  end
-
-  defp select_partition(opts, hashing_scheme, partitions) do
-    case Keyword.get(opts, :partition_key) do
-      nil -> Enum.random(0..(partitions - 1))
-      partition_key -> Hash.partition(hashing_scheme, partition_key, partitions)
-    end
-  end
-
-  defp available(worker) when is_pid(worker), do: {:ok, worker}
-  defp available(_not_running), do: {:error, :not_ready}
 
   @doc false
   def id(opts), do: Keyword.get_lazy(opts, :name, fn -> default_name(Keyword.get(opts, :topic)) end)

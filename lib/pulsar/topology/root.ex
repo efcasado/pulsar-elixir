@@ -10,6 +10,7 @@ defmodule Pulsar.Topology.Root do
   alias Pulsar.Producer.Router
   alias Pulsar.Topic
   alias Pulsar.Topology.Controller
+  alias Pulsar.Topology.Routes
 
   require Logger
 
@@ -40,7 +41,7 @@ defmodule Pulsar.Topology.Root do
   @impl true
   def init({config, controller_opts}) do
     :proc_lib.set_label({__MODULE__, config.kind})
-    {config, companions} = attach_companions(config)
+    {config, companions} = config |> attach_routes() |> attach_companions()
     %{worker: worker, opts: opts} = config
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
@@ -50,13 +51,20 @@ defmodule Pulsar.Topology.Root do
     controller =
       {self(), config, controller_opts}
       |> Controller.child_spec()
-      |> Map.put(:id, {Controller, config.kind, topic, hashing_scheme_for_config(config)})
+      |> Map.put(:id, {Controller, config.kind, topic})
 
     # Before the controller, so a worker never observes the tree without them. They resolve
     # their own brokers, so none delays this root coming up.
     children = companions ++ router_child(config) ++ [controller]
 
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
+  end
+
+  defp attach_routes(%{kind: :producers} = config), do: Map.put(config, :routes, Routes.new())
+
+  defp attach_routes(config) do
+    Routes.none()
+    config
   end
 
   defp attach_companions(config) do
@@ -70,20 +78,11 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  defp router_child(%{kind: :producers, opts: opts}) do
-    if opts[:producer_type] == :scalable, do: [{Router, opts}], else: []
+  defp router_child(%{kind: :producers, opts: opts, routes: routes}) do
+    if opts[:producer_type] == :scalable, do: [Routes.child_spec({Router, opts}, routes, :router)], else: []
   end
 
   defp router_child(_config), do: []
-
-  # On the child id rather than in the registry, so routing reads it from the same
-  # which_children the partitions come from. Producer.send/3 takes a pid without consulting the
-  # registry, and start_link_unregistered/1 has no registry entry at all.
-  defp hashing_scheme_for_config(%{kind: :producers, opts: opts}) do
-    Keyword.get(opts, :hashing_scheme)
-  end
-
-  defp hashing_scheme_for_config(_config), do: nil
 
   @spec reconcile(pid(), non_neg_integer(), map()) ::
           {:ok, %{partition_count: non_neg_integer(), added_partitions: [non_neg_integer()]}}
@@ -93,12 +92,19 @@ defmodule Pulsar.Topology.Root do
 
     case reconcile_children(root, children, desired, config) do
       {:ok, partition_count, added_partitions} ->
+        put_partitions(config, desired)
         {:ok, %{partition_count: partition_count, added_partitions: added_partitions}}
 
       {:error, _reason} = error ->
         error
     end
   end
+
+  # A non-partitioned topic counts zero partitions, and has one worker.
+  defp put_partitions(%{routes: routes, opts: opts}, desired),
+    do: Routes.put_partitions(routes, max(desired, 1), opts[:hashing_scheme])
+
+  defp put_partitions(_consumer, _desired), do: :ok
 
   defp reconcile_children(root, children, desired, config) do
     topic? = Enum.any?(children, &match?({{:topic, :non_partitioned}, _, :supervisor, _}, &1))
@@ -242,12 +248,11 @@ defmodule Pulsar.Topology.Root do
   defp partition_width(partitions), do: Enum.max(partitions) + 1
 
   defp add_missing_partitions(root, desired, existing, config) do
-    0..(desired - 1)
-    |> Enum.reject(&(&1 in existing))
-    |> Enum.sort(:desc)
-    |> Enum.reduce_while({:ok, []}, fn index, {:ok, added} ->
+    missing = Enum.reject(0..(desired - 1), &(&1 in existing))
+
+    Enum.reduce_while(missing, {:ok, missing}, fn index, added ->
       case start_partition(root, partition_child_spec(index, config)) do
-        :ok -> {:cont, {:ok, [index | added]}}
+        :ok -> {:cont, added}
         {:error, reason} -> {:halt, {:error, {:partition_start_failed, index, reason}}}
       end
     end)
@@ -344,7 +349,7 @@ defmodule Pulsar.Topology.Root do
 
   # A supervisor of its own gives each partition its own restart budget, so a broker dropping
   # every worker at once costs each partition one restart rather than exhausting the root's.
-  defp partition_supervisor_spec(id, %{worker: worker} = config, opts) do
+  defp partition_supervisor_spec(id, config, opts) do
     client = Keyword.fetch!(opts, :client)
 
     # Allocated once per child specification, so restarts at either level keep the pool slot.
@@ -362,11 +367,20 @@ defmodule Pulsar.Topology.Root do
 
     %{
       id: id,
-      start: {Supervisor, :start_link, [[{worker, worker_opts}], supervisor_opts]},
+      start: {Supervisor, :start_link, [[worker_child(id, config, worker_opts)], supervisor_opts]},
       restart: :permanent,
       type: :supervisor
     }
   end
+
+  # A scalable producer's segments are reached through its router.
+  defp worker_child({:partition, index}, %{routes: routes, worker: worker}, opts),
+    do: Routes.child_spec({worker, opts}, routes, index)
+
+  defp worker_child({:topic, :non_partitioned}, %{routes: routes, worker: worker}, opts),
+    do: Routes.child_spec({worker, opts}, routes, 0)
+
+  defp worker_child(_id, %{worker: worker}, opts), do: {worker, opts}
 
   # A producer's topic epoch lives as long as the child specification, so a restarted worker asks
   # with its predecessor's, or stays fenced off, while a producer started again asks as a new one.

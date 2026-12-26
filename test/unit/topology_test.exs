@@ -561,7 +561,7 @@ defmodule Pulsar.TopologyTest do
       assert length(Topology.partitions(root)) == 4
     end
 
-    test "adds missing partitions from highest to lowest" do
+    test "adds missing partitions in order, so a failure leaves no gap" do
       {root, _registry} = start_topology(4)
 
       opts = [
@@ -579,7 +579,7 @@ defmodule Pulsar.TopologyTest do
       assert root
              |> Topology.partitions()
              |> Enum.map(&elem(&1, 0))
-             |> Enum.sort() == [0, 1, 2, 3, 5]
+             |> Enum.sort() == [0, 1, 2, 3]
     end
 
     test "facade operations do not wait for an in-flight metadata poll" do

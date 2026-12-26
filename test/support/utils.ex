@@ -56,7 +56,7 @@ defmodule Pulsar.Test.Support.Utils do
   """
   def controller(root) do
     [controller] =
-      for {{Controller, _kind, _topic, _scheme}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
+      for {{Controller, _kind, _topic}, pid, _type, _modules} <- Supervisor.which_children(root), do: pid
 
     controller
   end
