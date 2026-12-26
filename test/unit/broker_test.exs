@@ -205,10 +205,37 @@ defmodule Pulsar.BrokerTest do
   test "takes a socket it cannot write to as a lost connection" do
     {client, _server} = socket_pair()
     :ok = :gen_tcp.close(client)
-    broker = %Broker{socket_module: :gen_tcp, socket: client}
+    registrations = %{7 => {:producer, self(), make_ref()}}
+    broker = %Broker{socket_module: :gen_tcp, socket: client, registrations: registrations}
 
     assert {:next_state, :disconnected, ^broker, [{:reply, :from, {:error, :disconnected}}]} =
-             Broker.connected({:call, :from}, {:publish, [<<0>>]}, broker)
+             Broker.connected({:call, :from}, {:publish, 7, [<<0>>]}, broker)
+  end
+
+  test "writes nothing for a producer that has not registered since it reconnected" do
+    # A producer outlives its connection's state, trapping the exit it is sent.
+    producer =
+      spawn(fn ->
+        Process.flag(:trap_exit, true)
+        Process.sleep(:infinity)
+      end)
+
+    {lost, _server} = socket_pair()
+    registrations = %{7 => {:producer, producer, Process.monitor(producer)}}
+    broker = %Broker{socket_module: :gen_tcp, socket: lost, registrations: registrations}
+    assert {:keep_state, broker, _reconnect} = Broker.disconnected(:enter, :connected, broker)
+
+    {client, server} = socket_pair()
+    broker = %{broker | socket: client}
+
+    assert {:keep_state_and_data, [{:reply, :from, {:error, :disconnected}}]} =
+             Broker.connected({:call, :from}, {:publish, 7, ["early"]}, broker)
+
+    assert {:keep_state, broker, [{:reply, :from, :ok}]} =
+             Broker.connected({:call, :from}, {:register_producer, 7, producer}, broker)
+
+    Broker.connected({:call, :from}, {:publish, 7, ["later"]}, broker)
+    assert {:ok, "later"} = :gen_tcp.recv(server, 0, 1_000)
   end
 
   test "releases the monitors it held when the connection goes" do
