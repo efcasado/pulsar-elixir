@@ -60,8 +60,12 @@ defmodule Pulsar.Topology.Root do
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
 
-  defp attach_routes(%{kind: :producers} = config), do: put_in(config.opts[:routes], Routes.new())
-  defp attach_routes(config), do: config
+  defp attach_routes(%{kind: :producers} = config), do: Map.put(config, :routes, Routes.new())
+
+  defp attach_routes(config) do
+    Routes.none()
+    config
+  end
 
   defp attach_companions(config) do
     case Keyword.pop(config.opts, :companions) do
@@ -74,8 +78,8 @@ defmodule Pulsar.Topology.Root do
     end
   end
 
-  defp router_child(%{kind: :producers, opts: opts}) do
-    if opts[:producer_type] == :scalable, do: [{Router, opts}], else: []
+  defp router_child(%{kind: :producers, opts: opts, routes: routes}) do
+    if opts[:producer_type] == :scalable, do: [Routes.child_spec({Router, opts}, routes, :router)], else: []
   end
 
   defp router_child(_config), do: []
@@ -88,14 +92,19 @@ defmodule Pulsar.Topology.Root do
 
     case reconcile_children(root, children, desired, config) do
       {:ok, partition_count, added_partitions} ->
-        # A non-partitioned topic counts zero partitions, and has one worker.
-        Routes.put_partitions(config.opts[:routes], max(partition_count, 1), config.opts[:hashing_scheme])
+        put_partitions(config, desired)
         {:ok, %{partition_count: partition_count, added_partitions: added_partitions}}
 
       {:error, _reason} = error ->
         error
     end
   end
+
+  # A non-partitioned topic counts zero partitions, and has one worker.
+  defp put_partitions(%{routes: routes, opts: opts}, desired),
+    do: Routes.put_partitions(routes, max(desired, 1), opts[:hashing_scheme])
+
+  defp put_partitions(_consumer, _desired), do: :ok
 
   defp reconcile_children(root, children, desired, config) do
     topic? = Enum.any?(children, &match?({{:topic, :non_partitioned}, _, :supervisor, _}, &1))
@@ -340,7 +349,7 @@ defmodule Pulsar.Topology.Root do
 
   # A supervisor of its own gives each partition its own restart budget, so a broker dropping
   # every worker at once costs each partition one restart rather than exhausting the root's.
-  defp partition_supervisor_spec(id, %{worker: worker} = config, opts) do
+  defp partition_supervisor_spec(id, config, opts) do
     client = Keyword.fetch!(opts, :client)
 
     # Allocated once per child specification, so restarts at either level keep the pool slot.
@@ -358,11 +367,20 @@ defmodule Pulsar.Topology.Root do
 
     %{
       id: id,
-      start: {Supervisor, :start_link, [[{worker, worker_opts}], supervisor_opts]},
+      start: {Supervisor, :start_link, [[worker_child(id, config, worker_opts)], supervisor_opts]},
       restart: :permanent,
       type: :supervisor
     }
   end
+
+  # A scalable producer's segments are reached through its router.
+  defp worker_child({:partition, index}, %{routes: routes, worker: worker}, opts),
+    do: Routes.child_spec({worker, opts}, routes, index)
+
+  defp worker_child({:topic, :non_partitioned}, %{routes: routes, worker: worker}, opts),
+    do: Routes.child_spec({worker, opts}, routes, 0)
+
+  defp worker_child(_id, %{worker: worker}, opts), do: {worker, opts}
 
   # A producer's topic epoch lives as long as the child specification, so a restarted worker asks
   # with its predecessor's, or stays fenced off, while a producer started again asks as a new one.

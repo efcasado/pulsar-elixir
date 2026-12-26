@@ -13,7 +13,6 @@ defmodule Pulsar.Producer.Worker do
   alias Pulsar.Schema
   alias Pulsar.Topic
   alias Pulsar.Topology.Resolver
-  alias Pulsar.Topology.Routes
 
   require Logger
 
@@ -149,7 +148,6 @@ defmodule Pulsar.Producer.Worker do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    if is_nil(opts[:segment]), do: Routes.enter(opts[:routes], opts[:partition] || 0)
 
     topic = Keyword.fetch!(opts, :topic)
     name = Keyword.get(opts, :name)

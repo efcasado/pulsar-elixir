@@ -4,9 +4,9 @@ defmodule Pulsar.Topology.Routes do
   # Where a producer's sends go, in a table that its root owns, so that a send calls no supervisor:
   # the worker of each partition or, for a scalable producer, its router.
   #
-  # Each enters itself as it starts, and so replaces the one it was started for. The controller
-  # enters the partition count once every partition is in the tree. The table is found through the
-  # root's process dictionary, as a producer can be sent to by pid and need not be registered.
+  # The controller enters the partition count once every partition is in the tree. The table is found
+  # through the root's process dictionary, as a producer can be sent to by pid and need not be
+  # registered.
 
   alias Pulsar.Hash
 
@@ -17,31 +17,50 @@ defmodule Pulsar.Topology.Routes do
     routes
   end
 
-  # Consumers have no routes.
-  @spec enter(:ets.table() | nil, :router | non_neg_integer()) :: :ok
-  def enter(nil, _key), do: :ok
-  def enter(routes, key), do: insert(routes, {key, self()})
-
-  @spec put_partitions(:ets.table() | nil, pos_integer(), Hash.scheme() | nil) :: :ok
-  def put_partitions(nil, _count, _hashing_scheme), do: :ok
-  def put_partitions(routes, count, hashing_scheme), do: insert(routes, {:partitions, count, hashing_scheme})
-
-  defp insert(routes, row) do
-    :ets.insert(routes, row)
+  # Tells a consumer from a producer whose root has yet to start its table.
+  @spec none() :: :ok
+  def none do
+    Process.put(__MODULE__, :none)
     :ok
   end
 
-  @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, term()}
-  def find(root, partition_key) when node(root) == node() do
-    case Process.info(root, {:dictionary, __MODULE__}) do
-      {_key, routes} when routes != :undefined -> route(routes, partition_key)
-      _no_routes -> {:error, :not_found}
+  @doc """
+  A child specification for `child` that enters it under `key` whenever it is started.
+
+  Its supervisor makes the entry, so one that was killed cannot replace what its successor entered.
+  """
+  @spec child_spec({module(), keyword()}, :ets.table(), :router | non_neg_integer()) :: Supervisor.child_spec()
+  def child_spec({module, opts} = child, routes, key) do
+    Supervisor.child_spec(child, start: {__MODULE__, :start_link, [module, opts, routes, key]})
+  end
+
+  def start_link(module, opts, routes, key) do
+    with {:ok, pid} <- module.start_link(opts) do
+      :ets.insert(routes, {key, pid})
+      {:ok, pid}
     end
   end
 
+  # Never lowered, as partitions are never removed.
+  @spec put_partitions(:ets.table(), pos_integer(), Hash.scheme() | nil) :: :ok
+  def put_partitions(routes, count, hashing_scheme) do
+    case :ets.lookup(routes, :partitions) do
+      [{:partitions, current, _hashing_scheme}] when current >= count -> :ok
+      _fewer -> :ets.insert(routes, {:partitions, count, hashing_scheme})
+    end
+
+    :ok
+  end
+
+  @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found}
   def find(root, partition_key) do
-    with {:badrpc, reason} <- :rpc.call(node(root), __MODULE__, :find, [root, partition_key]),
-         do: {:error, {:producer_died, reason}}
+    case Process.info(root, {:dictionary, __MODULE__}) do
+      # A root's name is registered before its init/1 runs.
+      {_key, :undefined} -> {:error, :not_ready}
+      {_key, :none} -> {:error, :not_found}
+      {_key, routes} -> route(routes, partition_key)
+      nil -> {:error, :not_found}
+    end
   end
 
   defp route(routes, partition_key) do

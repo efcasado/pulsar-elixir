@@ -28,7 +28,6 @@ defmodule Pulsar.Producer.Router do
   use GenServer
 
   alias Pulsar.Hash
-  alias Pulsar.Topology.Routes
 
   require Logger
 
@@ -59,7 +58,6 @@ defmodule Pulsar.Producer.Router do
   @impl true
   def init(opts) do
     :proc_lib.set_label({__MODULE__, Keyword.fetch!(opts, :topic)})
-    Routes.enter(opts[:routes], :router)
 
     {:ok,
      %__MODULE__{

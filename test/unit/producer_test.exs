@@ -18,12 +18,17 @@ defmodule Pulsar.ProducerTest do
 
     @impl true
     def init(opts) do
+      Process.flag(:trap_exit, true)
       partition = opts[:partition] || 0
+
+      if gate = opts[:gate] do
+        send(gate, {:starting, self()})
+        receive do: (:start -> :ok)
+      end
 
       if opts[:refuses] && :atomics.get(opts[:refuses], 1) == partition do
         {:stop, :refused}
       else
-        Routes.enter(opts[:routes], partition)
         {:ok, partition}
       end
     end
@@ -154,21 +159,68 @@ defmodule Pulsar.ProducerTest do
     end
 
     test "follows a worker through the restart of its supervisor, in the entry it had" do
-      root = start_routing_topology()
-      start_partitions(root, 1)
+      root = start_routing_topology(gate: self())
+      send(Utils.controller(root), {:resolve, 1})
+      assert_receive {:starting, worker}
+      send(worker, :start)
+      :sys.get_state(Utils.controller(root))
       {_key, routes} = Process.info(root, {:dictionary, Routes})
       entries = :ets.info(routes, :size)
       partition = partition_supervisor(root, 0)
 
-      ref = Process.monitor(partition)
       Process.exit(partition, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^partition, :killed}
+      assert_receive {:starting, replacement}
+      send(replacement, :start)
+      assert partition_supervisor(root, 0) != partition
 
-      assert Producer.send(root, "payload", timeout: 5_000) == {:ok, 0}
+      assert Producer.send(root, "payload") == {:ok, 0}
       assert :ets.info(routes, :size) == entries
 
       Supervisor.stop(root)
       assert :ets.info(routes) == :undefined
+    end
+
+    test "keeps a replacement when the worker it replaced finishes starting later" do
+      root = start_routing_topology(gate: self())
+      send(Utils.controller(root), {:resolve, 1})
+      assert_receive {:starting, first}
+      send(first, :start)
+      :sys.get_state(Utils.controller(root))
+      partition = partition_supervisor(root, 0)
+
+      Process.exit(first, :kill)
+      assert_receive {:starting, late}
+      Process.exit(partition, :kill)
+      assert_receive {:starting, replacement}
+      send(replacement, :start)
+      assert partition_supervisor(root, 0) != partition
+
+      ref = Process.monitor(late)
+      send(late, :start)
+      assert_receive {:DOWN, ^ref, :process, ^late, _reason}
+
+      assert Routes.find(root, nil) == {:ok, replacement}
+    end
+
+    test "keeps the old modulus when a failed growth is followed by the old partition count" do
+      refuses = :atomics.new(1, [])
+      :atomics.put(refuses, 1, 5)
+      root = start_routing_topology(refuses: refuses)
+      start_partitions(root, 4)
+      partition_key = key_for_partition(4, 5, :murmur3_32)
+
+      controller = Utils.controller(root)
+      ref = Process.monitor(controller)
+      send(controller, :discover)
+      send(controller, {:resolve, 6})
+      assert_receive {:DOWN, ^ref, :process, ^controller, {:partition_start_failed, 5, _reason}}
+      for _resolution <- 1..2, do: assert_receive(:routing_resolution_started)
+      assert is_pid(partition_supervisor(root, 4))
+
+      start_partitions(root, 4)
+
+      assert Producer.send(root, "payload", partition_key: partition_key) ==
+               {:ok, partition_for(partition_key, 4, :murmur3_32)}
     end
 
     test "finds a worker as soon as it has started" do
@@ -177,6 +229,12 @@ defmodule Pulsar.ProducerTest do
 
       start_partitions(root, 1)
       assert Routes.find(root, nil) == {:ok, Topology.partition_worker(partition_supervisor(root, 0))}
+    end
+
+    test "is not ready while its root is starting" do
+      starting = start_supervised!({Agent, fn -> :starting end})
+
+      assert Routes.find(starting, nil) == {:error, :not_ready}
     end
 
     test "refuses a consumer" do
@@ -192,7 +250,7 @@ defmodule Pulsar.ProducerTest do
       root = start_routing_topology(refuses: refuses)
       start_partitions(root, 4)
 
-      partition_key = key_for_partition(4, 5, :murmur3_32)
+      partition_key = key_for_partition(4, 6, :murmur3_32)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
                {:ok, partition_for(partition_key, 4, :murmur3_32)}
@@ -204,6 +262,7 @@ defmodule Pulsar.ProducerTest do
       assert_receive {:DOWN, ^ref, :process, ^controller, {:partition_start_failed, 5, _reason}}
       # The poll above, then the one that the restarted controller begins with.
       for _resolution <- 1..2, do: assert_receive(:routing_resolution_started)
+      assert is_pid(partition_supervisor(root, 4))
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
                {:ok, partition_for(partition_key, 4, :murmur3_32)}
