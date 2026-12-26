@@ -53,8 +53,8 @@ defmodule Pulsar.Topology.Routes do
   end
 
   @doc """
-  Finds what takes a send to `producer`, or returns `:error` if it has no routes: it is not a
-  root, or is one that is starting or has stopped.
+  Finds what takes a send to `producer`. Returns `:error` for a pid that is not a started root: a
+  worker, a supervisor, a root still starting, or a process that has exited.
   """
   @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found} | :error
   def find(producer, partition_key) do

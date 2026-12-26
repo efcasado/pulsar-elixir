@@ -396,7 +396,7 @@ defmodule Pulsar.Producer do
         # Its name is registered before its init/1 runs.
         :root -> {:error, :not_ready}
         :supervisor -> {:error, :not_found}
-        # Or a producer that has stopped, which the send reports.
+        # Or a pid that has exited, which the monitor in hand_over/3 reports.
         :worker -> {:ok, producer}
       end
     end
