@@ -1,7 +1,6 @@
 defmodule Pulsar.Integration.Consumer.StopTest do
   use Pulsar.Test.Case, async: true
 
-  alias Pulsar.Consumer.Worker
   alias Pulsar.Test.Support.DummyConsumer
 
   @declared_client :consumer_stop_test_declared_client
@@ -45,7 +44,7 @@ defmodule Pulsar.Integration.Consumer.StopTest do
     :ok = Pulsar.Producer.await_ready(producer)
     assert {:ok, _} = Pulsar.Producer.send(producer, "replay")
     assert_receive {:consumer, worker, %{message_id: id}}
-    assert Worker.ready?(worker, 5_000)
+    assert GenServer.call(worker, :ready?)
     Process.exit(worker, :kill)
     assert_receive {:consumer, replacement, %{message_id: ^id, payload: "replay"}}, 10_000
     assert replacement != worker

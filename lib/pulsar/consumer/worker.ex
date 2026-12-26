@@ -118,9 +118,6 @@ defmodule Pulsar.Consumer.Worker do
   """
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
-  @spec ready?(pid(), timeout()) :: boolean()
-  def ready?(consumer, timeout), do: GenServer.call(consumer, :ready?, timeout)
-
   @doc """
   Returns the fully resolved topic this consumer is subscribed to.
 
