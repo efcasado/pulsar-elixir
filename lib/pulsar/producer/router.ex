@@ -38,7 +38,6 @@ defmodule Pulsar.Producer.Router do
     :max_pending_messages,
     :controller,
     :timer,
-    {:layout?, false},
     # Each active segment by {id, created_at}: its range, its supervisor, and its worker once
     # found, with a monitor on it. A range is the segment's hash range, or `{:partition, index}`
     # for a partition of a regular topic.
@@ -68,11 +67,12 @@ defmodule Pulsar.Producer.Router do
 
   @impl true
   def handle_call(:ready?, _from, state) do
-    {:reply, state.layout? and Enum.all?(state.segments, fn {_key, segment} -> is_pid(segment.worker) end), state}
+    ready? = is_pid(state.controller) and Enum.all?(state.segments, fn {_key, segment} -> is_pid(segment.worker) end)
+    {:reply, ready?, state}
   end
 
   @impl true
-  def handle_cast({:route, _payload, _opts, from, _caller}, %__MODULE__{layout?: false} = state) do
+  def handle_cast({:route, _payload, _opts, from, _caller}, %__MODULE__{controller: nil} = state) do
     GenServer.reply(from, {:error, :not_ready})
     {:noreply, state}
   end
@@ -84,7 +84,7 @@ defmodule Pulsar.Producer.Router do
 
   @impl true
   def handle_info({:layout, controller, active, retiring}, state) do
-    state = %{state | controller: controller, layout?: true}
+    state = %{state | controller: controller}
     state = Enum.reduce(Map.drop(state.segments, Map.keys(active)), state, &retire/2)
     state = Enum.reduce(retiring, state, &drain_unknown/2)
     state = Enum.reduce(active, state, &put_segment/2)
@@ -107,10 +107,8 @@ defmodule Pulsar.Producer.Router do
     Process.demonitor(monitor, [:flush])
     {handed_back, relays} = take_relays(state.relays, worker)
 
-    held = state.held ++ Enum.reverse(handed_back)
-    held_count = state.held_count + length(handed_back)
-    state = %{state | draining: draining, relays: relays, held: held, held_count: held_count}
-    {:noreply, state |> retired(key) |> release()}
+    state = %{state | draining: draining, relays: relays}
+    {:noreply, state |> retired(key) |> release(handed_back)}
   end
 
   def handle_info({:handed_back, _worker}, state), do: {:noreply, state}
@@ -213,12 +211,13 @@ defmodule Pulsar.Producer.Router do
   defp queue_full?(%__MODULE__{max_pending_messages: false}), do: false
   defp queue_full?(state), do: state.held_count >= state.max_pending_messages
 
-  # What waited goes again, oldest first; a send handed back keeps its place ahead of what was
-  # taken after it.
-  defp release(state) do
-    state.held
-    |> Enum.reverse()
-    |> Enum.sort_by(&Map.get(&1, :n, :infinity))
+  # A send gets its number on first forwarding. Those still waiting for their first
+  # worker come after all returned sends, in arrival order.
+  defp release(state, handed_back \\ []) do
+    before? = fn relay, held -> relay.n <= Map.get(held, :n, :infinity) end
+
+    before?
+    |> :lists.merge(handed_back, Enum.reverse(state.held))
     |> Enum.reduce(%{state | held: [], held_count: 0}, &dispatch(&2, &1, :accepted))
     |> schedule_expiry()
   end
@@ -252,7 +251,7 @@ defmodule Pulsar.Producer.Router do
         state
 
       :undefined ->
-        if state.controller, do: Process.send_after(state.controller, :push_layout, @resolve_retry)
+        Process.send_after(state.controller, :push_layout, @resolve_retry)
         Process.send_after(self(), {:resolve, key}, @resolve_retry)
         state
     end
@@ -298,7 +297,7 @@ defmodule Pulsar.Producer.Router do
   end
 
   defp retired(state, key) do
-    if state.controller, do: send(state.controller, {:segment_retired, key})
+    send(state.controller, {:segment_retired, key})
     state
   end
 

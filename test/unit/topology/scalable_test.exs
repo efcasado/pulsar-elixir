@@ -884,16 +884,19 @@ defmodule Pulsar.Topology.ScalableTest do
       assert :ok = Topology.await_ready(root, 1_000)
     end
 
-    test "has a segment the layout dropped without sealing it hand back before removing it" do
+    test "hands back a segment dropped while the controller was restarting" do
       broker = fake_broker()
-      {root, controller} = start_producer([{:ok, broker, 1}])
+      {root, controller} = start_producer([{:ok, broker, 1}, {:ok, broker, 2}])
       push_layout(controller, broker, 1, 0, [segment(0, 0x0000, 0xFFFF)])
+      :ok = Topology.await_ready(root, :producers, timeout: 1_000)
       [{0, worker}] = Topology.partitions(root)
 
-      push_layout(controller, broker, 1, 2, [segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)])
+      Process.exit(controller, :kill)
+      assert_receive {:watched, @topic, replacement, _opts, {:ok, ^broker, 2}}
+      push_layout(replacement, broker, 2, 2, [segment(1, 0x0000, 0x7FFF), segment(2, 0x8000, 0xFFFF)])
 
       assert_receive {:sealed, 0, ^worker}
-      await_hand_back(root, controller)
+      await_hand_back(root, replacement)
       assert segment_ids(root) == [1, 2]
     end
 

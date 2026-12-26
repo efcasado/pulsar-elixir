@@ -108,10 +108,15 @@ defmodule Pulsar.Producer.RouterTest do
       {segment, worker} = start_segment()
       push_layout(router, %{{0, 1} => {@whole_range, segment}})
 
-      ref = send_message(router, "lost", partition_key: @lower_half_key)
-      assert_receive {:sent, ^worker, %{payload: "lost"}}
+      # A small map can give back the relays in send order even without sorting.
+      refs = for i <- 1..64, do: send_message(router, "lost-#{i}", partition_key: @lower_half_key)
+      assert_receive {:sent, ^worker, %{payload: "lost-64"}}
       Process.exit(worker, :kill)
-      assert_receive {^ref, {:error, {:producer_died, :killed}}}
+
+      for expected <- refs do
+        assert_receive {ref, {:error, {:producer_died, :killed}}}
+        assert ref == expected
+      end
 
       send_message(router, "after", partition_key: @lower_half_key)
       assert_receive {:sent, restarted_worker, %{payload: "after"}}, 1_000
@@ -267,6 +272,34 @@ defmodule Pulsar.Producer.RouterTest do
   end
 
   describe "a merge" do
+    test "orders sends handed back by different workers before the sends held for a restarting segment" do
+      router = start_router()
+      {lower, lower_worker} = start_segment()
+      {upper, upper_worker} = start_segment()
+      push_layout(router, %{{1, 1} => {@lower_half, lower}, {2, 1} => {@upper_half, upper}})
+
+      send_message(router, "first", partition_key: @lower_half_key)
+      send_message(router, "second", partition_key: @upper_half_key)
+      send_message(router, "third", partition_key: @lower_half_key)
+
+      push_layout(router, %{{3, 2} => {@whole_range, stopped_segment()}})
+      assert_receive {:sealed, ^lower_worker, ^router}
+      assert_receive {:sealed, ^upper_worker, ^router}
+      send_message(router, "fourth", partition_key: @lower_half_key)
+      send(router, {:handed_back, upper_worker})
+      send_message(router, "fifth", partition_key: @upper_half_key)
+      send(router, {:handed_back, lower_worker})
+
+      {merged, merged_worker} = start_segment()
+      push_layout(router, %{{3, 2} => {@whole_range, merged}})
+
+      for expected <- ~w(first second third fourth fifth) do
+        assert_receive {:sent, ^merged_worker, message}, 1_000
+        assert message.payload == expected
+        assert message.admission == :accepted
+      end
+    end
+
     test "sends what it had accepted to the merged segment as accepted, in order and with its time, and later sends as new" do
       router = start_router()
       {lower, lower_worker} = start_segment()
@@ -337,6 +370,26 @@ defmodule Pulsar.Producer.RouterTest do
   end
 
   describe "a regular topic" do
+    test "a returned send can expire while another partition is still draining" do
+      router = start_router(send_timeout: 100, max_pending_messages: 1)
+      {left, _} = start_segment()
+      {right, _} = start_segment()
+      push_layout(router, %{{0, 0} => {{:partition, 0}, left}, {1, 0} => {{:partition, 1}, right}})
+      ref = send_message(router, "old", partition_key: @lower_half_key)
+      assert_receive {:sent, owner, %{payload: "old"}}
+
+      {segment, worker} = start_segment()
+      push_layout(router, %{{2, 1} => {@whole_range, segment}})
+      assert_receive {:sealed, ^owner, ^router}
+      assert_receive {:sealed, other, ^router}
+      send(router, {:handed_back, owner})
+      assert_receive {^ref, {:error, :send_timeout}}, 1_000
+
+      send_message(router, "next", partition_key: @lower_half_key)
+      send(router, {:handed_back, other})
+      assert_receive {:sent, ^worker, %{payload: "next", admission: :accepted}}
+    end
+
     test "sends a key to the partition a classic producer would" do
       router = start_router()
       {partition_0, partition_0_worker} = start_segment()
