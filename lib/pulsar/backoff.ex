@@ -1,7 +1,6 @@
 defmodule Pulsar.Backoff do
   @moduledoc false
 
-  # Ceiling for a single wait in an unbounded retry, the kind `next/1` drives.
   @max_backoff 30_000
 
   # The wait from which a retried failure is no longer a passing one.
@@ -12,63 +11,6 @@ defmodule Pulsar.Backoff do
 
   def next(previous) do
     min(round(previous * 2), @max_backoff) + :rand.uniform(100)
-  end
-
-  @doc """
-  Runs `fun`, retrying the failures `retryable?` accepts and backing off between attempts.
-
-  `fun` returns `{:error, reason}` to fail and anything else to succeed. `budget` is how long
-  retrying may take in total, in milliseconds, or `:infinity`; the error is returned unchanged
-  once `retryable?` rejects its reason or the budget is exhausted.
-
-  Blocks the calling process, so this is for a process with nothing else to do meanwhile.
-  """
-  @spec run((-> result), (term() -> boolean()), timeout()) :: result when result: term()
-  def run(fun, retryable?, :infinity) when is_function(fun, 0) and is_function(retryable?, 1) do
-    run(fun, retryable?, :infinity, 0)
-  end
-
-  def run(fun, retryable?, budget)
-      when is_function(fun, 0) and is_function(retryable?, 1) and is_integer(budget) and budget >= 0 do
-    run(fun, retryable?, System.monotonic_time(:millisecond) + budget, 0)
-  end
-
-  # Against a deadline rather than by subtracting the sleeps, so that the time `fun` itself
-  # spends counts too.
-  defp run(fun, retryable?, deadline, backoff) do
-    case fun.() do
-      {:error, reason} = error ->
-        if retryable?.(reason) do
-          retry(error, fun, retryable?, deadline, backoff)
-        else
-          error
-        end
-
-      result ->
-        result
-    end
-  end
-
-  defp retry(error, fun, retryable?, deadline, backoff) do
-    wait = next(backoff)
-
-    case retry_wait(deadline, wait) do
-      :exhausted ->
-        error
-
-      retry_wait ->
-        Process.sleep(retry_wait)
-        run(fun, retryable?, deadline, wait)
-    end
-  end
-
-  defp retry_wait(:infinity, wait), do: wait
-
-  defp retry_wait(deadline, wait) do
-    case deadline - System.monotonic_time(:millisecond) do
-      remaining when remaining > 0 -> min(wait, remaining)
-      _elapsed -> :exhausted
-    end
   end
 
   @doc """

@@ -21,37 +21,50 @@ defmodule Pulsar.Topology do
 
   @spec await_ready(pid(), timeout()) :: :ok | {:error, :not_found | :timeout}
   def await_ready(root, timeout) when is_pid(root) do
-    await(fn -> {:ok, root} end, nil, timeout, &(&1 == :not_ready))
+    await(root, nil, deadline(timeout), 0)
   end
 
   @spec await_ready(pid() | String.t() | atom(), :consumers | :producers, keyword()) ::
           :ok | {:error, :not_found | :timeout}
   def await_ready(resource, kind, opts) when kind in [:consumers, :producers] do
     opts = NimbleOptions.validate!(opts, @await_options_schema)
-    timeout = Keyword.fetch!(opts, :timeout)
+    deadline = deadline(Keyword.fetch!(opts, :timeout))
 
     case resource do
       root when is_pid(root) ->
-        await(fn -> {:ok, root} end, kind, timeout, &(&1 == :not_ready))
+        await(root, kind, deadline, 0)
 
       name when is_binary(name) or is_atom(name) ->
-        resolve = fn -> Client.lookup(kind, name, Keyword.fetch!(opts, :client)) end
-        await(resolve, kind, timeout, &(&1 in [:not_found, :not_ready]))
+        await({name, Keyword.fetch!(opts, :client)}, kind, deadline, 0)
     end
   end
 
-  defp await(resolve, expected_kind, timeout, retryable?) do
-    deadline = deadline(timeout)
-
-    case Backoff.run(fn -> readiness(resolve, expected_kind, deadline) end, retryable?, timeout) do
-      {:error, :not_ready} -> {:error, :timeout}
+  defp await(resource, kind, deadline, backoff) do
+    case readiness(resource, kind, deadline) do
+      {:error, :not_ready} -> retry(resource, kind, deadline, backoff, :timeout)
+      {:error, :not_found} when is_tuple(resource) -> retry(resource, kind, deadline, backoff, :not_found)
       result -> result
     end
   end
 
-  defp readiness(resolve, expected_kind, deadline) do
-    with {:ok, root} <- resolve.(),
-         :root <- kind(root),
+  defp retry(resource, kind, deadline, backoff, reason) do
+    case remaining(deadline) do
+      0 ->
+        {:error, reason}
+
+      remaining ->
+        wait = Backoff.next(backoff)
+        Process.sleep(min(wait, remaining))
+        await(resource, kind, deadline, wait)
+    end
+  end
+
+  defp readiness({name, client}, kind, deadline) do
+    with {:ok, root} <- Client.lookup(kind, name, client), do: readiness(root, kind, deadline)
+  end
+
+  defp readiness(root, expected_kind, deadline) do
+    with :root <- kind(root),
          true <- matching_root_kind?(root, expected_kind),
          children = supervisor_children(root, remaining(deadline)),
          %{kind: kind, pid: controller} <- controller_child(children),
