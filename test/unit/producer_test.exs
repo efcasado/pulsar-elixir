@@ -4,6 +4,7 @@ defmodule Pulsar.ProducerTest do
   alias Pulsar.Client
   alias Pulsar.Hash
   alias Pulsar.Producer
+  alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology.Root
 
   defmodule RoutingWorker do
@@ -69,8 +70,7 @@ defmodule Pulsar.ProducerTest do
       root = start_routing_topology()
       assert Producer.send(root, "payload") == {:error, :not_ready}
 
-      task = Task.async(fn -> Producer.send(root, "payload", timeout: 5_000) end)
-      refute Task.yield(task, 50)
+      task = Utils.start_waiting(fn -> Producer.send(root, "payload", timeout: 5_000) end)
       start_partitions(root, 1)
 
       assert Task.await(task) == {:ok, 0}
@@ -83,8 +83,7 @@ defmodule Pulsar.ProducerTest do
       :ok = Supervisor.terminate_child(partition, {:routing_worker, 0})
       assert Producer.send(root, "payload") == {:error, :not_ready}
 
-      task = Task.async(fn -> Producer.send(root, "payload", timeout: 5_000) end)
-      refute Task.yield(task, 50)
+      task = Utils.start_waiting(fn -> Producer.send(root, "payload", timeout: 5_000) end)
       {:ok, _worker} = Supervisor.restart_child(partition, {:routing_worker, 0})
 
       assert Task.await(task) == {:ok, 0}
@@ -94,9 +93,7 @@ defmodule Pulsar.ProducerTest do
       client = :"producer-wait-#{System.unique_integer([:positive])}"
 
       root = start_routing_topology(name: :orders, registry: Client.registry(:producers, client))
-      :erlang.trace(root, true, [:receive])
-      task = Task.async(fn -> Producer.send(:orders, "payload", client: client, timeout: 5_000) end)
-      assert_receive {:trace, ^root, :receive, {:"$gen_call", _from, :which_children}}
+      task = Utils.start_waiting(fn -> Producer.send(:orders, "payload", client: client, timeout: 5_000) end)
 
       Supervisor.stop(root)
       assert_receive :routing_resolution_started

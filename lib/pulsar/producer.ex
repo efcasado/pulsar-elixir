@@ -143,8 +143,8 @@ defmodule Pulsar.Producer do
   discovered, while the partition it routed to is between lives, and while the worker it
   reached is still registering with its broker. With a positive, finite `:timeout` it waits for
   a worker instead, and needs only the one the message is routed to, where `await_ready/2`
-  waits for all of them. A producer that stops before a worker is handed the message answers
-  `{:error, :not_found}`, even if another has taken its name.
+  waits for all of them. It never moves to another producer that takes the name: one that stops
+  during the wait answers `{:error, :not_found}` or `{:error, {:producer_died, reason}}`.
 
   A message too large for the broker is refused here rather than sent, since the broker would
   answer it by closing a connection shared with every other producer and consumer:
@@ -208,11 +208,12 @@ defmodule Pulsar.Producer do
     than joining a batch
   - `:timeout` - how long to wait, in milliseconds, for a worker to take the message and the
     broker to answer, returning `{:error, :timeout}` if it passes. Giving up does not cancel a send
-    that reached a worker, so the message may still be published, including by a worker that was
-    registering when it arrived. Defaults to `:infinity`, which does not wait for a worker. With
-    the default producer settings, `:send_timeout` remains the deadline; if `:send_timeout` is
-    disabled, the wait can be unbounded. `:send_timeout` is counted from when the producer takes
-    the message, so it does not bound the wait for a producer that has not finished registering
+    that reached a worker, or the router of a scalable producer, so the message may still be
+    published, including by a worker that was registering when it arrived. Defaults to `:infinity`,
+    which makes one attempt. With the default producer settings, `:send_timeout` remains the
+    deadline; if `:send_timeout` is disabled, the wait can be unbounded. `:send_timeout` is counted
+    from when the producer takes the message, so it does not bound the wait for a producer that has
+    not finished registering
   - `:client` - the client to resolve a producer name against
 
   ## Examples
@@ -230,27 +231,31 @@ defmodule Pulsar.Producer do
       timeout when is_integer(timeout) and timeout > 0 ->
         deadline = Topology.deadline(timeout)
 
-        with {:ok, producer} <- resolve(producer, opts) do
-          send_by(deadline, producer, Topology.kind(producer), message, fix_delivery(opts))
-        end
+        with {:ok, producer, kind} <- resolve(producer, opts),
+             do: send_by(deadline, producer, kind, message, fix_delivery(opts))
 
       timeout ->
         with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
     end
   end
 
-  # Whatever answers `:not_ready` has not taken the message, so it is safe to try again. The
-  # producer's kind is read once: a root that has since stopped would read as a worker.
+  # Whatever answers `:not_ready` has not taken the message, so it is safe to try again.
   defp send_by(deadline, producer, kind, message, opts) do
     result =
-      with {:ok, ref} <- publish_async(producer, kind, message, opts, deadline),
-           do: await(ref, Topology.remaining(deadline))
+      if Topology.remaining(deadline) == 0,
+        do: {:error, :timeout},
+        else: publish(producer, kind, message, opts, deadline)
 
     with {:error, :not_ready} <- result do
       # A short wait throughout, so that a worker ready late in the timeout still gets the message.
       Process.sleep(min(Backoff.next(0), Topology.remaining(deadline)))
       send_by(deadline, producer, kind, message, opts)
     end
+  end
+
+  defp publish(producer, kind, message, opts, deadline) do
+    with {:ok, ref} <- publish_async(producer, kind, message, opts, deadline),
+         do: await(ref, Topology.remaining(deadline))
   end
 
   @doc """
@@ -278,13 +283,16 @@ defmodule Pulsar.Producer do
 
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
-    with {:ok, producer} <- resolve(producer, opts) do
-      publish_async(producer, Topology.kind(producer), message, fix_delivery(opts), :infinity)
-    end
+    with {:ok, producer, kind} <- resolve(producer, opts),
+         do: publish_async(producer, kind, message, fix_delivery(opts), :infinity)
   end
 
-  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer}
-  defp resolve(name, opts), do: Client.lookup(:producers, name, Keyword.get(opts, :client, :default))
+  # Once per send, as a root that has since stopped would read as a worker. Only roots have names.
+  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer, Topology.kind(producer)}
+
+  defp resolve(name, opts) do
+    with {:ok, root} <- Client.lookup(:producers, name, Keyword.get(opts, :client, :default)), do: {:ok, root, :root}
+  end
 
   @doc """
   Waits for a send started by `send_async/3`, answering as `send/3` would have in one attempt: a
