@@ -163,6 +163,13 @@ defmodule Pulsar.ProtocolTest do
       assert metadata.num_messages_in_batch == 1
     end
 
+    test "frames a payload in pieces as it does the whole", ctx do
+      pieces = [["hel", "lo"], " ", [["world"]]]
+
+      assert Protocol.encode(ctx.command, ctx.metadata, pieces) ==
+               Protocol.encode(ctx.command, ctx.metadata, ctx.payload)
+    end
+
     test "handles an empty payload", ctx do
       frame = Protocol.encode(ctx.command, ctx.metadata, "")
 
