@@ -231,8 +231,8 @@ defmodule Pulsar.Producer do
       timeout when is_integer(timeout) and timeout > 0 ->
         deadline = Topology.deadline(timeout)
 
-        with {:ok, producer, kind} <- resolve(producer, opts),
-             do: send_by(deadline, producer, kind, message, fix_delivery(opts))
+        with {:ok, producer} <- resolve(producer, opts),
+             do: send_by(deadline, producer, message, fix_delivery(opts))
 
       timeout ->
         with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
@@ -240,21 +240,21 @@ defmodule Pulsar.Producer do
   end
 
   # Whatever answers `:not_ready` has not taken the message, so it is safe to try again.
-  defp send_by(deadline, producer, kind, message, opts) do
+  defp send_by(deadline, producer, message, opts) do
     result =
       if Topology.remaining(deadline) == 0,
         do: {:error, :timeout},
-        else: publish(producer, kind, message, opts, deadline)
+        else: publish(producer, message, opts, deadline)
 
     with {:error, :not_ready} <- result do
       # A short wait throughout, so that a worker ready late in the timeout still gets the message.
       Process.sleep(min(Backoff.next(0), Topology.remaining(deadline)))
-      send_by(deadline, producer, kind, message, opts)
+      send_by(deadline, producer, message, opts)
     end
   end
 
-  defp publish(producer, kind, message, opts, deadline) do
-    with {:ok, ref} <- publish_async(producer, kind, message, opts), do: await(ref, Topology.remaining(deadline))
+  defp publish(producer, message, opts, deadline) do
+    with {:ok, ref} <- publish_async(producer, message, opts), do: await(ref, Topology.remaining(deadline))
   end
 
   @doc """
@@ -282,16 +282,12 @@ defmodule Pulsar.Producer do
 
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
-    with {:ok, producer, kind} <- resolve(producer, opts),
-         do: publish_async(producer, kind, message, fix_delivery(opts))
+    with {:ok, producer} <- resolve(producer, opts),
+         do: publish_async(producer, message, fix_delivery(opts))
   end
 
-  # Once per send, as a root that has since stopped would read as a worker. Only roots have names.
-  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer, Topology.kind(producer)}
-
-  defp resolve(name, opts) do
-    with {:ok, root} <- Client.lookup(:producers, name, Keyword.get(opts, :client, :default)), do: {:ok, root, :root}
-  end
+  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer}
+  defp resolve(name, opts), do: Client.lookup(:producers, name, Keyword.get(opts, :client, :default))
 
   @doc """
   Waits for a send started by `send_async/3`, answering as `send/3` would have in one attempt: a
@@ -353,8 +349,8 @@ defmodule Pulsar.Producer do
 
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
-  defp publish_async(producer, kind, message, opts) do
-    with {:ok, worker} <- resolve_worker(producer, kind, opts), do: hand_over(worker, message, opts)
+  defp publish_async(producer, message, opts) do
+    with {:ok, worker} <- resolve_worker(producer, opts), do: hand_over(worker, message, opts)
   end
 
   defp hand_over(worker, _message, _opts) when worker == self(), do: {:error, :calling_self}
@@ -392,13 +388,24 @@ defmodule Pulsar.Producer do
     end
   end
 
-  defp resolve_worker(worker, :worker, _opts), do: {:ok, worker}
-  defp resolve_worker(_supervisor, :supervisor, _opts), do: {:error, :not_found}
+  # Reading another process is most of the cost of finding a worker, so what kind of process it is
+  # gets read only for one without routes.
+  defp resolve_worker(producer, opts) do
+    with :error <- Routes.find(producer, partition_key(opts)) do
+      case Topology.kind(producer) do
+        # Its name is registered before its init/1 runs.
+        :root -> {:error, :not_ready}
+        :supervisor -> {:error, :not_found}
+        # Or a producer that has stopped, which the send reports.
+        :worker -> {:ok, producer}
+      end
+    end
+  end
 
   # A bad key fails its caller here, rather than the router.
-  defp resolve_worker(root, :root, opts) do
+  defp partition_key(opts) do
     case Keyword.get(opts, :partition_key) do
-      key when is_binary(key) or is_nil(key) -> Routes.find(root, key)
+      key when is_binary(key) or is_nil(key) -> key
       _key -> raise ArgumentError, ":partition_key must be a binary"
     end
   end

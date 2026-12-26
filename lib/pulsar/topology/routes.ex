@@ -52,14 +52,17 @@ defmodule Pulsar.Topology.Routes do
     :ok
   end
 
-  @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found}
-  def find(root, partition_key) do
-    case Process.info(root, {:dictionary, __MODULE__}) do
-      # A root's name is registered before its init/1 runs.
-      {_key, :undefined} -> {:error, :not_ready}
+  @doc """
+  Finds what takes a send to `producer`, or returns `:error` if it has no routes: it is not a
+  root, or is one that is starting or has stopped.
+  """
+  @spec find(pid(), binary() | nil) :: {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found} | :error
+  def find(producer, partition_key) do
+    case Process.info(producer, {:dictionary, __MODULE__}) do
+      {_key, :undefined} -> :error
       {_key, :none} -> {:error, :not_found}
       {_key, routes} -> route(routes, partition_key)
-      nil -> {:error, :not_found}
+      nil -> :error
     end
   end
 
