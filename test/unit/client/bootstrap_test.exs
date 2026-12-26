@@ -3,7 +3,9 @@ defmodule Pulsar.Client.BootstrapTest do
 
   alias Pulsar.Client
   alias Pulsar.Client.Bootstrap
+  alias Pulsar.Consumer
   alias Pulsar.Producer
+  alias Pulsar.Test.Support.DummyConsumer
   alias Pulsar.Test.Support.Utils
 
   @host "pulsar://127.0.0.1:1"
@@ -18,6 +20,43 @@ defmodule Pulsar.Client.BootstrapTest do
              Bootstrap.init({:producers, client_opts(client, opts)})
 
     assert [_producer] = Client.producers(client)
+  end
+
+  test "keeps only failed declarations in order and reports the last failure" do
+    client = :bootstrap_mixed_declarations
+    first = {Producer, [topic: "first", client: client]}
+    second = {Producer, [topic: "second", client: client]}
+    available = {Producer, [topic: "available", name: :available, client: client]}
+
+    start_supervised!({Client, name: client, host: @host})
+    start_supervised!(first)
+    outsider = start_supervised!(second)
+
+    {result, log} =
+      ExUnit.CaptureLog.with_log(fn ->
+        Bootstrap.init({:producers, [name: client, producers: [first, second, available]]})
+      end)
+
+    assert {:ok, %{pending: [^first, ^second]}} = result
+    assert {:ok, _producer} = Client.lookup(:producers, :available, client)
+    assert log =~ inspect({:already_started, outsider})
+  end
+
+  test "fails fast when a declared consumer's flow policy is no longer exported" do
+    client = :bootstrap_missing_policy
+    start_supervised!({Client, name: client, host: @host})
+
+    opts = [
+      client: client,
+      topic: "orders",
+      subscription_name: "billing",
+      callback_module: DummyConsumer,
+      flow_policy: {__MODULE__, :removed, []}
+    ]
+
+    assert_raise NimbleOptions.ValidationError, ~r/removed\/1/, fn ->
+      Bootstrap.init({:consumers, [name: client, consumers: [{Consumer, opts}]]})
+    end
   end
 
   test "accepts an already-started resource owned by the current resource supervisor" do

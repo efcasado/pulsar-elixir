@@ -32,42 +32,31 @@ defmodule Pulsar.Client.Bootstrap do
   defp attempt(state) do
     supervisor = Client.resource_supervisor(state.kind, state.client)
 
-    outcomes =
-      Enum.map(state.pending, fn {module, opts} = resource ->
-        {resource, start(module, opts, supervisor)}
-      end)
-
-    {pending, last_error} =
-      Enum.reduce(outcomes, {[], nil}, fn
-        {_resource, :started}, acc -> acc
-        {resource, {:pending, reason}}, {pending, _previous} -> {[resource | pending], reason}
-      end)
+    {pending, last_error} = Enum.reduce(state.pending, {[], nil}, &start(&1, supervisor, &2))
 
     reschedule(%{state | pending: Enum.reverse(pending)}, last_error)
   end
 
-  defp start(module, opts, supervisor) do
+  defp start({module, opts} = resource, supervisor, {pending, _last_error} = acc) do
     case module.start(opts) do
       {:ok, _pid} ->
-        :started
+        acc
 
       {:ok, _pid, _info} ->
-        :started
+        acc
 
-      {:error, {:already_started, pid}} ->
-        if owned_by?(pid, supervisor), do: :started, else: {:pending, {:already_started, pid}}
+      {:error, {:already_started, pid} = reason} ->
+        if owned_by?(pid, supervisor), do: acc, else: {[resource | pending], reason}
 
       {:error, reason} ->
-        {:pending, reason}
+        {[resource | pending], reason}
     end
   end
 
   # Only a child of this resource supervisor satisfies the declaration. A registered pid
   # owned elsewhere is a name collision, so keep retrying until the name becomes available.
   defp owned_by?(pid, supervisor) do
-    Enum.any?(DynamicSupervisor.which_children(supervisor), fn
-      {_id, child, _type, _modules} -> child == pid
-    end)
+    List.keymember?(DynamicSupervisor.which_children(supervisor), pid, 1)
   end
 
   defp reschedule(%{pending: []} = state, _last_error) do
