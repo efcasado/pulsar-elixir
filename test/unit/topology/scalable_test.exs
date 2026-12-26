@@ -793,8 +793,7 @@ defmodule Pulsar.Topology.ScalableTest do
       {root, controller} = start_producer([{:ok, broker, 1}])
       assert Pulsar.Producer.send(root, "payload") == {:error, :not_ready}
 
-      task = Task.async(fn -> Pulsar.Producer.send(root, "payload", timeout: 5_000) end)
-      refute Task.yield(task, 50)
+      task = Utils.start_waiting(fn -> Pulsar.Producer.send(root, "payload", timeout: 5_000) end)
       push_layout(controller, broker, 1, 0, [segment(0, 0x0000, 0xFFFF)])
 
       assert Task.await(task) == {:ok, "payload"}
