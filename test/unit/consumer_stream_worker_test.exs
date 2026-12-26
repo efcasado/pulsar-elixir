@@ -183,6 +183,27 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
     assert {:noreply, _state, {:continue, :release}} = StreamWorker.handle_info({ref, receipt}, state)
   end
 
+  test "eviction acknowledges the buffered chunk with a receipt without spending another permit" do
+    state = worker_state(acks: Ack.new(ack_type: :individual), max_pending_chunked_messages: 1)
+    first = delivery("first", uuid: "a", chunk_id: 0, num_chunks_from_msg: 2)
+    {:broker_message, {command, bytes}} = delivery("second", uuid: "b", chunk_id: 0, num_chunks_from_msg: 2)
+    second = {:broker_message, {put_in(command.message_id.entryId, 2), bytes}}
+
+    {:noreply, state} = StreamWorker.handle_info(first, state)
+    {:noreply, state} = StreamWorker.handle_info(second, state)
+    assert state.flow_outstanding_permits == 98
+    assert_received {:broker_message, incomplete}
+    refute_received {:"$gen_cast", {:send_ack_with_receipt, _, _, _}}
+
+    {:noreply, state} = StreamWorker.handle_info({:broker_message, incomplete}, %{state | flow_threshold: 98})
+    assert state.flow_outstanding_permits == 98
+    assert_received {:"$gen_cast", {:send_ack_with_receipt, _, _, frame}}
+    refute_received {:"$gen_cast", {:send_ack_with_receipt, _, _, _}}
+
+    assert {:ok, %Binary.CommandAck{message_id: [%{ledgerId: 1, entryId: 1}], validation_error: nil}} =
+             Protocol.decode(frame)
+  end
+
   test "an encoding failure stops a batch with the latest callback state" do
     state = worker_state(consumer_id: -1)
     delivery = delivery(batch_payload(["update", "second"]), num_messages_in_batch: 2)

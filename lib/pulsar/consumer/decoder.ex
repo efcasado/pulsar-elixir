@@ -36,57 +36,62 @@ defmodule Pulsar.Consumer.Decoder do
   Returns the messages to deliver, the ids of batch messages that are not delivered but still
   count towards their entry, the flow permits the delivery consumed, and the updated chunks.
   """
-  @spec decode(term(), chunks(), non_neg_integer(), (-> map())) ::
+  @spec decode(term(), chunks(), pos_integer(), (-> map())) ::
           {[Pulsar.Message.t()], [Binary.MessageIdData.t()], non_neg_integer(), chunks()}
-  def decode(delivery, chunks, max_pending, telemetry_metadata) do
+  def decode({%Binary.CommandMessage{} = command, rest}, chunks, max_pending, telemetry_metadata) do
     decoder = %{chunks: chunks, max_pending: max_pending, metadata: telemetry_metadata}
+    decode_entry(decoder, Pulsar.Protocol.decode_message(command, rest))
+  end
 
-    {messages, skipped_ids, decoder, permits} =
-      case delivery do
-        {%Binary.CommandMessage{} = command, rest} ->
-          decode_entry(decoder, Pulsar.Protocol.decode_message(command, rest))
-
-        {commands, metadatas, payload, broker_metadatas, %{error: detail} = chunk_metadata} ->
-          report_invalid_message(
-            decoder,
-            :incomplete_chunked_message,
-            detail
-          )
-
-          chunk_metadata_full =
-            Map.merge(chunk_metadata, %{
-              commands: commands,
-              metadatas: metadatas,
-              broker_metadatas: broker_metadatas
-            })
-
-          message = build_message_from_chunk(chunk_metadata_full, payload, :incomplete_chunked_message)
-          # The received chunks spent their permits on arrival; this delivery is synthetic.
-          {[message], [], decoder, 0}
-      end
-
-    {messages, skipped_ids, permits, decoder.chunks}
+  def decode(
+        %Pulsar.Message{validation_error: :incomplete_chunked_message} = message,
+        chunks,
+        _max_pending,
+        telemetry_metadata
+      ) do
+    report_invalid_message(telemetry_metadata.(), message.validation_error, message.chunk_metadata.error)
+    # The received chunks spent their permits on arrival.
+    {[message], [], 0, chunks}
   end
 
   defp decode_entry(decoder, {:invalid, command, bytes, validation_error}) do
     Logger.warning("Message for consumer #{command.consumer_id} failed validation: #{validation_error}")
-    report_invalid_message(decoder, validation_error)
+    report_invalid_message(decoder.metadata.(), validation_error)
     message = build_invalid_message(command, bytes, validation_error)
-    {[message], [], decoder, entry_permits(command, Pulsar.Message.num_broker_messages(message))}
+    {[message], [], entry_permits(command, Pulsar.Message.num_broker_messages(message)), decoder.chunks}
+  end
+
+  # A chunk is a slice of the compressed message. Reassemble before decompressing.
+  defp decode_entry(decoder, {:ok, {_, %{uuid: uuid, chunk_id: id} = metadata, _, _} = entry})
+       when is_binary(uuid) and is_integer(id) do
+    :telemetry.execute(
+      [:pulsar, :consumer, :chunk, :received],
+      %{chunk_id: id, num_chunks: metadata.num_chunks_from_msg},
+      Map.put(decoder.metadata.(), :uuid, uuid)
+    )
+
+    {ctx, chunks} =
+      case decoder.chunks do
+        %{^uuid => ctx} ->
+          {ChunkedMessageContext.add_chunk(ctx, entry), decoder.chunks}
+
+        _ ->
+          chunks = make_room(decoder)
+          {ChunkedMessageContext.new(entry), chunks}
+      end
+
+    if ChunkedMessageContext.complete?(ctx) do
+      message = complete_chunked_message(decoder, ctx, metadata.num_chunks_from_msg)
+      {[message], [], 1, Map.delete(chunks, uuid)}
+    else
+      {[], [], 1, Map.put(chunks, uuid, ctx)}
+    end
   end
 
   defp decode_entry(decoder, {:ok, {command, metadata, payload, broker_metadata}}) do
-    if chunked_message?(metadata) do
-      # A chunk is a slice of the compressed message, so it cannot be decompressed
-      # before the rest of the slices are back around it.
-      {decoder, msgs} = maybe_assemble_chunked_message(decoder, command, metadata, payload, broker_metadata)
-      # Each chunk is one broker delivery, whether or not it completes the message.
-      {msgs, [], decoder, 1}
-    else
-      {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
-      count = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
-      {msgs, skipped_ids, decoder, entry_permits(command, count)}
-    end
+    {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
+    count = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
+    {msgs, skipped_ids, entry_permits(command, count), decoder.chunks}
   end
 
   @doc """
@@ -94,7 +99,28 @@ defmodule Pulsar.Consumer.Decoder do
   """
   @spec expire(chunks(), non_neg_integer(), (-> map())) :: chunks()
   def expire(chunks, expire_after, telemetry_metadata) do
-    cleanup_expired_chunked_messages(%{chunks: chunks, metadata: telemetry_metadata}, expire_after).chunks
+    now = System.monotonic_time(:millisecond)
+    {expired, remaining} = Enum.split_with(chunks, fn {_uuid, ctx} -> now - ctx.created_at > expire_after end)
+
+    if expired != [] do
+      Logger.warning("Cleaning up #{length(expired)} expired chunked message(s)")
+    end
+
+    Enum.each(expired, fn {uuid, ctx} ->
+      :telemetry.execute(
+        [:pulsar, :consumer, :chunk, :expired],
+        %{
+          age_ms: ChunkedMessageContext.age_ms(ctx),
+          received_chunks: map_size(ctx.chunks),
+          num_chunks: ctx.num_chunks_from_msg
+        },
+        Map.merge(telemetry_metadata.(), %{uuid: uuid, reason: :expired})
+      )
+
+      deliver_incomplete(ctx, :expired)
+    end)
+
+    Map.new(remaining)
   end
 
   # The broker charges a partly acknowledged entry only for the messages its ack_set still marks
@@ -210,46 +236,35 @@ defmodule Pulsar.Consumer.Decoder do
     end
   end
 
-  # Chunk ids outside the range the producer announced can fill the context without chunk 0
-  # ever arriving, leaving nothing that describes the reassembled payload.
-  defp uncompress_assembled(nil, _payload, _total_chunk_msg_size, _ctx) do
-    {:error, :missing_first_chunk}
-  end
+  defp uncompress_assembled(ctx, payload, metadatas) do
+    first = Enum.find(metadatas, &(&1.chunk_id == 0))
+    total = ctx.total_chunk_msg_size
 
-  defp uncompress_assembled(metadata, payload, total_chunk_msg_size, ctx)
-       when total_chunk_msg_size in [0, nil] or byte_size(payload) == total_chunk_msg_size do
-    if independently_compressed_chunks?(ctx) do
-      {:error, :unsupported_chunk_framing}
-    else
-      maybe_uncompress(metadata, payload)
+    cond do
+      # Out-of-range chunk ids can fill the context without chunk zero ever arriving.
+      is_nil(first) ->
+        {:error, :missing_first_chunk}
+
+      total not in [0, nil] and byte_size(payload) != total ->
+        {:error, {:total_chunk_msg_size_mismatch, expected: total, actual: byte_size(payload)}}
+
+      first.compression != :NONE and ctx.num_chunks_from_msg > 1 and independently_compressed_chunks?(ctx, metadatas) ->
+        {:error, :unsupported_chunk_framing}
+
+      true ->
+        maybe_uncompress(first, payload)
     end
   end
 
-  defp uncompress_assembled(_metadata, payload, total_chunk_msg_size, _ctx) do
-    {:error, {:total_chunk_msg_size_mismatch, expected: total_chunk_msg_size, actual: byte_size(payload)}}
-  end
-
-  defp independently_compressed_chunks?(%ChunkedMessageContext{num_chunks_from_msg: num_chunks} = ctx)
-       when num_chunks > 1 do
-    case ChunkedMessageContext.metadata(ctx, 0) do
-      %Binary.MessageMetadata{compression: compression} when compression != :NONE ->
-        Enum.all?(0..(num_chunks - 1), &independently_compressed_chunk?(ctx, &1))
-
-      _ ->
-        false
-    end
-  end
-
-  defp independently_compressed_chunks?(_ctx), do: false
-
-  defp independently_compressed_chunk?(ctx, chunk_id) do
-    with %Binary.MessageMetadata{} = metadata <- ChunkedMessageContext.metadata(ctx, chunk_id),
-         payload when is_binary(payload) <- Map.get(ctx.chunks, chunk_id),
-         {:ok, _uncompressed} <- maybe_uncompress(metadata, payload) do
-      true
-    else
-      _ -> false
-    end
+  defp independently_compressed_chunks?(ctx, metadatas) do
+    Enum.all?(0..(ctx.num_chunks_from_msg - 1), fn id ->
+      with %Binary.MessageMetadata{} = metadata <- Enum.find(metadatas, &(&1.chunk_id == id)),
+           {:ok, _} <- maybe_uncompress(metadata, Map.fetch!(ctx.chunks, id)) do
+        true
+      else
+        _ -> false
+      end
+    end)
   end
 
   # A payload the codec accepted is only whole if it is the size the producer recorded
@@ -341,7 +356,7 @@ defmodule Pulsar.Consumer.Decoder do
             build_messages_from_unwrapped(command, metadata, broker_metadata, unwrapped)
 
           {:error, :batch_deserialization_failed} ->
-            report_invalid_message(decoder, :batch_deserialization_failed)
+            report_invalid_message(decoder.metadata.(), :batch_deserialization_failed)
 
             {[
                build_invalid_message(
@@ -407,25 +422,25 @@ defmodule Pulsar.Consumer.Decoder do
     validation_error
   end
 
-  defp report_invalid_message(decoder, reason, detail \\ nil) do
+  defp report_invalid_message(metadata, reason, detail \\ nil) do
     :telemetry.execute(
       [:pulsar, :consumer, :message, :invalid],
       %{count: 1},
-      Map.merge(decoder.metadata.(), %{reason: reason, decompression_reason: nil, detail: detail})
+      Map.merge(metadata, %{reason: reason, decompression_reason: nil, detail: detail})
     )
   end
 
   defp build_message_from_chunk(chunk_metadata, payload, validation_error) do
     %Pulsar.Message{
       payload: payload,
-      message_id: Map.get(chunk_metadata, :message_ids, []),
+      message_id: chunk_metadata.message_ids,
       chunk_metadata: chunk_metadata,
       validation_error: validation_error,
       raw: %{
-        command: Map.get(chunk_metadata, :commands, []),
-        metadata: Map.get(chunk_metadata, :metadatas, []),
+        command: chunk_metadata.commands,
+        metadata: chunk_metadata.metadatas,
         single_metadata: [],
-        broker_metadata: Map.get(chunk_metadata, :broker_metadatas, [])
+        broker_metadata: chunk_metadata.broker_metadatas
       }
     }
   end
@@ -454,205 +469,45 @@ defmodule Pulsar.Consumer.Decoder do
 
   defp parse_batch_messages(_payload, _count, _acc), do: {:error, :batch_deserialization_failed}
 
-  defp chunked_message?(%Binary.MessageMetadata{uuid: uuid, chunk_id: chunk_id})
-       when is_binary(uuid) and is_integer(chunk_id) do
-    true
-  end
+  defp complete_chunked_message(decoder, ctx, num_chunks) do
+    {assembled, metadata} = ChunkedMessageContext.assemble(ctx)
 
-  defp chunked_message?(_metadata), do: false
-
-  defp maybe_assemble_chunked_message(decoder, command, metadata, payload, broker_metadata) do
-    base_message_id = command.message_id
-    uuid = metadata.uuid
-    chunk_id = metadata.chunk_id
-    num_chunks = metadata.num_chunks_from_msg
-    total_size = Map.get(metadata, :total_chunk_msg_size, 0)
-
-    :telemetry.execute(
-      [:pulsar, :consumer, :chunk, :received],
-      %{chunk_id: chunk_id, num_chunks: num_chunks},
-      Map.put(decoder.metadata.(), :uuid, uuid)
-    )
-
-    chunk_data = %{
-      uuid: uuid,
-      chunk_id: chunk_id,
-      num_chunks: num_chunks,
-      total_size: total_size,
-      command: command,
-      metadata: metadata,
-      payload: payload,
-      broker_metadata: broker_metadata,
-      message_id: base_message_id
-    }
-
-    case Map.get(decoder.chunks, uuid) do
-      nil -> create_chunk_context(decoder, chunk_data)
-      ctx -> add_chunk_to_context(decoder, ctx, chunk_data)
-    end
-  end
-
-  defp create_chunk_context(decoder, chunk_data) do
-    if map_size(decoder.chunks) >= decoder.max_pending do
-      handle_chunk_queue_full(decoder, chunk_data)
-    else
-      do_create_chunk_context(decoder, chunk_data)
-    end
-  end
-
-  defp do_create_chunk_context(decoder, chunk_data) do
-    %{
-      uuid: uuid,
-      num_chunks: num_chunks,
-      command: command,
-      metadata: metadata,
-      payload: payload,
-      broker_metadata: broker_metadata
-    } = chunk_data
-
-    {:ok, ctx} = ChunkedMessageContext.new(command, metadata, payload, broker_metadata)
-    put_chunk_context(decoder, uuid, ctx, num_chunks)
-  end
-
-  defp add_chunk_to_context(decoder, ctx, chunk_data) do
-    %{
-      uuid: uuid,
-      num_chunks: num_chunks,
-      command: command,
-      metadata: metadata,
-      payload: payload,
-      broker_metadata: broker_metadata
-    } = chunk_data
-
-    {:ok, updated_ctx} = ChunkedMessageContext.add_chunk(ctx, command, metadata, payload, broker_metadata)
-    put_chunk_context(decoder, uuid, updated_ctx, num_chunks)
-  end
-
-  defp put_chunk_context(decoder, uuid, ctx, num_chunks) do
-    decoder = %{decoder | chunks: Map.put(decoder.chunks, uuid, ctx)}
-
-    if ChunkedMessageContext.complete?(ctx) do
-      complete_chunked_message(decoder, uuid, ctx, num_chunks)
-    else
-      {decoder, []}
-    end
-  end
-
-  defp complete_chunked_message(decoder, uuid, ctx, num_chunks) do
-    metadata = ChunkedMessageContext.metadata(ctx, 0)
-    assembled_payload = ChunkedMessageContext.assemble_payload(ctx)
-
-    {complete_payload, validation_error} =
-      case uncompress_assembled(metadata, assembled_payload, ctx.total_chunk_msg_size, ctx) do
-        {:ok, payload} ->
-          {payload, nil}
-
-        {:error, reason} ->
-          validation_error = report_unreadable_payload(decoder, reason)
-          {assembled_payload, validation_error}
+    {payload, validation_error} =
+      case uncompress_assembled(ctx, assembled, metadata.metadatas) do
+        {:ok, payload} -> {payload, nil}
+        {:error, reason} -> {assembled, report_unreadable_payload(decoder, reason)}
       end
 
     :telemetry.execute(
       [:pulsar, :consumer, :chunk, :complete],
-      %{
-        num_chunks: ctx.num_chunks_from_msg,
-        total_size: byte_size(complete_payload),
-        age_ms: ChunkedMessageContext.age_ms(ctx)
-      },
-      Map.merge(decoder.metadata.(), %{uuid: uuid, validation_error: validation_error})
+      %{num_chunks: ctx.num_chunks_from_msg, total_size: byte_size(payload), age_ms: ChunkedMessageContext.age_ms(ctx)},
+      Map.merge(decoder.metadata.(), %{uuid: ctx.uuid, validation_error: validation_error})
     )
 
-    decoder = %{decoder | chunks: Map.delete(decoder.chunks, uuid)}
-
-    chunk_metadata = %{
-      chunked: true,
-      complete: true,
-      uuid: uuid,
-      num_chunks: num_chunks,
-      message_ids: ChunkedMessageContext.all_message_ids(ctx),
-      commands: ctx.commands,
-      metadatas: ctx.metadatas,
-      broker_metadatas: ctx.broker_metadatas
-    }
-
-    message = build_message_from_chunk(chunk_metadata, complete_payload, validation_error)
-    {decoder, [message]}
+    metadata = Map.merge(metadata, %{complete: true, num_chunks: num_chunks})
+    build_message_from_chunk(metadata, payload, validation_error)
   end
 
-  defp handle_chunk_queue_full(decoder, chunk_data) do
-    case ChunkedMessageContext.pop_oldest(decoder.chunks) do
-      {{oldest_uuid, oldest_ctx}, remaining} ->
-        Logger.warning("Chunk queue full (#{decoder.max_pending}), evicting oldest chunked message #{oldest_uuid}")
+  defp make_room(%{chunks: chunks, max_pending: limit}) when map_size(chunks) < limit, do: chunks
 
-        :telemetry.execute(
-          [:pulsar, :consumer, :chunk, :discarded],
-          %{received_chunks: oldest_ctx.received_chunks, num_chunks: oldest_ctx.num_chunks_from_msg},
-          Map.merge(decoder.metadata.(), %{uuid: oldest_uuid, reason: :queue_full})
-        )
+  defp make_room(decoder) do
+    {uuid, ctx} = Enum.min_by(decoder.chunks, fn {_uuid, ctx} -> ctx.created_at end)
+    Logger.warning("Chunk queue full (#{decoder.max_pending}), evicting oldest chunked message #{uuid}")
 
-        partial_payload = ChunkedMessageContext.assemble_payload(oldest_ctx)
-        all_message_ids = ChunkedMessageContext.all_message_ids(oldest_ctx)
+    :telemetry.execute(
+      [:pulsar, :consumer, :chunk, :discarded],
+      %{received_chunks: map_size(ctx.chunks), num_chunks: ctx.num_chunks_from_msg},
+      Map.merge(decoder.metadata.(), %{uuid: uuid, reason: :queue_full})
+    )
 
-        chunk_metadata = %{
-          chunked: true,
-          complete: false,
-          error: :queue_full,
-          uuid: oldest_uuid,
-          message_ids: all_message_ids,
-          received_chunks: oldest_ctx.received_chunks
-        }
-
-        send(
-          self(),
-          {:broker_message,
-           {oldest_ctx.commands, oldest_ctx.metadatas, partial_payload, oldest_ctx.broker_metadatas, chunk_metadata}}
-        )
-
-        decoder = %{decoder | chunks: remaining}
-
-        do_create_chunk_context(decoder, chunk_data)
-
-      {nil, _remaining} ->
-        do_create_chunk_context(decoder, chunk_data)
-    end
+    deliver_incomplete(ctx, :queue_full)
+    Map.delete(decoder.chunks, uuid)
   end
 
-  defp cleanup_expired_chunked_messages(decoder, expire_after) do
-    {expired, remaining} = ChunkedMessageContext.pop_expired(decoder.chunks, expire_after)
-
-    if !Enum.empty?(expired) do
-      Logger.warning("Cleaning up #{length(expired)} expired chunked message(s)")
-
-      Enum.each(expired, fn {uuid, ctx} ->
-        :telemetry.execute(
-          [:pulsar, :consumer, :chunk, :expired],
-          %{
-            age_ms: ChunkedMessageContext.age_ms(ctx),
-            received_chunks: ctx.received_chunks,
-            num_chunks: ctx.num_chunks_from_msg
-          },
-          Map.merge(decoder.metadata.(), %{uuid: uuid, reason: :expired})
-        )
-
-        partial_payload = ChunkedMessageContext.assemble_payload(ctx)
-        all_message_ids = ChunkedMessageContext.all_message_ids(ctx)
-
-        chunk_metadata = %{
-          chunked: true,
-          complete: false,
-          error: :expired,
-          uuid: uuid,
-          message_ids: all_message_ids,
-          received_chunks: ctx.received_chunks
-        }
-
-        send(
-          self(),
-          {:broker_message, {ctx.commands, ctx.metadatas, partial_payload, ctx.broker_metadatas, chunk_metadata}}
-        )
-      end)
-    end
-
-    %{decoder | chunks: remaining}
+  defp deliver_incomplete(ctx, reason) do
+    {payload, metadata} = ChunkedMessageContext.assemble(ctx)
+    metadata = Map.merge(metadata, %{complete: false, error: reason, received_chunks: map_size(ctx.chunks)})
+    message = build_message_from_chunk(metadata, payload, :incomplete_chunked_message)
+    send(self(), {:broker_message, message})
   end
 end

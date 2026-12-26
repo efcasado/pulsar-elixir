@@ -492,7 +492,6 @@ defmodule Pulsar.Integration.Consumer.ChunkingTest do
       total_chunk_msg_size: 100
     }
 
-    {:ok, context} = ChunkedMessageContext.new(command, metadata, "chunk-0", nil)
-    context
+    ChunkedMessageContext.new({command, metadata, "chunk-0", nil})
   end
 end
