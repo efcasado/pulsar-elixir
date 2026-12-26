@@ -126,11 +126,24 @@ defmodule Pulsar.Protocol do
     frame(encode_base_command(command_send), message_part(message_metadata, payload, batch?))
   end
 
-  # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the protocol.
+  # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
+  # protocol, until elixir-protobuf/protobuf#449 is released.
   defp encode_base_command(%module{} = command) do
     encoded = module.encode(command)
 
     <<Map.fetch!(@envelope_by_module, module)::binary, varint(byte_size(encoded))::binary, encoded::binary>>
+  end
+
+  # SingleMessageMetadata.encode/1 produces the same bytes, but checks every field, until
+  # elixir-protobuf/protobuf#449 is released.
+  @spec encode_single_message_metadata(Binary.SingleMessageMetadata.t()) :: binary()
+  def encode_single_message_metadata(%Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} = metadata) do
+    if metadata === %Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} do
+      # Each field's number, then 0 for a varint.
+      <<3::5, 0::3, varint(size)::binary, 8::5, 0::3, varint(id)::binary>>
+    else
+      Binary.SingleMessageMetadata.encode(metadata)
+    end
   end
 
   defp varint(n) when n < 128, do: <<n>>

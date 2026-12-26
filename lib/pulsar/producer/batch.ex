@@ -92,12 +92,13 @@ defmodule Pulsar.Producer.Batch do
 
   defp encode_message(message, sequence_id) do
     metadata =
-      Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
+      Protocol.encode_single_message_metadata(%Binary.SingleMessageMetadata{
         payload_size: message.size,
         partition_key: message.partition_key,
         ordering_key: message.ordering_key,
         properties: Protocol.to_key_value_list(message.properties),
-        event_time: message.event_time,
+        # Its default, as only a message with every other field at its default is encoded quickly.
+        event_time: message.event_time || 0,
         sequence_id: sequence_id
       })
 

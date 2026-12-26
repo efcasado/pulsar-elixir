@@ -77,6 +77,32 @@ defmodule Pulsar.ProtocolTest do
     end
   end
 
+  describe "encode_single_message_metadata/1" do
+    test "produces protobuf's bytes on either side of each varint boundary" do
+      numbers = [0, 1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152, 5_242_880]
+
+      for size <- numbers, sequence_id <- [0xFFFFFFFFFFFFFFFF | numbers] do
+        metadata = %Binary.SingleMessageMetadata{payload_size: size, sequence_id: sequence_id}
+
+        assert Protocol.encode_single_message_metadata(metadata) == Binary.SingleMessageMetadata.encode(metadata)
+      end
+    end
+
+    test "keeps any other field that is set" do
+      plain = %Binary.SingleMessageMetadata{payload_size: 1, sequence_id: 2}
+      fields = Map.values(Binary.SingleMessageMetadata.__message_props__().field_props)
+      refute Enum.empty?(fields)
+
+      for %{name_atom: field} = props <- fields, field not in [:payload_size, :sequence_id] do
+        value = sample_value(props)
+        metadata = Map.put(plain, field, if(props.repeated?, do: [value], else: value))
+        encoded = Protocol.encode_single_message_metadata(metadata)
+
+        assert Binary.SingleMessageMetadata.decode(encoded) == metadata
+      end
+    end
+  end
+
   describe "decode/1 of command-only frames" do
     test "round-trips every command type declared in the schema" do
       types = schema_command_types()
