@@ -28,6 +28,9 @@ defmodule Pulsar.Producer.Worker do
   # The broker's -1, as it arrives over an unsigned 64-bit field.
   @unpersisted 18_446_744_073_709_551_615
 
+  # A write holds up everything else on the connection, so what waits for one is bounded.
+  @max_write_bytes 1_048_576
+
   defstruct [
     :client,
     :topic,
@@ -40,6 +43,10 @@ defmodule Pulsar.Producer.Worker do
     :broker_monitor,
     {:sequence_id, 0},
     {:pending_frames, %{}},
+    # The sequence ids of the pending frames that wait to be written together, newest first, and
+    # the size of those frames.
+    {:unwritten, []},
+    {:unwritten_bytes, 0},
     {:pending_messages, 0},
     :send_timeout,
     :send_timeout_timer,
@@ -99,6 +106,8 @@ defmodule Pulsar.Producer.Worker do
           broker_monitor: reference(),
           sequence_id: integer(),
           pending_frames: Pending.entries(),
+          unwritten: [integer()],
+          unwritten_bytes: non_neg_integer(),
           pending_messages: non_neg_integer(),
           send_timeout: pos_integer() | false,
           send_timeout_timer: reference() | nil,
@@ -490,42 +499,34 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp publish_messages(messages, base_metadata, from, taken_at, state) do
-    result =
-      Enum.reduce_while(messages, {:ok, state}, fn {payload, chunk}, {:ok, acc_state} ->
-        sequence_id = acc_state.sequence_id + 1
-
-        command_send = %Binary.CommandSend{
-          producer_id: acc_state.producer_id,
-          sequence_id: sequence_id,
-          is_chunk: not is_nil(chunk)
-        }
-
-        message_metadata = Chunk.stamp(%{base_metadata | sequence_id: sequence_id}, chunk)
-        encoded_message = Protocol.encode(command_send, message_metadata, payload)
-
-        case transmit(acc_state, encoded_message) do
-          :ok ->
-            emit_message_sent(chunk, payload, sequence_id, acc_state)
-
-            entry = %Pending{callers: [from], taken_at: taken_at, frame: encoded_message, chunk: chunk}
-            new_pending = Map.put(acc_state.pending_frames, sequence_id, entry)
-            {:cont, {:ok, %{acc_state | sequence_id: sequence_id, pending_frames: new_pending}}}
-
-          {:error, reason} ->
-            {:halt, {:error, reason, acc_state}}
-        end
+    entries =
+      Enum.with_index(messages, fn {payload, chunk}, index ->
+        sequence_id = state.sequence_id + 1 + index
+        frame = encode_message(payload, chunk, %{base_metadata | sequence_id: sequence_id}, state)
+        {sequence_id, payload, %Pending{callers: [from], taken_at: taken_at, frame: frame, chunk: chunk}}
       end)
 
-    case result do
-      {:ok, new_state} ->
-        new_state |> park_send() |> maybe_schedule_send_timeout()
-
-      # Rolling the counter back would reissue sequence ids still in flight, which the
-      # broker's deduplication reads as repeats. The pending entries do go: a message missing
-      # chunks can never complete, and its caller already has an error.
-      {:error, reason, acc_state} ->
-        refuse(%{acc_state | pending_frames: state.pending_frames}, from, reason)
+    if Enum.any?(entries, fn {_sequence_id, _payload, entry} -> too_large?(state, entry.frame) end) do
+      refuse(state, from, :message_too_large)
+    else
+      entries
+      |> Enum.reduce(state, fn {sequence_id, payload, entry}, state ->
+        emit_message_sent(entry.chunk, payload, sequence_id, state)
+        queue_entry(%{state | sequence_id: sequence_id}, sequence_id, entry)
+      end)
+      |> park_send()
+      |> maybe_schedule_send_timeout()
     end
+  end
+
+  defp encode_message(payload, chunk, metadata, state) do
+    command_send = %Binary.CommandSend{
+      producer_id: state.producer_id,
+      sequence_id: metadata.sequence_id,
+      is_chunk: not is_nil(chunk)
+    }
+
+    Protocol.encode(command_send, Chunk.stamp(metadata, chunk), payload)
   end
 
   @impl true
@@ -638,6 +639,8 @@ defmodule Pulsar.Producer.Worker do
   # is about a send it will send again.
   def handle_info({:send_error, %Binary.CommandSendError{}, _connection}, state), do: {:noreply, state}
 
+  def handle_info(:write, state), do: {:noreply, write(state)}
+
   # Its router tells it, once the segment has been replaced. It answers the receipts already on
   # their way, each a send the broker stored, and leaves the rest unanswered: the router sends
   # them again to the segments that replaced this one, once told this worker has finished. It
@@ -649,6 +652,10 @@ defmodule Pulsar.Producer.Worker do
   end
 
   def handle_info({:segment_sealed, router}, state) do
+    # A frame written after the close would reach the broker for a producer it no longer has. The
+    # router sends these again.
+    state = state |> discard_unwritten() |> clear_batch()
+
     case leave_segment(state) do
       {:ok, state} ->
         {:noreply, hand_back(state, router)}
@@ -725,6 +732,8 @@ defmodule Pulsar.Producer.Worker do
       end
     )
 
+    # Last, as a connection that is stuck keeps it here until its supervisor kills it.
+    write(state)
     :ok
   end
 
@@ -836,8 +845,9 @@ defmodule Pulsar.Producer.Worker do
       Map.put(producer_metadata(state), :reason, reason)
     )
 
+    # Still pending, so sent again once it has registered.
     state = %{
-      state
+      discard_unwritten(state)
       | broker_pid: nil,
         broker_monitor: nil,
         registration_request_id: nil,
@@ -847,22 +857,49 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, state, {:continue, :register_producer}}
   end
 
-  # A frame that finds its connection going down waits with the rest of its pending sends: the
-  # producer hears of that next, by the connection's exit or its monitor, and sends it again once
-  # it has registered.
-  defp transmit(state, frame) do
-    case publish(state, frame) do
-      {:error, :disconnected} -> :ok
-      result -> result
-    end
+  defp queue_entry(state, sequence_id, entry) do
+    queue_write(%{state | pending_frames: Map.put(state.pending_frames, sequence_id, entry)}, sequence_id, entry.frame)
   end
 
-  defp publish(state, frame) do
-    Pulsar.Broker.publish_message(state.broker_pid, frame)
-  catch
-    # The connection exited while the call was in flight; its monitor reports it.
-    :exit, _reason -> {:error, :disconnected}
+  # The write is a message to itself, so that it comes after the sends already in the mailbox and
+  # their frames share it.
+  defp queue_write(state, sequence_id, frame) do
+    if state.unwritten == [], do: send(self(), :write)
+
+    state = %{
+      state
+      | unwritten: [sequence_id | state.unwritten],
+        unwritten_bytes: state.unwritten_bytes + byte_size(frame)
+    }
+
+    if state.unwritten_bytes >= @max_write_bytes, do: write(state), else: state
   end
+
+  defp write(%__MODULE__{unwritten: []} = state), do: state
+
+  # A send answered before its turn, as one that ran out of time, is no longer pending and so not
+  # written.
+  #
+  # Frames that find their connection going down wait with the rest of its pending sends: the
+  # producer hears of that next, by the connection's exit or its monitor, and sends them again once
+  # it has registered.
+  defp write(state) do
+    frames =
+      for sequence_id <- Enum.reverse(state.unwritten),
+          %{frame: frame} <- [state.pending_frames[sequence_id]],
+          do: frame
+
+    try do
+      Pulsar.Broker.publish(state.broker_pid, frames)
+    catch
+      # The connection exited while the call was in flight; its monitor reports it.
+      :exit, _reason -> :ok
+    end
+
+    discard_unwritten(state)
+  end
+
+  defp discard_unwritten(state), do: %{state | unwritten: [], unwritten_bytes: 0}
 
   defp become_ready(%__MODULE__{phase: :starting} = state), do: release_waiting(%{state | phase: :ready})
   defp become_ready(%__MODULE__{phase: :reconnecting} = state), do: release_waiting(%{resume(state) | phase: :ready})
@@ -883,7 +920,7 @@ defmodule Pulsar.Producer.Worker do
     {state, resent} =
       state.pending_frames
       |> Pending.unstored()
-      |> Enum.reduce_while({state, 0}, &resend/2)
+      |> Enum.reduce({state, 0}, &resend/2)
 
     :telemetry.execute([:pulsar, :producer, :resent], %{count: resent}, producer_metadata(state))
     state
@@ -901,29 +938,23 @@ defmodule Pulsar.Producer.Worker do
     end)
   end
 
-  # A connection lost again meanwhile is reported as it goes down, and the rest is sent again once
-  # the producer has registered once more. A frame the new broker refuses, such as one larger than
-  # it accepts, is answered with the reason and the rest go on, so that nothing behind it waits.
+  # A frame larger than the new broker accepts is answered with the reason and the rest go on, so
+  # that nothing behind it waits.
   defp resend({sequence_id, frame}, {state, resent}) when is_map_key(state.pending_frames, sequence_id) do
-    case publish(state, frame) do
-      :ok ->
-        {:cont, {state, resent + 1}}
+    if too_large?(state, frame) do
+      Logger.warning(
+        "Producer #{state.producer_name} could not send sequence_id #{sequence_id} again: :message_too_large"
+      )
 
-      {:error, :disconnected} ->
-        {:halt, {state, resent}}
-
-      {:error, reason} ->
-        Logger.warning(
-          "Producer #{state.producer_name} could not send sequence_id #{sequence_id} again: #{inspect(reason)}"
-        )
-
-        {:ok, _callers, state} = resolve_send(state, sequence_id, {:error, reason})
-        {:cont, {state, resent}}
+      {:ok, _callers, state} = resolve_send(state, sequence_id, {:error, :message_too_large})
+      {state, resent}
+    else
+      {queue_write(state, sequence_id, frame), resent + 1}
     end
   end
 
   # Answered already, as a chunk of a message another chunk of which was refused.
-  defp resend(_entry, acc), do: {:cont, acc}
+  defp resend(_entry, acc), do: acc
 
   defp fail_pending(state, reason) do
     batched = for {_message, from} <- state.batch, do: from
@@ -941,6 +972,8 @@ defmodule Pulsar.Producer.Worker do
     |> Enum.reverse()
     |> Batch.entries(builder(state))
     |> Enum.reduce(state, &publish_batch/2)
+    # At once, as a batch is already many sends in one write.
+    |> write()
     |> clear_batch()
   end
 
@@ -965,13 +998,23 @@ defmodule Pulsar.Producer.Worker do
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
     encoded_frame = Protocol.encode_batch(command_send, metadata, compressed_payload)
 
-    if too_large?(state, encoded_frame) and metadata.num_messages_in_batch > 1 do
-      split_batch(batch, state)
-    else
-      transmit_batch(encoded_frame, batch, metadata, state)
+    cond do
+      not too_large?(state, encoded_frame) ->
+        queue_batch(encoded_frame, batch, metadata, state)
+
+      metadata.num_messages_in_batch > 1 ->
+        split_batch(batch, state)
+
+      # Only this entry's caller hears about it; the ones published before it are still owed
+      # their receipts. The next entry takes its sequence id.
+      true ->
+        [{_message, from}] = batch
+        answer(state, [from], {:error, :message_too_large})
     end
   end
 
+  # The broker answers an oversized frame by closing the connection, which would take down every
+  # consumer and producer registered there.
   defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit), do: byte_size(frame) > limit
 
   defp too_large?(_state, _frame), do: false
@@ -982,32 +1025,24 @@ defmodule Pulsar.Producer.Worker do
     publish_batch(second, state)
   end
 
-  defp transmit_batch(encoded_frame, batch, metadata, state) do
+  defp queue_batch(encoded_frame, batch, metadata, state) do
     {messages, callers} = Enum.unzip(batch)
 
-    case transmit(state, encoded_frame) do
-      :ok ->
-        :telemetry.execute(
-          [:pulsar, :producer, :batch, :published],
-          %{count: metadata.num_messages_in_batch},
-          Map.put(producer_metadata(state), :sequence_id, metadata.sequence_id)
-        )
+    :telemetry.execute(
+      [:pulsar, :producer, :batch, :published],
+      %{count: metadata.num_messages_in_batch},
+      Map.put(producer_metadata(state), :sequence_id, metadata.sequence_id)
+    )
 
-        # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
-        # held: a batch split by bucket gives each entry its own.
-        taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
-        entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
-        # Keyed on the first id, which is the one the receipt comes back on.
-        new_pending = Map.put(state.pending_frames, metadata.sequence_id, entry)
+    # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
+    # held: a batch split by bucket gives each entry its own.
+    taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
+    entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
 
-        maybe_schedule_send_timeout(%{state | sequence_id: metadata.highest_sequence_id, pending_frames: new_pending})
-
-      # Only this entry's callers hear about it; the ones published before it are still owed
-      # their receipts. The next entry takes its sequence ids.
-      {:error, reason} ->
-        Logger.error("Failed to send batch: #{inspect(reason)}")
-        answer(state, callers, {:error, reason})
-    end
+    # Keyed on the first id, which is the one the receipt comes back on.
+    %{state | sequence_id: metadata.highest_sequence_id}
+    |> queue_entry(metadata.sequence_id, entry)
+    |> maybe_schedule_send_timeout()
   end
 
   # The range of entry hashes an entry of a scalable topic's segment carries, for the broker to

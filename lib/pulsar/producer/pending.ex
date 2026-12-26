@@ -16,7 +16,7 @@ defmodule Pulsar.Producer.Pending do
           # Of its oldest message.
           taken_at: integer(),
           # Kept so that it can be sent again after a reconnection.
-          frame: iodata(),
+          frame: binary(),
           chunk: Chunk.t() | nil,
           # A chunk the broker has stored waits here for the rest of its message. It has no message
           # id when the broker only said so on a reconnection.

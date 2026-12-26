@@ -1,7 +1,7 @@
 defmodule Pulsar.Test.Support.BrokerStub do
   @moduledoc """
-  Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish_message/2`
-  makes, and hands the frame to the test process so it can be decoded. Answers a lookup with `url/0`,
+  Stands in for a broker connection. Answers the `:gen_statem.call` `Pulsar.Broker.publish/2`
+  makes, and hands the frames to the test process so they can be decoded. Answers a lookup with `url/0`,
   a consumer's or producer's registration, and refuses a producer's create. Never answers a scalable session open, as a connection
   busy past the caller's timeout.
   """
@@ -20,7 +20,6 @@ defmodule Pulsar.Test.Support.BrokerStub do
   @doc """
   Starts a stub that accepts everything. With options:
 
-    * `:refuse` - the zero-based positions of the publishes it refuses
     * `:create` - the refusal it answers a producer's create with, which a test that registers sets
     * `:max_message_size` - the byte limit advertised by the broker
     * `:requests` - the answer to each other kind of request, by its command module
@@ -47,14 +46,22 @@ defmodule Pulsar.Test.Support.BrokerStub do
   @doc """
   Every frame published so far, decoded, oldest first.
   """
-  def published(acc \\ []) do
+  def published, do: List.flatten(writes())
+
+  @doc """
+  The same frames, grouped by the write they went out in.
+  """
+  def writes(acc \\ []) do
     receive do
-      {:published, frame} ->
-        {:ok, {command, metadata, payload, _broker_metadata}} = Protocol.decode(frame)
-        published([%{command: command, metadata: metadata, payload: payload} | acc])
+      {:published, frames} -> writes([Enum.map(frames, &decode/1) | acc])
     after
       0 -> Enum.reverse(acc)
     end
+  end
+
+  defp decode(frame) do
+    {:ok, {command, metadata, payload, _broker_metadata}} = Protocol.decode(frame)
+    %{command: command, metadata: metadata, payload: payload}
   end
 
   @impl true
@@ -62,11 +69,9 @@ defmodule Pulsar.Test.Support.BrokerStub do
     {:ok,
      %{
        notify_pid: notify_pid,
-       refuse: Keyword.get(opts, :refuse, []),
        create: Keyword.get(opts, :create),
        requests: Keyword.get(opts, :requests, %{}),
        max_message_size: Keyword.get(opts, :max_message_size),
-       attempts: 0,
        receipts: []
      }}
   end
@@ -104,15 +109,9 @@ defmodule Pulsar.Test.Support.BrokerStub do
     {:reply, :ok, state}
   end
 
-  def handle_call({:publish_message, frame}, _from, %{attempts: attempt} = state) do
-    state = %{state | attempts: attempt + 1}
-
-    if attempt in state.refuse do
-      {:reply, {:error, :message_too_large}, state}
-    else
-      send(state.notify_pid, {:published, frame})
-      {:reply, :ok, state}
-    end
+  def handle_call({:publish, frames}, _from, state) do
+    send(state.notify_pid, {:published, frames})
+    {:reply, :ok, state}
   end
 
   defp answer(%Binary.CommandLookupTopic{}, _from, state),
