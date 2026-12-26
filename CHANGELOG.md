@@ -1,5 +1,70 @@
 # Changelog
 
+## [4.1.0](https://github.com/efcasado/pulsar-elixir/compare/v4.0.0...v4.1.0) (2026-12-26)
+
+
+### Features
+
+* **consumer:** buffer acknowledgements by default ([#361](https://github.com/efcasado/pulsar-elixir/issues/361)) ([b4c8ff0](https://github.com/efcasado/pulsar-elixir/commit/b4c8ff0ec7ce5670623ad15b42ef44fce553c78a))
+* **producer:** let send/3 wait for the worker it needs ([#379](https://github.com/efcasado/pulsar-elixir/issues/379)) ([4052950](https://github.com/efcasado/pulsar-elixir/commit/405295001d023ebcec486af73486d1e6b3c88a67))
+
+
+### Bug Fixes
+
+* **client:** reject incomplete auth options instead of connecting unauthenticated ([#364](https://github.com/efcasado/pulsar-elixir/issues/364)) ([4653d0c](https://github.com/efcasado/pulsar-elixir/commit/4653d0cf6d11113941c19fa0eec43e37c932f614))
+* **consumer:** recover a stream consumer whose topic is created again ([#368](https://github.com/efcasado/pulsar-elixir/issues/368)) ([90ba47d](https://github.com/efcasado/pulsar-elixir/commit/90ba47db61a32e022b4192f39e13c799c8176790))
+* **producer:** number held sends once the producer is ready again ([#375](https://github.com/efcasado/pulsar-elixir/issues/375)) ([79748c1](https://github.com/efcasado/pulsar-elixir/commit/79748c16d0773ac82351f4c7fbf02cfbf07a1c22))
+* **producer:** resume a queued producer after what the broker stored meanwhile ([2d6e472](https://github.com/efcasado/pulsar-elixir/commit/2d6e4723588515780863b61f324456aebb6268a8))
+* **producer:** send every chunk a queued producer held ([11d4fe0](https://github.com/efcasado/pulsar-elixir/commit/11d4fe0ac694bad047a6d64e70162c9782fcf831))
+
+
+### Performance Improvements
+
+* **broker:** encode commands in the processes that send them ([#349](https://github.com/efcasado/pulsar-elixir/issues/349)) ([8337375](https://github.com/efcasado/pulsar-elixir/commit/83373757e0fa00b399aa6bdc069afa0f45cb73c8))
+* **consumer:** decode messages in the consumer worker ([#350](https://github.com/efcasado/pulsar-elixir/issues/350)) ([fb654a7](https://github.com/efcasado/pulsar-elixir/commit/fb654a76d43f27fbbb18460129728dce915a8b04))
+* **producer:** find a send's worker without calling its supervisors ([#380](https://github.com/efcasado/pulsar-elixir/issues/380)) ([2579a28](https://github.com/efcasado/pulsar-elixir/commit/2579a285df33cecb7957ba04750127f2eccc3253))
+* **protocol:** encode commands without visiting every BaseCommand field ([#378](https://github.com/efcasado/pulsar-elixir/issues/378)) ([5a64b11](https://github.com/efcasado/pulsar-elixir/commit/5a64b11db7c9709fe122b154d248a3fa10dfec94))
+
+
+### Dependencies
+
+* bump jdx/mise-action from 5.6.0 to 5.6.1 ([#362](https://github.com/efcasado/pulsar-elixir/issues/362)) ([43b7f34](https://github.com/efcasado/pulsar-elixir/commit/43b7f34668d33296e3cbfc035433cd11e0c77e12))
+* bump jdx/mise-action from 5.6.1 to 5.6.2 ([#363](https://github.com/efcasado/pulsar-elixir/issues/363)) ([d95ae6f](https://github.com/efcasado/pulsar-elixir/commit/d95ae6f49462de073741e9a39d837944b2946852))
+* bump pulsar and its protocol to 5.0.2 ([#366](https://github.com/efcasado/pulsar-elixir/issues/366)) ([68795c5](https://github.com/efcasado/pulsar-elixir/commit/68795c554fcf2292d65a771c2e2c95d3dd70f71b))
+
+
+### Documentation
+
+* **agents:** make simplicity an explicit design and review criterion ([#381](https://github.com/efcasado/pulsar-elixir/issues/381)) ([2e7fbb5](https://github.com/efcasado/pulsar-elixir/commit/2e7fbb5c3e5fd48b87b686ec7c0fbb96a3c27618))
+* **client:** shorten the auth option description ([c791597](https://github.com/efcasado/pulsar-elixir/commit/c791597fc9d1a5b536c5d8dd5150d4b341caf9e0))
+
+
+### Code Refactoring
+
+* **broker:** remove duplicate and dead code ([a9c840a](https://github.com/efcasado/pulsar-elixir/commit/a9c840aa6a3d01c447afbb271f8b5776d4e6cdce))
+* **consumer:** grant permits from one snapshot of the topology ([#384](https://github.com/efcasado/pulsar-elixir/issues/384)) ([e5a23ed](https://github.com/efcasado/pulsar-elixir/commit/e5a23ed31365bec98c3b0cd23f88eb89d0ce7e4f))
+* **consumer:** simplify chunk reassembly ([#385](https://github.com/efcasado/pulsar-elixir/issues/385)) ([265cca4](https://github.com/efcasado/pulsar-elixir/commit/265cca4e17184917d83d234fe7f1a0eb515f0228))
+* **options:** normalize nil limits and simplify the reader's options ([#377](https://github.com/efcasado/pulsar-elixir/issues/377)) ([6212239](https://github.com/efcasado/pulsar-elixir/commit/6212239247c32e9d16ee6cdcde0f07f25f114347))
+* **producer:** keep pending sends in a struct of their own ([#369](https://github.com/efcasado/pulsar-elixir/issues/369)) ([c7e72bf](https://github.com/efcasado/pulsar-elixir/commit/c7e72bf1aef9f315c6a72f4a321a91992690ff66))
+* **producer:** move batch encoding out of the worker ([#371](https://github.com/efcasado/pulsar-elixir/issues/371)) ([a5f706b](https://github.com/efcasado/pulsar-elixir/commit/a5f706b34858b1e3949270c3e4465bddd8a8c9bb))
+* **producer:** move chunk splitting and compression out of the worker ([#372](https://github.com/efcasado/pulsar-elixir/issues/372)) ([e1105c0](https://github.com/efcasado/pulsar-elixir/commit/e1105c0458ecb3f55616c6b129d498847a655cbe))
+* **producer:** replace the worker's lifecycle flags with a phase ([#374](https://github.com/efcasado/pulsar-elixir/issues/374)) ([ef539eb](https://github.com/efcasado/pulsar-elixir/commit/ef539eb4b6506af4c5c3765b40473103593733de))
+* **reader:** remove the redundant message buffer ([#382](https://github.com/efcasado/pulsar-elixir/issues/382)) ([2e349fb](https://github.com/efcasado/pulsar-elixir/commit/2e349fb9e16cc1da3cabe2e4df448b1c0c6968ff))
+* share repeated callback, exit and child spec code ([#367](https://github.com/efcasado/pulsar-elixir/issues/367)) ([b0c7720](https://github.com/efcasado/pulsar-elixir/commit/b0c77209760bc31e163bfe3f553e3318fd4ca85f))
+* **topology:** ask workers and routers for readiness the same way ([#383](https://github.com/efcasado/pulsar-elixir/issues/383)) ([0360e5e](https://github.com/efcasado/pulsar-elixir/commit/0360e5e7a7490a05060f1e6b65dbf407499b0129))
+
+
+### Tests
+
+* **broker:** cover close and error events on the current socket ([2524b15](https://github.com/efcasado/pulsar-elixir/commit/2524b150a8732773f9931389652425b42307a1d3))
+* **producer:** keep what the unload test published until it is read back ([#376](https://github.com/efcasado/pulsar-elixir/issues/376)) ([2bfcb1a](https://github.com/efcasado/pulsar-elixir/commit/2bfcb1a47829a81940bc886b89d1296886f7ee28))
+
+
+### Miscellaneous Chores
+
+* **bench:** add a consumer drain benchmark ([#351](https://github.com/efcasado/pulsar-elixir/issues/351)) ([26562e3](https://github.com/efcasado/pulsar-elixir/commit/26562e398134a56080d48df120b4ebcc78815a4d))
+* **bench:** keep one set of results per benchmark ([#359](https://github.com/efcasado/pulsar-elixir/issues/359)) ([bb70df3](https://github.com/efcasado/pulsar-elixir/commit/bb70df3fe279d00e4a5907725159cf07c0f345bd))
+
 ## [4.0.0](https://github.com/efcasado/pulsar-elixir/compare/v3.3.1...v4.0.0) (2026-12-12)
 
 
