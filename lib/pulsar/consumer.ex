@@ -349,13 +349,14 @@ defmodule Pulsar.Consumer do
   2,147,483,647 permits, the most the broker accepts. A batch can leave a consumer owing permits;
   see [Flow Control](#module-flow-control). Permits granted here go towards that first.
 
-  Takes the stable consumer root, one of its worker pids, or its name. Every live worker behind
-  a root is granted the permits, and the first refusal is returned — retrying by name is safe,
-  since a worker that already holds permits is only over-credited, and a worker that refused
-  has usually been replaced by one with a different pid. If a configured partition has no live
-  worker, the other partitions are granted permits before `{:error, :no_consumers_available}`
-  is returned. A queue consumer's segment whose topic the broker has deleted before the layout
-  dropping it arrives has no worker until then, and reads as unavailable.
+  Takes the stable consumer root, one of its worker pids, or its name. A grant through a root
+  tries every live worker and returns the first worker error. If all live workers accept the
+  grant but a configured partition has no live worker, it returns `{:error, :no_consumers_available}`.
+  A queue consumer's segment whose topic the broker has deleted before the layout dropping it
+  arrives has no worker until then, and reads as unavailable.
+
+  Retrying by name is safe, since a worker that already holds permits is only over-credited,
+  and a worker that refused has usually been replaced by one with a different pid.
 
   A root that belongs to a producer returns `{:error, :not_found}`.
 
@@ -376,10 +377,8 @@ defmodule Pulsar.Consumer do
         {:error, :not_found}
 
       :root ->
-        case topology_workers(consumer) do
-          :initializing -> {:error, :not_ready}
-          {:ready, workers, unavailable?} -> grant_all(workers, permits, unavailable?)
-          {:error, :not_found} = error -> error
+        with {:ok, partitions} <- Topology.fetch_partitions(consumer, :consumers) do
+          grant_all(partitions, permits)
         end
     end
   catch
@@ -393,19 +392,14 @@ defmodule Pulsar.Consumer do
     end
   end
 
-  defp grant_all([], _permits), do: {:error, :no_consumers_available}
+  # A partition stays listed while its worker is down.
+  defp grant_all([], _permits), do: {:error, :not_ready}
 
-  defp grant_all(workers, permits) do
-    workers
-    |> Enum.map(&grant(&1, permits))
-    |> Enum.find(:ok, &(&1 != :ok))
-  end
+  defp grant_all(partitions, permits) do
+    results = for {_index, worker} <- partitions, is_pid(worker), do: grant(worker, permits)
+    fallback = if length(results) < length(partitions), do: {:error, :no_consumers_available}, else: :ok
 
-  defp grant_all(workers, permits, unavailable?) do
-    case grant_all(workers, permits) do
-      :ok when unavailable? -> {:error, :no_consumers_available}
-      result -> result
-    end
+    Enum.find(results, fallback, &(&1 != :ok))
   end
 
   # A worker listed a moment ago can be gone by the time it is called, which exits rather than
@@ -441,23 +435,6 @@ defmodule Pulsar.Consumer do
     end
   catch
     :exit, _reason -> {:error, :not_found}
-  end
-
-  defp topology_workers(consumer) do
-    if Topology.resource?(consumer, :consumers),
-      do: consumer |> Topology.partitions() |> partition_workers(),
-      else: {:error, :not_found}
-  end
-
-  # Initial discovery has no partition workers. Once constructed, their child ids remain while
-  # workers restart, so this distinguishes initialization without calling the discovery process.
-  defp partition_workers([]), do: :initializing
-
-  defp partition_workers(partitions) do
-    workers = for {_index, worker} <- partitions, is_pid(worker), do: worker
-    unavailable? = Enum.any?(partitions, fn {_index, worker} -> not is_pid(worker) end)
-
-    {:ready, workers, unavailable?}
   end
 
   @doc false
