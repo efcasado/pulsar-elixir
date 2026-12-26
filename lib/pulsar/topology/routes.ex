@@ -4,17 +4,25 @@ defmodule Pulsar.Topology.Routes do
   # Where a producer's sends go, in a table that its root owns, so that a send calls no supervisor:
   # the worker of each partition or, for a scalable producer, its router.
   #
-  # The controller enters the partition count once every partition is in the tree. The table is found
-  # through the root's process dictionary, as a producer can be sent to by pid and need not be
-  # registered.
+  # The controller enters the partition count once every partition is in the tree. The table is
+  # registered beside the root's pid, for a send by name. A send by pid reads it from the root's process
+  # dictionary, which waits for the root to be scheduled.
 
   alias Pulsar.Hash
 
-  @spec new() :: :ets.table()
-  def new do
+  @spec new({:via, Registry, {atom(), term()}} | nil) :: :ets.table()
+  def new(registration) do
     routes = :ets.new(__MODULE__, [:public, read_concurrency: true])
     Process.put(__MODULE__, routes)
+    register(registration, routes)
     routes
+  end
+
+  defp register(nil, _routes), do: :ok
+
+  defp register({:via, Registry, {registry, name}}, routes) do
+    {^routes, nil} = Registry.update_value(registry, name, fn nil -> routes end)
+    :ok
   end
 
   # Tells a consumer from a producer whose root has yet to start its table.
@@ -68,7 +76,10 @@ defmodule Pulsar.Topology.Routes do
     end
   end
 
-  defp route(routes, partition_key) do
+  @doc "As `find/2`, given the producer's routes."
+  @spec route(:ets.table(), binary() | nil) ::
+          {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found}
+  def route(routes, partition_key) do
     case lookup(routes, :router) do
       {:router, router} -> {:ok, {:router, router}}
       nil -> route_partition(routes, partition_key)

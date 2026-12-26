@@ -126,7 +126,7 @@ defmodule Pulsar.ProducerTest do
       assert replacement != root
       start_partitions(replacement, 1)
 
-      assert Task.await(task) in [{:error, :not_found}, {:error, {:producer_died, :noproc}}]
+      assert Task.await(task) == {:error, :not_found}
     end
 
     test "ends in a timeout when no worker is ever ready" do
@@ -151,6 +151,55 @@ defmodule Pulsar.ProducerTest do
       Supervisor.stop(root)
 
       assert Producer.send_async(root, "payload") == {:error, {:producer_died, :noproc}}
+    end
+  end
+
+  describe "a send by name" do
+    setup do
+      client = :"producer-name-#{System.unique_integer([:positive])}"
+      registry = Client.registry(:producers, client)
+      %{client: client, registry: registry, root: start_routing_topology(name: :orders, registry: registry)}
+    end
+
+    test "finds its worker without asking the root", ctx do
+      start_partitions(ctx.root, 1)
+
+      :sys.replace_state(ctx.root, fn state ->
+        Process.delete(Routes)
+        state
+      end)
+
+      assert Producer.send(:orders, "payload", client: ctx.client) == {:ok, 0}
+    end
+
+    test "waits for the topology to be discovered", ctx do
+      assert Producer.send(:orders, "payload", client: ctx.client) == {:error, :not_ready}
+
+      task = Utils.start_waiting(fn -> Producer.send(:orders, "payload", client: ctx.client, timeout: 5_000) end)
+      start_partitions(ctx.root, 1)
+
+      assert Task.await(task) == {:ok, 0}
+    end
+
+    test "follows the name to a producer that replaced the first", ctx do
+      start_partitions(ctx.root, 1)
+      Supervisor.stop(ctx.root)
+      assert_receive :routing_resolution_started
+      {:ok, replacement} = Client.lookup(:producers, :orders, ctx.client)
+      start_partitions(replacement, 1)
+
+      assert Producer.send(:orders, "payload", client: ctx.client) == {:ok, 0}
+    end
+
+    test "is not ready while the producer is starting", ctx do
+      starting = fn ->
+        Process.put(:"$initial_call", {:supervisor, Root, 1})
+        {:ok, _owner} = Registry.register(ctx.registry, :starting, nil)
+      end
+
+      start_supervised!({Agent, starting})
+
+      assert Producer.send(:starting, "payload", client: ctx.client) == {:error, :not_ready}
     end
   end
 

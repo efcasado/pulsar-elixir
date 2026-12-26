@@ -287,8 +287,9 @@ defmodule Pulsar.Producer do
          do: publish_async(producer, message, fix_delivery(opts))
   end
 
-  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, producer}
-  defp resolve(name, opts), do: Client.lookup(:producers, name, Keyword.get(opts, :client, :default))
+  # A producer found by name comes with its routes, once it has them.
+  defp resolve(producer, _opts) when is_pid(producer), do: {:ok, {producer, nil}}
+  defp resolve(name, opts), do: Client.lookup_entry(:producers, name, Keyword.get(opts, :client, :default))
 
   @doc """
   Waits for a send started by `send_async/3`, answering as `send/3` would have in one attempt: a
@@ -396,7 +397,7 @@ defmodule Pulsar.Producer do
 
   # Reading another process is most of the cost of finding a worker, so what kind of process it is
   # gets read only for one without routes.
-  defp resolve_worker(producer, opts) do
+  defp resolve_worker({producer, nil}, opts) do
     with :error <- Routes.find(producer, partition_key(opts)) do
       case Topology.kind(producer) do
         # Its name is registered before its init/1 runs.
@@ -406,6 +407,8 @@ defmodule Pulsar.Producer do
       end
     end
   end
+
+  defp resolve_worker({_producer, routes}, opts), do: Routes.route(routes, partition_key(opts))
 
   # A bad key fails its caller here, rather than the router.
   defp partition_key(opts) do

@@ -35,13 +35,13 @@ defmodule Pulsar.Topology.Root do
   def start_link(worker, start_opts, kind, opts, controller_opts) when kind in [:consumers, :producers] do
     config = %{worker: worker, kind: kind, opts: opts}
 
-    Supervisor.start_link(__MODULE__, {config, controller_opts}, start_opts)
+    Supervisor.start_link(__MODULE__, {config, start_opts[:name], controller_opts}, start_opts)
   end
 
   @impl true
-  def init({config, controller_opts}) do
+  def init({config, registration, controller_opts}) do
     :proc_lib.set_label({__MODULE__, config.kind})
-    {config, companions} = config |> attach_routes() |> attach_companions()
+    {config, companions} = config |> attach_routes(registration) |> attach_companions()
     %{worker: worker, opts: opts} = config
     topic = Keyword.fetch!(opts, :topic)
     client = Keyword.fetch!(opts, :client)
@@ -60,9 +60,9 @@ defmodule Pulsar.Topology.Root do
     Supervisor.init(children, [strategy: :one_for_one] ++ Client.restart_intensity(client, :resource))
   end
 
-  defp attach_routes(%{kind: :producers} = config), do: Map.put(config, :routes, Routes.new())
+  defp attach_routes(%{kind: :producers} = config, registration), do: Map.put(config, :routes, Routes.new(registration))
 
-  defp attach_routes(config) do
+  defp attach_routes(config, _registration) do
     Routes.none()
     config
   end

@@ -638,7 +638,9 @@ partition whose worker is restarting or stopped keeps its place, and a send to i
 
 A send calls no supervisor. A producer's root owns a table with the pid of each partition's worker,
 or of a scalable producer's router. The supervisor that starts one enters it, over the entry its
-predecessor had, and the table goes with the root.
+predecessor had, and the table goes with the root. The root registers the table with its name, so a
+send by name finds both at once. A send by pid asks the root for the table, and so waits for it to be
+scheduled.
 
 A public name resolves through the client registry to the stable root. The facades classify a
 pid from its OTP initial call, read partition identity from the root's child ids, and traverse only
