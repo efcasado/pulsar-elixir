@@ -1,6 +1,6 @@
 ---
 name: deslop
-description: Simplify or review a pulsar-elixir task diff before handoff. Find needless wrappers, options, and fallbacks, comments that justify what a reader can already see, and repetitive prose while preserving intended behavior.
+description: Simplify or review a pulsar-elixir task diff before handoff. Look for unnecessary state, control flow, wrappers, options, fallbacks, and prose while preserving intended behavior.
 ---
 
 # Clean up the task diff
@@ -9,6 +9,13 @@ Review the changes for the current task. Before a commit, include staged, unstag
 files from the task. For a PR, use its actual base and include relevant working-tree changes. Leave
 unrelated edits outside the cleanup.
 
+- Walk the changed path from its entry point. What could you delete without changing behavior?
+  Follow calls through extracted helpers to see whether they simplified the path or just moved
+  the complexity.
+- Check what each state field records. Can two fields disagree about the same fact? Can a single
+  value express the valid states?
+- Check whether OTP already provides the buffering, scheduling, or recovery the change implements.
+  For each catch or rescue, name the expected failure and check that unrelated failures propagate.
 - Read each new helper, option, and branch at its call site. Inline a private function that only
   forwards its arguments. Drop an option the diff adds that no caller needs to change and keep the
   value in the module that uses it. Trace each guard, fallback, retry, and cleanup hook to the
