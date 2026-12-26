@@ -77,26 +77,10 @@ jobs:
     - name: Check Dialyzer
       run: mix dialyzer --format github --format dialyxir
 
-  test:
-    name: Test - ${{ matrix.suite }}
+  test-unit:
+    name: Test - unit
     runs-on: ubuntu-latest
     if: "!contains(github.event.head_commit.message, '[skip tests]')"
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: unit
-            args: --exclude integration
-          - suite: client
-            args: test/integration/client --max-cases 2
-          - suite: consumer
-            args: test/integration/consumer --max-cases 2
-          - suite: producer
-            args: test/integration/producer --max-cases 2
-          - suite: reader
-            args: test/integration/reader --max-cases 2
-          - suite: topology
-            args: test/integration/topology --max-cases 2
 
     steps:
     - name: Checkout code
@@ -136,22 +120,175 @@ jobs:
     - name: Compile
       run: mix compile
 
-    - name: Run ${{ matrix.suite }} tests
+    - name: Run unit tests
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: mix coveralls.github ${{ matrix.args }} --parallel --warnings-as-errors
+      run: mix coveralls.github --exclude integration --parallel --warnings-as-errors
 
     - name: Publish Test Report
       uses: dorny/test-reporter@v3.3.1
       if: always()
       with:
-        name: Test Results - ${{ matrix.suite }}
+        name: Test Results - unit
+        path: test/reports/junit-*.xml
+        reporter: java-junit
+
+  test-integration-consumer:
+    name: Test - consumer
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip tests]')"
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install mise
+      uses: jdx/mise-action@v5.6.2
+      with:
+        experimental: true
+
+    - name: Cache mise tools
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.local/share/mise
+          ~/.cache/mise
+        key: ${{ runner.os }}-mise-${{ hashFiles('.mise.toml') }}
+        restore-keys: |
+          ${{ runner.os }}-mise-
+
+    - name: Install tools with mise
+      run: mise install
+
+    - name: Cache Mix dependencies
+      uses: actions/cache@v6
+      with:
+        path: |
+          deps
+          _build
+        key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-mix-
+
+    - name: Get Mix dependencies
+      run: mix deps.get
+
+    - name: Compile
+      run: mix compile
+
+    - name: Start Pulsar cluster
+      id: cluster
+      run: docker compose up -d --wait --wait-timeout 120
+
+    - name: Run consumer tests
+      if: steps.cluster.outcome == 'success'
+      env:
+        PULSAR_TEST_CLUSTER: external
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: mix coveralls.github test/integration/consumer --max-cases 2 --parallel --warnings-as-errors
+
+    - name: Stop Pulsar cluster
+      if: always()
+      run: docker compose down
+
+    - name: Publish Test Report
+      uses: dorny/test-reporter@v3.3.1
+      if: always()
+      with:
+        name: Test Results - consumer
+        path: test/reports/junit-*.xml
+        reporter: java-junit
+
+  test-integration-rest:
+    name: Test - producer, topology, reader, client
+    runs-on: ubuntu-latest
+    if: "!contains(github.event.head_commit.message, '[skip tests]')"
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install mise
+      uses: jdx/mise-action@v5.6.2
+      with:
+        experimental: true
+
+    - name: Cache mise tools
+      uses: actions/cache@v6
+      with:
+        path: |
+          ~/.local/share/mise
+          ~/.cache/mise
+        key: ${{ runner.os }}-mise-${{ hashFiles('.mise.toml') }}
+        restore-keys: |
+          ${{ runner.os }}-mise-
+
+    - name: Install tools with mise
+      run: mise install
+
+    - name: Cache Mix dependencies
+      uses: actions/cache@v6
+      with:
+        path: |
+          deps
+          _build
+        key: ${{ runner.os }}-mix-${{ hashFiles('**/mix.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-mix-
+
+    - name: Get Mix dependencies
+      run: mix deps.get
+
+    - name: Compile
+      run: mix compile
+
+    - name: Start Pulsar cluster
+      id: cluster
+      run: docker compose up -d --wait --wait-timeout 120
+
+    - name: Run producer tests
+      if: steps.cluster.outcome == 'success'
+      env:
+        PULSAR_TEST_CLUSTER: external
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: mix coveralls.github test/integration/producer --max-cases 2 --parallel --warnings-as-errors
+
+    - name: Run topology tests
+      if: steps.cluster.outcome == 'success'
+      env:
+        PULSAR_TEST_CLUSTER: external
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: mix coveralls.github test/integration/topology --max-cases 2 --parallel --warnings-as-errors
+
+    - name: Run reader tests
+      if: steps.cluster.outcome == 'success'
+      env:
+        PULSAR_TEST_CLUSTER: external
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: mix coveralls.github test/integration/reader --max-cases 2 --parallel --warnings-as-errors
+
+    - name: Run client tests
+      if: steps.cluster.outcome == 'success'
+      env:
+        PULSAR_TEST_CLUSTER: external
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: mix coveralls.github test/integration/client --max-cases 2 --parallel --warnings-as-errors
+
+    - name: Stop Pulsar cluster
+      if: always()
+      run: docker compose down
+
+    - name: Publish Test Report
+      uses: dorny/test-reporter@v3.3.1
+      if: always()
+      with:
+        name: Test Results - producer, topology, reader, client
         path: test/reports/junit-*.xml
         reporter: java-junit
 
   finish-coverage:
     name: Finish Coverage
-    needs: test
+    needs: [test-unit, test-integration-consumer, test-integration-rest]
     if: always()
     runs-on: ubuntu-latest
     steps:
