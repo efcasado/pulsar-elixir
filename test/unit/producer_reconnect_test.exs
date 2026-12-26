@@ -12,7 +12,10 @@ defmodule Pulsar.Producer.ReconnectTest do
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.ProducerState
 
-  def forward(_event, _measurements, metadata, pid), do: send(pid, {:disconnected, metadata.reason})
+  # These tests run the worker in the test process, so an event from another process is another test's.
+  def forward(_event, _measurements, metadata, pid) do
+    if self() == pid, do: send(pid, {:disconnected, metadata.reason})
+  end
 
   setup do
     broker = start_supervised!({BrokerStub, self()})
