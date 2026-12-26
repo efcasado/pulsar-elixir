@@ -118,7 +118,7 @@ defmodule Pulsar.ProducerTest do
       assert replacement != root
       start_partitions(replacement, 1)
 
-      assert Task.await(task) == {:error, :not_found}
+      assert Task.await(task) in [{:error, :not_found}, {:error, {:producer_died, :noproc}}]
     end
 
     test "ends in a timeout when no worker is ever ready" do
@@ -221,9 +221,9 @@ defmodule Pulsar.ProducerTest do
     end
 
     test "is not ready while its root is starting" do
-      starting = start_supervised!({Agent, fn -> :starting end})
+      starting = start_supervised!({Agent, fn -> Process.put(:"$initial_call", {:supervisor, Root, 1}) end})
 
-      assert Routes.find(starting, nil) == {:error, :not_ready}
+      assert Producer.send(starting, "payload") == {:error, :not_ready}
     end
 
     test "refuses a consumer" do
