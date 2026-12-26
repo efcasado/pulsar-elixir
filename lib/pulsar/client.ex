@@ -262,6 +262,13 @@ defmodule Pulsar.Client do
   @doc false
   @spec lookup(:consumers | :producers, term(), atom() | pid()) :: {:ok, pid()} | {:error, :not_found}
   def lookup(kind, key, client \\ :default) when kind in [:consumers, :producers] do
+    with {:ok, {pid, _value}} <- lookup_entry(kind, key, client), do: {:ok, pid}
+  end
+
+  @doc false
+  @spec lookup_entry(:consumers | :producers, term(), atom() | pid()) ::
+          {:ok, {pid(), term()}} | {:error, :not_found}
+  def lookup_entry(kind, key, client) do
     with {:ok, client_name} <- client_name(client) do
       lookup_registry(registry(kind, client_name), key)
     end
@@ -269,7 +276,7 @@ defmodule Pulsar.Client do
 
   defp lookup_registry(registry, key) do
     case Registry.lookup(registry, key) do
-      [{pid, _value}] -> {:ok, pid}
+      [entry] -> {:ok, entry}
       [] -> {:error, :not_found}
     end
   rescue
@@ -541,7 +548,7 @@ defmodule Pulsar.Client do
   end
 
   defp lookup_broker_pool(broker_url, client) do
-    client |> broker_registry() |> lookup_registry(broker_url)
+    with {:ok, {pool, _value}} <- client |> broker_registry() |> lookup_registry(broker_url), do: {:ok, pool}
   end
 
   @doc """
