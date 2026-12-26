@@ -10,15 +10,25 @@ For public API usage, start with `README.md` and the module documentation. Befor
 consumers, producers, readers, brokers, topology, or supervision, read `docs/architecture.md`. It is
 the source of truth for process ownership, topology lifecycle, recovery, and failure propagation.
 
+## Design philosophy
+
+Simpler is better. Prefer the idiomatic Elixir/OTP solution that leaves the fewest concepts
+to understand. Look for code you can delete within the scope of the change.
+
+- Use pattern matching and direct control flow. Prefer a little duplication to a premature
+  abstraction. Extract a helper when it names a meaningful step or implements a shared rule.
+- Fail fast. Validate inputs at the owning boundary and trust the result internally. Represent state so
+  invalid combinations are hard to express. Derive related values from one source of truth.
+- Let it crash. Handle expected failures where recovery belongs. Let unexpected failures
+  propagate with their original reason and stacktrace. Prefer OTP's supervision and messaging
+  primitives over custom lifecycle machinery.
+
 ## Before editing
 
 - Read the affected entry point, its callers, and the closest comparable implementation and test.
   Follow their terminology and reuse existing logic that has the same contract.
-- Start with direct control flow. Introduce a helper when it names a step the call site would
-  otherwise spell out or gives multiple callers one implementation of the same rule. Do not add an abstraction
-  solely to remove a small amount of duplication, or an option for a value no caller needs to change.
-- Validate at the owning boundary. Trace the caller or contract that requires each new guard,
-  default, retry, or fallback.
+- Identify the caller or contract that needs each new abstraction, option, guard, default,
+  retry, or fallback. Keep a value fixed if no caller needs to change it.
 - Comment only what a reader who knows Elixir and OTP would otherwise get wrong, such as a broker
   quirk or a mechanism that is not visible where it takes effect. Do not justify standard idioms,
   restate test names, or describe rejected alternatives. Give docs and PRs the facts readers need
@@ -69,9 +79,8 @@ Preserve these invariants from `docs/architecture.md`:
 
 Call out any proposed violation explicitly instead of silently changing the model.
 
-Prefer idiomatic OTP and simple supervision structures over custom lifecycle machinery. Do not add
-catches, monitors, retries, or process indirection merely to suppress crashes; identify which
-process owns the failure first.
+Identify which process owns a failure before adding a catch, monitor, retry, or another process.
+Do not add them merely to suppress crashes.
 
 Retry a broker's refusal locally, with `Pulsar.Backoff`, for as long as it lasts, whatever its
 reason: restarting into it only loads the broker. Let crashes exhaust and propagate through the
@@ -123,9 +132,7 @@ ownership or lifecycle change.
 
 ## Implementation conventions
 
-Follow the formatter and existing code style. Prefer explicit ownership, pattern matching, and
-public error tuples. Trust established invariants internally and derive related values from one
-source of truth.
+Follow the formatter and existing code style. Prefer explicit ownership and public error tuples.
 
 Avoid adding runtime dependencies unless they provide clear value that would be difficult or
 inappropriate to implement with Elixir/OTP or an existing dependency. Dependency weight and
