@@ -189,12 +189,27 @@ defmodule Pulsar.Topology do
   def partitions(root) do
     case kind(root) do
       :root ->
-        for {index, partition} <- root |> supervisor_children() |> partitions_from(),
-            do: {index, partition_worker(partition)}
+        root |> supervisor_children() |> partition_workers()
 
       _not_a_root ->
         []
     end
+  end
+
+  # Unlike partitions/1 this does not dispatch on kind/1: it assumes a topology root.
+  @spec fetch_partitions(pid(), :consumers | :producers) ::
+          {:ok, [{non_neg_integer(), pid() | :restarting | :undefined}]} | {:error, :not_found}
+  def fetch_partitions(root, expected_kind) do
+    children = supervisor_children(root)
+
+    case controller_child(children) do
+      %{kind: ^expected_kind} -> {:ok, partition_workers(children)}
+      _not_a_match -> {:error, :not_found}
+    end
+  end
+
+  defp partition_workers(children) do
+    for {index, partition} <- partitions_from(children), do: {index, partition_worker(partition)}
   end
 
   @spec router(pid()) :: pid() | :restarting | :undefined | :none

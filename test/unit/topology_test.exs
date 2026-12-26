@@ -160,6 +160,22 @@ defmodule Pulsar.TopologyTest do
     end
   end
 
+  defmodule ForwardingWorker do
+    @moduledoc false
+    use GenServer
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :forward_to))
+
+    @impl true
+    def init(forward_to), do: {:ok, forward_to}
+
+    @impl true
+    def handle_call(request, from, forward_to) do
+      send(forward_to, {request, self(), from})
+      {:noreply, forward_to}
+    end
+  end
+
   defmodule DisappearingSupervisor do
     @moduledoc false
 
@@ -215,6 +231,47 @@ defmodule Pulsar.TopologyTest do
       })
 
     {root, registry}
+  end
+
+  describe "granting permits through a consumer root" do
+    setup do
+      resolver = fn _topic, _opts -> {:ok, 3} end
+      {root, _registry} = start_async_topology(resolver, [forward_to: self()], worker: ForwardingWorker)
+      :ok = Topology.await_ready(root, 1_000)
+
+      %{root: root, workers: Topology.workers(root)}
+    end
+
+    test "grants every other worker its permits after one refuses", %{root: root, workers: workers} do
+      grant = Task.async(fn -> Pulsar.Consumer.send_flow(root, 1) end)
+
+      assert_receive {{:send_flow, 1}, refusing, from}
+      GenServer.reply(from, {:error, :refused})
+
+      assert_granted(workers -- [refusing])
+      assert Task.await(grant) == {:error, :refused}
+    end
+
+    test "grants every other worker its permits after one exits", %{root: root, workers: workers} do
+      grant = Task.async(fn -> Pulsar.Consumer.send_flow(root, 1) end)
+
+      assert_receive {{:send_flow, 1}, exiting, _from}
+      Process.exit(exiting, :kill)
+
+      assert_granted(workers -- [exiting])
+      assert {:error, {:killed, _call}} = Task.await(grant)
+    end
+
+    defp assert_granted([_, _] = workers) do
+      granted =
+        for _worker <- workers do
+          assert_receive {{:send_flow, 1}, worker, from}
+          GenServer.reply(from, :ok)
+          worker
+        end
+
+      assert Enum.sort(granted) == Enum.sort(workers)
+    end
   end
 
   describe "asynchronous initialization" do
