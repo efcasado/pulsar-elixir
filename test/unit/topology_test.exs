@@ -206,7 +206,10 @@ defmodule Pulsar.TopologyTest do
   defp start_async_topology(resolver, opts \\ [], controller_opts \\ []) do
     {worker, controller_opts} = Keyword.pop(controller_opts, :worker, StubWorker)
     {kind, controller_opts} = Keyword.pop(controller_opts, :kind, :consumers)
-    registry = :"registry-#{System.unique_integer([:positive])}"
+
+    {registry, controller_opts} =
+      Keyword.pop_lazy(controller_opts, :registry, fn -> :"registry-#{System.unique_integer([:positive])}" end)
+
     start_supervised!({Registry, keys: :unique, name: registry})
 
     topology_opts =
@@ -289,6 +292,49 @@ defmodule Pulsar.TopologyTest do
   end
 
   describe "asynchronous initialization" do
+    test "waits the full timeout for a missing name and caps the last backoff" do
+      # The first three waits would be 64, 170 and 410 ms without the cap.
+      :rand.seed(:exsss, {4, 2, 3})
+      timeout = 300
+      started = System.monotonic_time(:millisecond)
+
+      assert Pulsar.Consumer.await_ready(:missing, client: :missing_client, timeout: timeout) == {:error, :not_found}
+
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert elapsed >= timeout
+      assert elapsed <= timeout + 50
+    end
+
+    test "a named wait follows a replacement root even with an infinite timeout" do
+      client = :readiness_replacement
+      registry = Client.registry(:consumers, client)
+      resolver = fn _topic, _opts -> {:ok, 1} end
+
+      opts = [client: client, forward_to: self()]
+      {root, ^registry} = start_async_topology(resolver, opts, worker: ForwardingWorker, registry: registry)
+
+      waiter = Task.async(fn -> Pulsar.Consumer.await_ready(@name, client: client, timeout: :infinity) end)
+      assert_receive {:ready?, worker, _first}
+      :ok = Supervisor.stop(root)
+
+      assert_receive {:ready?, replacement, from}
+      refute replacement == worker
+      GenServer.reply(from, true)
+      assert Task.await(waiter) == :ok
+    end
+
+    test "a slow worker reply counts against the timeout of the next readiness check" do
+      resolver = fn _topic, _opts -> {:ok, 1} end
+      {root, _registry} = start_async_topology(resolver, [forward_to: self()], worker: ForwardingWorker)
+      waiter = Task.async(fn -> Pulsar.Consumer.await_ready(root, timeout: 500) end)
+
+      assert_receive {:ready?, worker, first}
+      refute Task.yield(waiter, 250)
+      GenServer.reply(first, false)
+      assert_receive {:ready?, ^worker, _second}
+      assert Task.yield(waiter, 350) == {:ok, {:error, :timeout}}
+    end
+
     test "await_ready/2 waits for discovery and respects its timeout" do
       test_pid = self()
 
@@ -359,7 +405,8 @@ defmodule Pulsar.TopologyTest do
       ref = Process.monitor(root)
       assert_receive {:DOWN, ^ref, :process, ^root, _reason}
 
-      assert Topology.await_ready(root, 25) == {:error, :not_found}
+      waiter = Task.async(fn -> Topology.await_ready(root, :infinity) end)
+      assert Task.await(waiter) == {:error, :not_found}
     end
 
     test "await_ready/3 does not answer for a root of the other kind" do
