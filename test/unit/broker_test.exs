@@ -103,9 +103,12 @@ defmodule Pulsar.BrokerTest do
     properties = for i <- 1..10, do: %Proto.KeyValue{key: "k#{i}", value: String.duplicate("x", 48)}
     small = Protocol.encode(command, %{metadata | properties: properties}, "hi")
 
-    <<head::binary-size(1_000_000), tail::binary>> = large
+    # Leave enough of the first frame in the second packet to trigger the broker's copy.
+    <<head::binary-size(980_000), tail::binary>> = large
+    packet = tail <> small
     assert {:ok, [], buffer} = Protocol.decode_stream(<<>>, head)
-    assert {:ok, [_large, delivery], _empty} = Protocol.decode_stream(buffer, tail <> small)
+    assert {:ok, [_large, {^command, bytes} = delivery], _empty} = Protocol.decode_stream(buffer, packet)
+    assert :binary.referenced_byte_size(bytes) <= byte_size(packet)
 
     broker = %Broker{registrations: %{1 => {:consumer, self(), make_ref()}}}
     assert :keep_state_and_data = Broker.connected(:internal, {:command, delivery}, broker)
