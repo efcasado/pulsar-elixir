@@ -175,8 +175,8 @@ defmodule Pulsar.Reader do
   def stream(topic, opts \\ []) do
     Stream.resource(
       fn -> start_reader(topic, opts) end,
-      fn state -> next_message(state) end,
-      fn state -> stop_reader(state) end
+      &next_message/1,
+      &stop_reader/1
     )
   end
 
@@ -185,15 +185,8 @@ defmodule Pulsar.Reader do
       raise ArgumentError, "reading a scalable topic (topic://) or one of its segments (segment://) is not supported yet"
     end
 
-    opts = validate_options!(opts)
+    opts = NimbleOptions.validate!(opts, @schema)
 
-    case start_consumer(topic, opts) do
-      {:ok, state} -> state
-      {:error, _reason} = error -> error
-    end
-  end
-
-  defp start_consumer(topic, opts) do
     # Unique across the cluster, not just the VM: two nodes reading one topic would both
     # start counting from the same low integers, and an :exclusive subscription only seats one.
     subscription_name = "reader-#{Base.url_encode64(:crypto.strong_rand_bytes(9), padding: false)}"
@@ -214,28 +207,26 @@ defmodule Pulsar.Reader do
     with {:ok, consumer} <- Consumer.start(topic, subscription_name, Callback, consumer_opts) do
       case build_reader_state(consumer, reader_ref, opts) do
         {:ok, state} ->
-          {:ok, state}
+          state
 
         {:error, _reason} = error ->
-          stop_consumer(consumer, opts[:client])
+          stop_consumer(consumer)
           error
       end
     end
   end
 
   defp build_reader_state(consumer, reader_ref, opts) do
-    startup_deadline = deadline(opts[:startup_timeout])
+    startup_deadline = Topology.deadline(opts[:startup_timeout])
 
     case wait_for_consumers_ready(consumer, startup_deadline) do
       {:ok, consumer_pids} ->
         state = %{
-          client: opts[:client],
           consumer_root: consumer,
           flow_permits: opts[:flow_permits],
-          permits_by_consumer: Map.new(consumer_pids, &{&1, opts[:flow_permits]}),
+          permits_by_consumer: %{},
           timeout: opts[:timeout],
           reader_ref: reader_ref,
-          buffer: :queue.new(),
           workers_by_topic: %{},
           topics_by_monitor: %{}
         }
@@ -255,70 +246,47 @@ defmodule Pulsar.Reader do
     {:halt, :halted}
   end
 
-  defp next_message(state), do: next_message(state, deadline(state.timeout))
+  defp next_message(state), do: next_message(state, Topology.deadline(state.timeout))
 
-  # A delivery's permits normally arrive after its messages and are charged once the stream has
-  # read past them, so the window tracks what has been consumed rather than what the broker has
-  # sent. An incomplete chunk has no message to precede its permit report; charging it immediately
-  # lets a window smaller than the chunk count refill until the message can be assembled. Permit
-  # reports keep their own deadline: :timeout measures time without a message, and a delivery that
-  # yielded none must not extend it.
+  # A worker reports permits after its messages. An incomplete chunk spends a permit without
+  # yielding a message, so it can trigger a refill but must not reset the inactivity deadline.
   defp next_message(state, deadline) do
-    case :queue.out(state.buffer) do
-      {{:value, {:message, message}}, new_buffer} ->
-        {[message], %{state | buffer: new_buffer}}
+    reader_ref = state.reader_ref
+    topics_by_monitor = state.topics_by_monitor
 
-      {{:value, {:permits, consumer_pid, consumed}}, new_buffer} ->
-        %{state | buffer: new_buffer}
-        |> decrement_permits(consumer_pid, consumed)
-        |> maybe_refill_flow(consumer_pid)
-        |> continue_reader(deadline)
+    receive do
+      {:pulsar_message, ^reader_ref, _consumer_pid, message} ->
+        {[message], state}
 
-      {:empty, _buffer} ->
-        reader_ref = state.reader_ref
-        topics_by_monitor = state.topics_by_monitor
+      {:pulsar_permits, ^reader_ref, consumer_pid, consumed} ->
+        current = Map.get(state.permits_by_consumer, consumer_pid, state.flow_permits)
+        state |> refill_flow(consumer_pid, current - consumed) |> continue_reader(deadline)
 
-        receive do
-          {:pulsar_message, ^reader_ref, _consumer_pid, message} ->
-            next_message(%{state | buffer: :queue.in({:message, message}, state.buffer)}, deadline)
-
-          {:pulsar_permits, ^reader_ref, consumer_pid, consumed} ->
-            next_message(%{state | buffer: :queue.in({:permits, consumer_pid, consumed}, state.buffer)}, deadline)
-
-          {:pulsar_reader_ready, ^reader_ref, consumer_pid, topic} ->
-            case track_worker(state, consumer_pid, topic) do
-              {:ok, new_state} -> continue_reader(new_state, deadline)
-              {:error, reason} -> raise_interrupted(state, topic, reason)
-            end
-
-          {:DOWN, monitor_ref, :process, _consumer_pid, reason}
-          when is_map_key(topics_by_monitor, monitor_ref) ->
-            raise_interrupted(state, Map.fetch!(topics_by_monitor, monitor_ref), reason)
-        after
-          time_left(deadline) ->
-            {:halt, state}
+      {:pulsar_reader_ready, ^reader_ref, consumer_pid, topic} ->
+        case track_worker(state, consumer_pid, topic) do
+          {:ok, new_state} -> continue_reader(new_state, deadline)
+          {:error, reason} -> raise_interrupted(state, topic, reason)
         end
+
+      {:DOWN, monitor_ref, :process, _consumer_pid, reason} when is_map_key(topics_by_monitor, monitor_ref) ->
+        raise_interrupted(state, Map.fetch!(topics_by_monitor, monitor_ref), reason)
+    after
+      Topology.remaining(deadline) -> {:halt, state}
     end
   end
 
   defp continue_reader(state, deadline) do
-    case time_left(deadline) do
+    case Topology.remaining(deadline) do
       0 -> {:halt, state}
       _time_left -> next_message(state, deadline)
     end
   end
 
-  defp deadline(:infinity), do: :infinity
-  defp deadline(timeout), do: System.monotonic_time(:millisecond) + timeout
-
-  defp time_left(:infinity), do: :infinity
-  defp time_left(deadline), do: max(deadline - System.monotonic_time(:millisecond), 0)
-
   defp stop_reader(:halted), do: :ok
 
   defp stop_reader(state) do
     demonitor_workers(state)
-    stop_consumer(state.consumer_root, state.client)
+    stop_consumer(state.consumer_root)
     flush_reader_messages(state.reader_ref)
   end
 
@@ -347,49 +315,20 @@ defmodule Pulsar.Reader do
   @spec stream_options_docs() :: String.t()
   def stream_options_docs, do: NimbleOptions.docs(@schema)
 
-  defp validate_options!(opts), do: NimbleOptions.validate!(opts, @schema)
-
-  # A worker not seen before granted itself :flow_initial when it subscribed, so its window
-  # starts there rather than at zero. Counting it from zero would refill a worker that is
-  # already full, leaving it holding twice what the reader means to have outstanding.
-  #
-  # The count is left signed: one entry can carry more messages than the window has permits,
-  # and the broker charges every one of them. Clamping at zero would forget the excess and
-  # under-grant by exactly that much on the next refill.
-  defp decrement_permits(state, consumer_pid, consumed) do
-    current = Map.get(state.permits_by_consumer, consumer_pid, state.flow_permits)
-    new_permits = Map.put(state.permits_by_consumer, consumer_pid, current - consumed)
-    %{state | permits_by_consumer: new_permits}
-  end
-
-  # Refills one window at a time until the worker is back above the threshold, so a delivery
-  # that overdrew several windows is answered by as many grants. :flow_permits is a positive
-  # integer, so this always terminates.
-  defp maybe_refill_flow(state, consumer_pid) do
-    current_permits = Map.get(state.permits_by_consumer, consumer_pid, state.flow_permits)
-    threshold = div(state.flow_permits, 2)
-
-    if current_permits <= threshold do
-      case Consumer.send_flow(consumer_pid, state.flow_permits) do
-        :ok ->
-          new_permits =
-            Map.put(state.permits_by_consumer, consumer_pid, current_permits + state.flow_permits)
-
-          maybe_refill_flow(%{state | permits_by_consumer: new_permits}, consumer_pid)
-
-        {:error, reason} ->
-          raise_interrupted(state, worker_topic(state, consumer_pid), {:flow_failed, reason})
-      end
-    else
-      state
+  # The broker delivers whole batches, so a single delivery can overdraw several windows.
+  defp refill_flow(state, consumer_pid, permits) when permits <= div(state.flow_permits, 2) do
+    case Consumer.send_flow(consumer_pid, state.flow_permits) do
+      :ok -> refill_flow(state, consumer_pid, permits + state.flow_permits)
+      {:error, reason} -> raise_interrupted(state, worker_topic(state, consumer_pid), {:flow_failed, reason})
     end
   end
 
-  # Each worker grants :flow_initial for itself when it subscribes, so a partition discovered
-  # later starts with a window instead of waiting to be given one. A replacement worker does
-  # too, but its subscription has lost the non-durable cursor and is rejected above.
+  defp refill_flow(state, consumer_pid, permits) do
+    %{state | permits_by_consumer: Map.put(state.permits_by_consumer, consumer_pid, permits)}
+  end
+
   defp wait_for_consumers_ready(consumer, startup_deadline) do
-    with :ok <- Consumer.await_ready(consumer, timeout: time_left(startup_deadline)),
+    with :ok <- Consumer.await_ready(consumer, timeout: Topology.remaining(startup_deadline)),
          [_ | _] = consumer_pids <- Topology.workers(consumer) do
       {:ok, consumer_pids}
     else
@@ -419,7 +358,7 @@ defmodule Pulsar.Reader do
               {:error, {:reader_interrupted, topic, reason}}
           end
       after
-        time_left(deadline) ->
+        Topology.remaining(deadline) ->
           demonitor_workers(state)
           {:error, :reader_start_timeout}
       end
@@ -445,8 +384,7 @@ defmodule Pulsar.Reader do
          %{
            state
            | workers_by_topic: Map.put(state.workers_by_topic, topic, consumer_pid),
-             topics_by_monitor: Map.put(state.topics_by_monitor, monitor_ref, topic),
-             permits_by_consumer: Map.put_new(state.permits_by_consumer, consumer_pid, state.flow_permits)
+             topics_by_monitor: Map.put(state.topics_by_monitor, monitor_ref, topic)
          }}
     end
   end
@@ -467,8 +405,8 @@ defmodule Pulsar.Reader do
             "the non-durable stream cannot continue from a known position"
   end
 
-  defp stop_consumer(consumer, client_name) do
-    Consumer.stop(consumer, client: client_name)
+  defp stop_consumer(consumer) do
+    Consumer.stop(consumer)
   catch
     :exit, _reason -> :ok
   end
