@@ -28,16 +28,15 @@ defmodule Pulsar.Producer.SegmentTest do
       assert [%{taken_at: ^taken_at}] = Map.values(state.pending_frames)
     end
 
-    test "does not send what its router has already answered for running out of time", %{state: state} do
+    test "answers an overdue routed send with a timeout even when the queue is full", %{state: state} do
+      {_pending, state} = send_message(%{state | send_timeout: 1_000, max_pending_messages: 1}, "pending")
       from = {self(), make_ref()}
       taken_at = System.monotonic_time(:millisecond) - 2_000
 
-      {:noreply, _state} =
-        ProducerState.written(
-          Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, %{state | send_timeout: 1_000})
-        )
+      {:noreply, ^state} =
+        ProducerState.written(Worker.handle_cast({:send_message, "overdue", [], from, taken_at, :new}, state))
 
-      assert published() == []
+      assert [%{payload: "pending"}] = published()
       assert_replied(from, {:error, :send_timeout})
     end
 
@@ -207,6 +206,15 @@ defmodule Pulsar.Producer.SegmentTest do
 
       assert [%{payload: "first"}, %{payload: "second"}] = published()
       assert state.pending_messages == 2
+
+      receipt = %Binary.CommandSendReceipt{sequence_id: 1, message_id: @message_id}
+      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {refused, state} = route(state, "still full", :new)
+      assert_replied(refused, {:error, :producer_queue_full})
+
+      {:noreply, state} = Worker.handle_info({:send_receipt, %{receipt | sequence_id: 2}}, state)
+      route(state, "next", :new)
+      assert [%{payload: "next"}] = published()
     end
 
     test "answers what it was sent once its send timeout has passed", %{state: state} do
@@ -227,9 +235,10 @@ defmodule Pulsar.Producer.SegmentTest do
       {from, %{topic: topic} = state} = send_message(%{state | send_timeout: 1_000}, "early")
       aged = for {payload, opts, from, taken_at} <- state.waiting, do: {payload, opts, from, taken_at - 1_000}
 
-      registered(%{state | waiting: aged}, broker)
+      state = registered(%{state | waiting: aged}, broker)
 
       assert published() == []
+      assert state.pending_messages == 0
       assert_replied(from, {:error, :send_timeout})
       assert_received {[:pulsar, :producer, :send, :timeout], ^ref, %{count: 1}, %{topic: ^topic, sequence_id: nil}}
     end

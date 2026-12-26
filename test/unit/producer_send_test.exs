@@ -278,8 +278,8 @@ defmodule Pulsar.Producer.SendTest do
       receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id()}
       {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
 
-      assert {:noreply, _state} =
-               ProducerState.written(Worker.handle_cast({:send_message, "b", [], {self(), make_ref()}}, state))
+      send_message(state, "b")
+      assert [%{payload: "a"}, %{payload: "b"}] = published()
     end
 
     # Counting frames took a producer past its limit on one large message.
@@ -291,8 +291,8 @@ defmodule Pulsar.Producer.SendTest do
       assert map_size(state.pending_frames) == 5, "five frames"
       assert state.pending_messages == 1, "one message"
 
-      assert {:noreply, _state} =
-               ProducerState.written(Worker.handle_cast({:send_message, "b", [], {self(), make_ref()}}, state))
+      send_message(state, "b")
+      assert List.last(published()).payload == "b"
     end
 
     test "lets a send go again once its caller has been answered", ctx do
