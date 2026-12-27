@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-labelledby="pulsar-elixir-icon-title">
+  <title id="pulsar-elixir-icon-title">Pulsar Elixir</title>
+  <style>
+    .wave { stroke: #111111; }
+    @media (prefers-color-scheme: dark) {
+      .wave { stroke: #F7F5FF; }
+    }
+  </style>
+  <path class="wave" d="M11 84 H31 L55 40 L79 84 H87" fill="none" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="113" cy="84" r="9" fill="#8847B9"/>
+</svg>

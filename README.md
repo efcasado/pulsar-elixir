@@ -5,6 +5,9 @@
 [![Package Version](https://img.shields.io/hexpm/v/pulsar_elixir.svg)](https://hex.pm/packages/pulsar_elixir)
 [![hexdocs.pm](https://img.shields.io/badge/hex-docs-purple.svg)](https://hexdocs.pm/pulsar_elixir/)
 
+![Pulsar Elixir](assets/logo/pulsar-elixir-pulse-light.svg#gh-light-mode-only)
+![Pulsar Elixir](assets/logo/pulsar-elixir-pulse-dark.svg#gh-dark-mode-only)
+
 An Elixir client for [Apache Pulsar](https://pulsar.apache.org/).
 
 

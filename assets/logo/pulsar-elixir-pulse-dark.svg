@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80" viewBox="0 0 240 80" role="img" aria-labelledby="pulsar-elixir-pulse-dark-title">
+  <title id="pulsar-elixir-pulse-dark-title">Pulsar Elixir</title>
+  <path d="M21 56 H69 L109 16 L149 56 H189" fill="none" stroke="#F7F5FF" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="213" cy="56" r="10" fill="#8847B9"/>
+</svg>
