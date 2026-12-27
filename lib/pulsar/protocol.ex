@@ -2,6 +2,8 @@ defmodule Pulsar.Protocol do
   # https://pulsar.apache.org/docs/next/developing-binary-protocol/#framing
   @moduledoc false
 
+  import Bitwise
+
   alias Google.Protobuf.Empty
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
@@ -145,6 +147,26 @@ defmodule Pulsar.Protocol do
       Binary.SingleMessageMetadata.encode(metadata)
     end
   end
+
+  # SingleMessageMetadata.decode/1 returns the same struct, but is much slower. It is left the sizes
+  # that wrap to a negative int32.
+  @spec decode_single_message_metadata(binary()) :: Binary.SingleMessageMetadata.t()
+  def decode_single_message_metadata(encoded) do
+    with <<3::5, 0::3, rest::binary>> <- encoded,
+         {size, <<8::5, 0::3, rest::binary>>} when size < 0x80000000 <- read_varint(rest, 0, 0),
+         {id, <<>>} <- read_varint(rest, 0, 0) do
+      %Binary.SingleMessageMetadata{payload_size: size, sequence_id: id}
+    else
+      _other -> Binary.SingleMessageMetadata.decode(encoded)
+    end
+  end
+
+  defp read_varint(<<0::1, bits::7, rest::binary>>, shift, n), do: {n + (bits <<< shift), rest}
+
+  defp read_varint(<<1::1, bits::7, rest::binary>>, shift, n) when shift < 56,
+    do: read_varint(rest, shift + 7, n + (bits <<< shift))
+
+  defp read_varint(_encoded, _shift, _n), do: :error
 
   defp varint(n) when n < 128, do: <<n>>
   defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
