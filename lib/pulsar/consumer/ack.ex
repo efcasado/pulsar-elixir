@@ -278,6 +278,21 @@ defmodule Pulsar.Consumer.Ack do
   end
 
   @doc """
+  Whether acking this message sends nothing before every other message in its batch is acked.
+
+  Once some of the batch has been counted off, any message can be the one that completes it.
+  """
+  @spec awaits_batch?(t(), message_id() | [message_id()]) :: boolean()
+  def awaits_batch?(%__MODULE__{ack_type: :individual, batch_index_ack_enabled: false} = ack, message_id) do
+    case batch_entry(message_id) do
+      {key, _index, _size} -> not is_map_key(ack.acked, key)
+      nil -> false
+    end
+  end
+
+  def awaits_batch?(_ack, _message_id), do: false
+
+  @doc """
   The entry an id belongs to, which is what the broker acknowledges and redelivers.
 
       iex> alias Pulsar.Consumer.Ack
