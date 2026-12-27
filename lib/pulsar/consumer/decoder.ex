@@ -9,6 +9,7 @@ defmodule Pulsar.Consumer.Decoder do
 
   alias Pulsar.Consumer.Ack
   alias Pulsar.Consumer.ChunkedMessageContext
+  alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   require Logger
@@ -40,7 +41,7 @@ defmodule Pulsar.Consumer.Decoder do
           {[Pulsar.Message.t()], [Binary.MessageIdData.t()], non_neg_integer(), chunks()}
   def decode({%Binary.CommandMessage{} = command, rest}, chunks, max_pending, telemetry_metadata) do
     decoder = %{chunks: chunks, max_pending: max_pending, metadata: telemetry_metadata}
-    decode_entry(decoder, Pulsar.Protocol.decode_message(command, rest))
+    decode_entry(decoder, Protocol.decode_message(command, rest))
   end
 
   def decode(
@@ -450,7 +451,7 @@ defmodule Pulsar.Consumer.Decoder do
   defp parse_batch_messages(_trailing, 0, _acc), do: {:error, :batch_deserialization_failed}
 
   defp parse_batch_messages(<<metadata_size::32, metadata::bytes-size(metadata_size), data::binary>>, count, acc) do
-    single_metadata = Binary.SingleMessageMetadata.decode(metadata)
+    single_metadata = Protocol.decode_single_message_metadata(metadata)
 
     payload_size = single_metadata.payload_size
 

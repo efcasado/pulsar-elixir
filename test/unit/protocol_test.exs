@@ -103,6 +103,60 @@ defmodule Pulsar.ProtocolTest do
     end
   end
 
+  describe "decode_single_message_metadata/1" do
+    test "reads what protobuf encodes on either side of each varint boundary" do
+      numbers = [0, 1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152, 5_242_880]
+      sequence_ids = [0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF | numbers]
+
+      for size <- [0x7FFFFFFF | numbers], sequence_id <- sequence_ids do
+        metadata = %Binary.SingleMessageMetadata{payload_size: size, sequence_id: sequence_id}
+        encoded = Binary.SingleMessageMetadata.encode(metadata)
+
+        assert Protocol.decode_single_message_metadata(encoded) == metadata
+      end
+    end
+
+    test "keeps any other field that is set" do
+      plain = %Binary.SingleMessageMetadata{payload_size: 1, sequence_id: 2}
+      fields = Map.values(Binary.SingleMessageMetadata.__message_props__().field_props)
+      refute Enum.empty?(fields)
+
+      for %{name_atom: field} = props <- fields, field not in [:payload_size, :sequence_id] do
+        value = sample_value(props)
+        metadata = Map.put(plain, field, if(props.repeated?, do: [value], else: value))
+        encoded = Binary.SingleMessageMetadata.encode(metadata)
+
+        assert Protocol.decode_single_message_metadata(encoded) == metadata
+      end
+    end
+
+    test "reads encodings other than protobuf's own as protobuf does" do
+      size = <<3::5, 0::3>>
+      id = <<8::5, 0::3>>
+
+      for {encoded, payload_size, sequence_id} <- [
+            {<<size::binary, 1>>, 1, nil},
+            {<<id::binary, 2, size::binary, 1>>, 1, 2},
+            {<<size::binary, 1, size::binary, 5, id::binary, 2>>, 5, 2},
+            {<<size::binary, 0x81, 0, id::binary, 2>>, 1, 2},
+            {<<size::binary, 0x80, 0x80, 0x80, 0x80, 8, id::binary, 2>>, -0x80000000, 2}
+          ] do
+        metadata = %Binary.SingleMessageMetadata{payload_size: payload_size, sequence_id: sequence_id}
+
+        assert Binary.SingleMessageMetadata.decode(encoded) == metadata
+        assert Protocol.decode_single_message_metadata(encoded) == metadata
+      end
+    end
+
+    test "raises on truncated and trailing bytes" do
+      for tail <- [<<0x80>>, <<2, 0>>] do
+        assert_raise Protobuf.DecodeError, fn ->
+          Protocol.decode_single_message_metadata(<<3::5, 0::3, 1, 8::5, 0::3, tail::binary>>)
+        end
+      end
+    end
+  end
+
   describe "decode/1 of command-only frames" do
     test "round-trips every command type declared in the schema" do
       types = schema_command_types()
