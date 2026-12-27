@@ -31,6 +31,11 @@ defmodule Pulsar.Producer.Worker do
   # A write holds up everything else on the connection, so what waits for one is bounded.
   @max_write_bytes 1_048_576
 
+  # Updated rather than built anew for each entry: with this many fields, building hashes every key.
+  # The sequence id is replaced per entry, but not left nil: Chunk.split/4 encodes this to measure
+  # it, and proto2 rejects a nil on a required field.
+  @blank_metadata %Binary.MessageMetadata{sequence_id: 0}
+
   defstruct [
     :client,
     :topic,
@@ -1385,14 +1390,12 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp base_metadata(state) do
-    %Binary.MessageMetadata{
-      producer_name: state.producer_name,
-      # Replaced per entry, but not left nil: Chunk.split/4 encodes this to measure it,
-      # and proto2 rejects a nil on a required field.
-      sequence_id: 0,
-      publish_time: System.system_time(:millisecond),
-      compression: Protocol.to_compression(state.compression),
-      schema_version: state.schema_version
+    %{
+      @blank_metadata
+      | producer_name: state.producer_name,
+        publish_time: System.system_time(:millisecond),
+        compression: Protocol.to_compression(state.compression),
+        schema_version: state.schema_version
     }
   end
 
