@@ -27,6 +27,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
         :ack -> {:ok, answers}
         :defer -> {:noreply, answers}
         :nack -> {:error, :rejected, answers}
+        :raise -> raise "boom"
         {:stop, reason} -> {:stop, reason, answers}
       end
     end
@@ -660,6 +661,14 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
       assert map_size(state.acks.acked) == 1
     end
+
+    test "acknowledges the entry before a callback crash when the messages already acked complete it" do
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(2)]}, self(), worker_state(%{"c" => :raise}))
+
+      assert_raise RuntimeError, fn -> deliver(state, ["a", "b", "c"]) end
+
+      assert [%{message_id: [%{entryId: @entry, batch_index: -1}]}] = acks()
+    end
   end
 
   describe "nacking a batched message" do
@@ -750,6 +759,12 @@ defmodule Pulsar.Consumer.BatchAckTest do
       # before is as far as the cursor can go, and it moves the rest of the way once "c" is acked.
       assert [ack] = acks()
       assert [%{ledgerId: @ledger, entryId: 41, batch_index: -1}] = ack.message_id
+    end
+
+    test "moves to the entry before a batch until the whole batch is handled" do
+      deliver(cumulative(%{}), ["a", "b", "c"])
+
+      assert [%{message_id: [%{entryId: 41}]}, %{message_id: [%{entryId: @entry, batch_index: -1}]}] = acks()
     end
 
     test "acknowledges the entry once its last message is acked" do

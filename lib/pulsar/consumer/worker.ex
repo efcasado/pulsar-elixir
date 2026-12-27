@@ -456,8 +456,8 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp process_messages_normally(state, messages) when is_list(messages) do
-    {outcome, new_state, nacked_ids} =
-      Enum.reduce_while(messages, {:continue, state, []}, &process_single_message/2)
+    {outcome, new_state, acked_ids, nacked_ids} =
+      Enum.reduce_while(messages, {:continue, state, [], []}, &process_single_message/2)
 
     if nacked_ids != [] do
       :telemetry.execute(
@@ -467,7 +467,10 @@ defmodule Pulsar.Consumer.Worker do
       )
     end
 
-    new_state = track_nacked(new_state, nacked_ids)
+    new_state =
+      new_state
+      |> buffer_batch(acked_ids)
+      |> track_nacked(nacked_ids)
 
     case outcome do
       :continue -> {:continue, new_state}
@@ -522,6 +525,14 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
+  # Records the acks of one batch together, and without counting them when they are all of it.
+  defp buffer_batch(state, []), do: state
+
+  defp buffer_batch(state, [%{batch_size: size} = id | _] = ids) when length(ids) == size,
+    do: buffer_acks(state, [Ack.entry_id(id)])
+
+  defp buffer_batch(state, ids), do: buffer_acks(state, ids)
+
   defp ack_now(state, message_ids, validation_error \\ nil) do
     {to_send, acks} = Ack.record_ack(state.acks, message_ids)
     state = %{state | acks: acks}
@@ -560,21 +571,28 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  defp process_single_message(%Pulsar.Message{} = message, {:continue, state, nacked_ids}) do
+  defp process_single_message(%Pulsar.Message{} = message, {:continue, state, acked_ids, nacked_ids}) do
     result = Dispatch.message(state, message)
     message_ids_list = List.wrap(message.message_id)
 
     case result do
       {:ok, new_callback_state} ->
-        state =
-          if Pulsar.Message.valid?(message),
-            do: buffer_acks(state, message_ids_list),
-            else: ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
+        state = %{state | callback_state: new_callback_state}
 
-        {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
+        cond do
+          not Pulsar.Message.valid?(message) ->
+            state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
+            {:cont, {:continue, state, acked_ids, nacked_ids}}
+
+          Ack.awaits_batch?(state.acks, message.message_id) ->
+            {:cont, {:continue, state, [message.message_id | acked_ids], nacked_ids}}
+
+          true ->
+            {:cont, {:continue, buffer_acks(state, message_ids_list), acked_ids, nacked_ids}}
+        end
 
       {:noreply, new_callback_state} ->
-        {:cont, {:continue, %{state | callback_state: new_callback_state}, nacked_ids}}
+        {:cont, {:continue, %{state | callback_state: new_callback_state}, acked_ids, nacked_ids}}
 
       {:error, reason, new_callback_state} ->
         redelivery_count = Pulsar.Message.redelivery_count(message)
@@ -583,13 +601,14 @@ defmodule Pulsar.Consumer.Worker do
           "Message processing failed: #{inspect(reason)}, tracking for redelivery (count: #{redelivery_count})"
         )
 
-        {:cont, {:continue, %{state | callback_state: new_callback_state}, message_ids_list ++ nacked_ids}}
+        {:cont, {:continue, %{state | callback_state: new_callback_state}, acked_ids, message_ids_list ++ nacked_ids}}
 
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
+        state = buffer_batch(state, acked_ids)
         state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
-        {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, nacked_ids}}
+        {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, [], nacked_ids}}
     end
   end
 
