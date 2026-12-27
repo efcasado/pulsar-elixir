@@ -703,24 +703,17 @@ defmodule Pulsar.Consumer.Worker do
   end
 
   defp maybe_seek_subscription(broker_pid, consumer_id, message_id, timestamp) do
-    seek_command =
-      %Binary.CommandSeek{consumer_id: consumer_id}
-      |> maybe_add_message_id(message_id)
-      |> maybe_add_timestamp(timestamp)
+    message_id =
+      case message_id do
+        nil -> nil
+        {ledger, entry} -> %Binary.MessageIdData{ledgerId: ledger, entryId: entry}
+      end
 
-    Pulsar.Broker.send_request(broker_pid, seek_command)
-  end
-
-  defp maybe_add_message_id(command, nil), do: command
-
-  defp maybe_add_message_id(command, {ledger_id, entry_id}) do
-    %{command | message_id: %Binary.MessageIdData{ledgerId: ledger_id, entryId: entry_id}}
-  end
-
-  defp maybe_add_timestamp(command, nil), do: command
-
-  defp maybe_add_timestamp(command, timestamp) do
-    %{command | message_publish_time: timestamp}
+    Pulsar.Broker.send_request(broker_pid, %Binary.CommandSeek{
+      consumer_id: consumer_id,
+      message_id: message_id,
+      message_publish_time: timestamp
+    })
   end
 
   defp schedule_redelivery(nil), do: :ok

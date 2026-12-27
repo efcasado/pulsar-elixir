@@ -51,12 +51,7 @@ defmodule Pulsar.Integration.Producer.CompressionTest do
       )
 
     {:ok, consumer_pid} =
-      Pulsar.Consumer.start(
-        topic,
-        "compression-test",
-        DummyConsumer,
-        subscription_options()
-      )
+      Pulsar.Consumer.start(topic, "compression-test", DummyConsumer, client: @client, init_args: [forward_to: self()])
 
     :ok = Pulsar.Consumer.await_ready(consumer_pid)
     [consumer] = Topology.workers(consumer_pid)
@@ -77,9 +72,5 @@ defmodule Pulsar.Integration.Producer.CompressionTest do
       name: name,
       compression: compression
     ]
-  end
-
-  defp subscription_options do
-    [client: @client, init_args: [forward_to: self()]]
   end
 end

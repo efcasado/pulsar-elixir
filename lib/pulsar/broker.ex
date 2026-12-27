@@ -418,10 +418,10 @@ defmodule Pulsar.Broker do
   end
 
   def connected(:info, {protocol, socket, data}, %__MODULE__{socket: socket} = broker) when protocol in [:tcp, :ssl] do
-    case handle_data(data, broker) do
-      {:ok, commands, new_broker} ->
+    case Pulsar.Protocol.decode_stream(broker.buffer, data, broker.max_frame_size) do
+      {:ok, commands, buffer} ->
         actions = Enum.map(commands, &{:next_event, :internal, {:command, &1}})
-        {:keep_state, new_broker, actions}
+        {:keep_state, %{broker | buffer: buffer}, actions}
 
       {:error, reason} ->
         # The stream cannot be resynchronised, so drop the connection and let the
@@ -925,13 +925,6 @@ defmodule Pulsar.Broker do
       {{from, _timestamp}, requests} ->
         reply_to_caller(from, reply)
         %{broker | requests: requests}
-    end
-  end
-
-  defp handle_data(data, broker) do
-    case Pulsar.Protocol.decode_stream(broker.buffer, data, broker.max_frame_size) do
-      {:ok, commands, buffer} -> {:ok, commands, %{broker | buffer: buffer}}
-      {:error, reason} -> {:error, reason}
     end
   end
 

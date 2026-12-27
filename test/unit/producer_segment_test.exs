@@ -172,7 +172,8 @@ defmodule Pulsar.Producer.SegmentTest do
       state = seal(state)
 
       assert {:noreply, ^state} = Worker.handle_info({:retry_register, 0}, state)
-      assert {:noreply, ^state} = :register_now |> Worker.handle_info(state) |> continue()
+      assert {:noreply, ^state, {:continue, next}} = Worker.handle_info(:register_now, state)
+      assert {:noreply, ^state} = Worker.handle_continue(next, state)
     end
   end
 
@@ -286,8 +287,6 @@ defmodule Pulsar.Producer.SegmentTest do
 
     state
   end
-
-  defp continue({:noreply, state, {:continue, continue}}), do: Worker.handle_continue(continue, state)
 
   defp assert_replied({_pid, ref}, reply), do: assert_received({^ref, ^reply})
   defp refute_replied({_pid, ref}), do: refute_received({^ref, _reply})

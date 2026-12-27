@@ -197,19 +197,15 @@ defmodule Pulsar.Producer.Router do
     %{state | relays: Map.put(state.relays, n, relay), next: max(state.next, n + 1)}
   end
 
-  defp hold(state, send, :new) do
-    if queue_full?(state) do
-      GenServer.reply(send.from, {:error, :producer_queue_full})
-      state
-    else
-      hold(state, send, :accepted)
-    end
+  defp hold(state, send, :new)
+       when is_integer(state.max_pending_messages) and state.held_count >= state.max_pending_messages do
+    GenServer.reply(send.from, {:error, :producer_queue_full})
+    state
   end
 
-  defp hold(state, send, :accepted), do: %{state | held: [send | state.held], held_count: state.held_count + 1}
-
-  defp queue_full?(%__MODULE__{max_pending_messages: false}), do: false
-  defp queue_full?(state), do: state.held_count >= state.max_pending_messages
+  defp hold(state, send, admission) when admission in [:new, :accepted] do
+    %{state | held: [send | state.held], held_count: state.held_count + 1}
+  end
 
   # A send gets its number on first forwarding. Those still waiting for their first
   # worker come after all returned sends, in arrival order.

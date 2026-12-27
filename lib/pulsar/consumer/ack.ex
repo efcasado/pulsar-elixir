@@ -410,7 +410,7 @@ defmodule Pulsar.Consumer.Ack do
         {entry_id(message_id), ack}
 
       {key, index, size} ->
-        acked = acked_with(ack, key, index)
+        acked = Map.get(ack.acked, key, 0) ||| 1 <<< index
 
         # Only real acks and messages the broker will not deliver again reach the width, so
         # there is nothing left in the entry for this to acknowledge unread.
@@ -468,8 +468,6 @@ defmodule Pulsar.Consumer.Ack do
     <<outstanding::little-size(^bits)>> = binary
     outstanding
   end
-
-  defp acked_with(ack, key, index), do: Map.get(ack.acked, key, 0) ||| 1 <<< index
 
   defp every_message(size), do: (1 <<< size) - 1
 

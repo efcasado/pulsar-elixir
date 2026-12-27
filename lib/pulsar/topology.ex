@@ -347,7 +347,7 @@ defmodule Pulsar.Topology do
     with {:dictionary, dictionary} <- Process.info(pid, :dictionary),
          [ancestor | _rest] <- Keyword.get(dictionary, :"$ancestors", []),
          supervisor when not is_nil(supervisor) <- whereis(ancestor),
-         true <- supervisor?(supervisor) do
+         {:supervisor, _module, _args} <- :proc_lib.initial_call(supervisor) do
       supervisor
     else
       _not_a_supervisor -> nil
@@ -356,8 +356,4 @@ defmodule Pulsar.Topology do
 
   defp whereis(name) when is_atom(name), do: Process.whereis(name)
   defp whereis(pid) when is_pid(pid), do: pid
-
-  defp supervisor?(pid) do
-    match?({:supervisor, _module, _args}, :proc_lib.initial_call(pid))
-  end
 end

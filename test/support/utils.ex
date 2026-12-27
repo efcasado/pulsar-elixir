@@ -171,15 +171,13 @@ defmodule Pulsar.Test.Support.Utils do
   inside `fun` counts against it too. `:until` defaults to a truthiness check.
   """
   def wait_for(fun, opts \\ []) do
-    until = Keyword.get(opts, :until, &truthy?/1)
+    until = Keyword.get(opts, :until, &Function.identity/1)
     interval = Keyword.get(opts, :interval, @default_interval_ms)
     description = Keyword.get(opts, :description, "condition")
     deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :timeout, @default_timeout)
 
     poll(fun, until, deadline, interval, description)
   end
-
-  defp truthy?(result), do: result not in [false, nil]
 
   defp poll(fun, until, deadline, interval, description) do
     observation = fun.()

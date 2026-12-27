@@ -160,7 +160,7 @@ defmodule Pulsar.Client do
   #{NimbleOptions.docs(@schema)}
   """
   def start_link(opts) do
-    opts = validate_options!(opts)
+    opts = opts |> NimbleOptions.validate!(@schema) |> validate_resources!()
     name = Keyword.fetch!(opts, :name)
 
     case Supervisor.start_link(__MODULE__, opts, name: name) do
@@ -178,7 +178,7 @@ defmodule Pulsar.Client do
     client_name = Keyword.fetch!(opts, :name)
 
     :persistent_term.put(client_key(client_name), %{
-      broker_opts: build_broker_opts(opts),
+      broker_opts: Keyword.take(opts, BrokerOptions.keys()),
       connection_slot_counter: :atomics.new(1, []),
       connections_per_broker: Keyword.fetch!(opts, :connections_per_broker),
       instance_id: Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false),
@@ -615,12 +615,6 @@ defmodule Pulsar.Client do
 
   ## Private Functions
 
-  defp validate_options!(opts) do
-    opts
-    |> NimbleOptions.validate!(@schema)
-    |> validate_resources!()
-  end
-
   defp validate_resources!(opts) do
     client = Keyword.fetch!(opts, :name)
 
@@ -662,10 +656,6 @@ defmodule Pulsar.Client do
     end
 
     entries
-  end
-
-  defp build_broker_opts(opts) do
-    Keyword.take(opts, BrokerOptions.keys())
   end
 
   defp client_key(client_name), do: {__MODULE__, client_name}

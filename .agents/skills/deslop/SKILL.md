@@ -12,14 +12,16 @@ unrelated edits outside the cleanup.
 - Walk the changed path from its entry point. What could you delete without changing behavior?
   Follow calls through extracted helpers to see whether they simplified the path or just moved
   the complexity.
+- Read private helpers at their call sites. Inline a helper that only forwards arguments,
+  restates an expression, or repackages a result the caller immediately unpacks. Even with
+  one caller, keep a helper that clarifies a rule or limits the scope of a `catch` or `rescue`.
 - Check what each state field records. Can two fields disagree about the same fact? Can a single
   value express the valid states?
 - Check whether OTP already provides the buffering, scheduling, or recovery the change implements.
   For each catch or rescue, name the expected failure and check that unrelated failures propagate.
-- Read each new helper, option, and branch at its call site. Inline a private function that only
-  forwards its arguments. Drop an option the diff adds that no caller needs to change and keep the
-  value in the module that uses it. Trace each guard, fallback, retry, and cleanup hook to the
-  caller or failure that needs it. Remove the ones you cannot trace.
+- Drop an option the diff adds that no caller needs to change and keep the value in the module
+  that uses it. Trace each guard, fallback, retry, and cleanup hook to the caller or failure that
+  needs it. Remove the ones you cannot trace.
 - Delete a comment unless a reader who knows Elixir and OTP would otherwise get the code wrong.
   Justifications of a standard idiom, restatements of a test name, and descriptions of rejected
   alternatives go. Keep broker quirks, version workarounds, and mechanisms that are not visible
@@ -34,6 +36,14 @@ When asked only to review, report findings with file and line references. This p
 author's work and precedes the [separate review](../../../CONTRIBUTING.md#ai-assisted-contributions).
 
 ## Examples from past reviews
+
+In the producer, inline `deliver_at_time(opts)` to show both fields use the same conversion.
+Keep `to_timestamp/1` because it handles both milliseconds and a `DateTime`.
+
+```elixir
+event_time: to_timestamp(Keyword.get(opts, :event_time)),
+deliver_at_time: to_timestamp(Keyword.get(opts, :deliver_at_time))
+```
 
 A comment justifying an OTP idiom, flagged as obvious in #164 and removed:
 

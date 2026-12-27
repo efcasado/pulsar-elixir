@@ -340,10 +340,9 @@ defmodule Pulsar.Protocol do
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
   defp decode_command(binary) do
-    with {:ok, base_command} <- decode_base_command(binary), do: command_from_type(base_command)
+    with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
+         do: command_from_type(base_command)
   end
-
-  defp decode_base_command(binary), do: decode_protobuf(Binary.BaseCommand, binary, :malformed_command)
 
   defp decode_broker_entry_metadata(nil), do: {:ok, nil}
 

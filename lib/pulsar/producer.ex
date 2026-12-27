@@ -419,7 +419,5 @@ defmodule Pulsar.Producer do
   end
 
   @doc false
-  def id(opts), do: Keyword.get_lazy(opts, :name, fn -> default_name(Keyword.get(opts, :topic)) end)
-
-  defp default_name(topic), do: "#{topic}-producer"
+  def id(opts), do: Keyword.get_lazy(opts, :name, fn -> "#{Keyword.get(opts, :topic)}-producer" end)
 end
