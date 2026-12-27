@@ -6,6 +6,6 @@
       .wave { stroke: #F7F5FF; }
     }
   </style>
-  <path class="wave" d="M10 84 H30 L54 42 L78 84 H98" fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="115" cy="84" r="8" fill="#8847B9"/>
+  <path class="wave" d="M10 80 H30 L46 52 Q54 38 62 52 L78 80 H98" fill="none" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="115" cy="80" r="8" fill="#8847B9"/>
 </svg>
