@@ -182,6 +182,10 @@ defmodule Pulsar.Client do
       connection_slot_counter: :atomics.new(1, []),
       connections_per_broker: Keyword.fetch!(opts, :connections_per_broker),
       instance_id: Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false),
+      registries: %{
+        consumers: registry_name(:consumers, client_name),
+        producers: registry_name(:producers, client_name)
+      },
       restart_intensity: [
         worker: Keyword.fetch!(opts, :worker_restart_intensity),
         resource: Keyword.fetch!(opts, :resource_restart_intensity)
@@ -357,8 +361,16 @@ defmodule Pulsar.Client do
 
   @doc false
   @spec registry(:consumers | :producers, atom()) :: atom()
-  def registry(:consumers, client_name), do: Module.concat([__MODULE__, client_name, "ConsumerRegistry"])
-  def registry(:producers, client_name), do: Module.concat([__MODULE__, client_name, "ProducerRegistry"])
+  def registry(kind, client_name) do
+    # Building the name takes a noticeable share of a send by name, so the client keeps it.
+    case client_terms(client_name) do
+      %{registries: %{^kind => registry}} -> registry
+      _no_client -> registry_name(kind, client_name)
+    end
+  end
+
+  defp registry_name(:consumers, client_name), do: Module.concat([__MODULE__, client_name, "ConsumerRegistry"])
+  defp registry_name(:producers, client_name), do: Module.concat([__MODULE__, client_name, "ProducerRegistry"])
 
   @doc false
   def broker_supervisor(client_name) do
