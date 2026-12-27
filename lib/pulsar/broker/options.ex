@@ -73,10 +73,11 @@ defmodule Pulsar.Broker.Options do
   def validate!(opts) do
     {known, rest} = Keyword.split(opts, keys())
 
-    Keyword.merge(rest, default_socket_opts(NimbleOptions.validate!(known, @schema)))
-  end
+    validated =
+      known
+      |> NimbleOptions.validate!(@schema)
+      |> Keyword.put_new(:socket_opts, verify: :verify_peer, cacertfile: CAStore.file_path())
 
-  defp default_socket_opts(opts) do
-    Keyword.put_new(opts, :socket_opts, verify: :verify_peer, cacertfile: CAStore.file_path())
+    Keyword.merge(rest, validated)
   end
 end

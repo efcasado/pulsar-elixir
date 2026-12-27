@@ -326,12 +326,8 @@ defmodule Pulsar.Consumer.Decoder do
   # A delivery with no batch framing is one message, whatever set the entry arrived with.
   defp deliverable?(nil, _outstanding, _index), do: true
 
-  defp deliverable?(single_metadata, outstanding, index) do
-    Ack.deliverable?(outstanding, index) and not compacted_out?(single_metadata)
-  end
-
-  defp compacted_out?(%Binary.SingleMessageMetadata{compacted_out: true}), do: true
-  defp compacted_out?(_single_metadata), do: false
+  defp deliverable?(%Binary.SingleMessageMetadata{compacted_out: true}, _outstanding, _index), do: false
+  defp deliverable?(_metadata, outstanding, index), do: Ack.deliverable?(outstanding, index)
 
   @spec wire_validation_error(Pulsar.Message.t()) :: atom() | nil
   def wire_validation_error(%Pulsar.Message{validation_error: error}), do: @wire_validation_errors[error]

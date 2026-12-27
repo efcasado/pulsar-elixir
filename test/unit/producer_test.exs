@@ -284,7 +284,7 @@ defmodule Pulsar.ProducerTest do
       start_partitions(root, 4)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
-               {:ok, partition_for(partition_key, 4, :murmur3_32)}
+               {:ok, Hash.partition(:murmur3_32, partition_key, 4)}
     end
 
     test "finds a worker as soon as it has started" do
@@ -317,7 +317,7 @@ defmodule Pulsar.ProducerTest do
       partition_key = key_for_partition(4, 6, :murmur3_32)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
-               {:ok, partition_for(partition_key, 4, :murmur3_32)}
+               {:ok, Hash.partition(:murmur3_32, partition_key, 4)}
 
       controller = Utils.controller(root)
       ref = Process.monitor(controller)
@@ -329,13 +329,13 @@ defmodule Pulsar.ProducerTest do
       assert is_pid(partition_supervisor(root, 4))
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
-               {:ok, partition_for(partition_key, 4, :murmur3_32)}
+               {:ok, Hash.partition(:murmur3_32, partition_key, 4)}
 
       :atomics.put(refuses, 1, -1)
       start_partitions(root, 6)
 
       assert Producer.send(root, "payload", partition_key: partition_key) ==
-               {:ok, partition_for(partition_key, 6, :murmur3_32)}
+               {:ok, Hash.partition(:murmur3_32, partition_key, 6)}
     end
 
     test "routes a key under murmur3_32 by default" do
@@ -346,7 +346,7 @@ defmodule Pulsar.ProducerTest do
         key = "key-#{candidate}"
 
         assert Producer.send(root, "payload", partition_key: key) ==
-                 {:ok, partition_for(key, 8, :murmur3_32)}
+                 {:ok, Hash.partition(:murmur3_32, key, 8)}
       end
     end
 
@@ -358,7 +358,7 @@ defmodule Pulsar.ProducerTest do
         key = "key-#{candidate}"
 
         assert Producer.send(root, "payload", partition_key: key) ==
-                 {:ok, partition_for(key, 8, :java_string_hash)}
+                 {:ok, Hash.partition(:java_string_hash, key, 8)}
       end
     end
 
@@ -457,14 +457,12 @@ defmodule Pulsar.ProducerTest do
     :sys.get_state(controller)
   end
 
-  defp partition_for(key, partitions, scheme), do: Hash.partition(scheme, key, partitions)
-
   defp key_for_partition(partition, partitions, scheme) do
     0
     |> Stream.iterate(&(&1 + 1))
     |> Enum.find_value(fn candidate ->
       key = "key-#{candidate}"
-      if partition_for(key, partitions, scheme) == partition, do: key
+      if Hash.partition(scheme, key, partitions) == partition, do: key
     end)
   end
 end

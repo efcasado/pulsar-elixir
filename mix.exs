@@ -20,7 +20,7 @@ defmodule Pulsar.MixProject do
       test_coverage: [tool: ExCoveralls],
       aliases: aliases(),
       name: "Pulsar",
-      description: description(),
+      description: "An Elixir client for Apache Pulsar.",
       package: package(),
       source_url: "https://github.com/efcasado/pulsar-elixir",
       docs: [
@@ -136,10 +136,6 @@ defmodule Pulsar.MixProject do
       "test.unit": ["test --exclude integration"],
       "test.integration": ["test --only integration"]
     ]
-  end
-
-  defp description do
-    "An Elixir client for Apache Pulsar."
   end
 
   defp package do

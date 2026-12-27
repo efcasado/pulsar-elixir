@@ -16,7 +16,8 @@ Simpler is better. Prefer the idiomatic Elixir/OTP solution that leaves the fewe
 to understand. Look for code you can delete within the scope of the change.
 
 - Use pattern matching and direct control flow. Prefer a little duplication to a premature
-  abstraction. Extract a helper when it names a meaningful step or implements a shared rule.
+  abstraction. Keep self-explanatory expressions at the call site. Extract a helper when it
+  names a meaningful step, implements a shared rule, or limits where failures are handled.
 - Fail fast. Validate inputs at the owning boundary and trust the result internally. Represent state so
   invalid combinations are hard to express. Derive related values from one source of truth.
 - Let it crash. Handle expected failures where recovery belongs. Let unexpected failures

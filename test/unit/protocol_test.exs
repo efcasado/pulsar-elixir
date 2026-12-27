@@ -130,7 +130,7 @@ defmodule Pulsar.ProtocolTest do
 
     test "decodes a broker-sent command frame" do
       success = %Binary.CommandSuccess{request_id: 42}
-      frame = command_frame(:SUCCESS, :success, success)
+      frame = frame_base_command(%BaseCommand{type: :SUCCESS, success: success})
 
       assert Protocol.decode(frame) == {:ok, success}
     end
@@ -708,12 +708,6 @@ defmodule Pulsar.ProtocolTest do
   end
 
   ## Helpers
-
-  defp command_frame(type, field, command) do
-    %BaseCommand{type: type}
-    |> Map.put(field, command)
-    |> frame_base_command()
-  end
 
   defp decode_stream(data, max_frame_size \\ Protocol.default_max_frame_size()) do
     Protocol.decode_stream(<<>>, data, max_frame_size)

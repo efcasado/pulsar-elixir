@@ -126,7 +126,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
     [setup_consumer] = Topology.workers(setup_root)
 
     [message1, message2 | _] = receive_messages(setup_consumer, expected_count)
-    publish_time = publish_time_from_message(message2)
+    publish_time = Pulsar.Message.publish_time(message2)
 
     {:ok, timestamp_root1} =
       Pulsar.Consumer.start(
@@ -337,9 +337,5 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
       initial_position: initial_position,
       init_args: [forward_to: self()]
     ] ++ opts
-  end
-
-  defp publish_time_from_message(%Pulsar.Message{} = message) do
-    Pulsar.Message.publish_time(message)
   end
 end

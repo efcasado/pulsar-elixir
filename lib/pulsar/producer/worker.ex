@@ -245,9 +245,12 @@ defmodule Pulsar.Producer.Worker do
         {:noreply, new_state, {:continue, {:registered, producer_ready}}}
 
       {:error, reason} ->
-        if segment_gone?(state, reason),
-          do: await_hand_back(state),
-          else: register_failed(state, reason, backoff)
+        if segment_gone?(state, reason) do
+          Logger.debug("Segment #{state.segment} of #{state.base_topic} is sealed; waiting to hand back")
+          {:noreply, state}
+        else
+          register_failed(state, reason, backoff)
+        end
     end
   end
 
@@ -406,12 +409,12 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp publish_or_batch(payload, opts, from, taken_at, %{batch_enabled: true} = state) do
-    if delayed?(opts) do
+    if is_nil(Keyword.get(opts, :deliver_at_time)) do
+      add_to_batch(payload, opts, from, taken_at, state)
+    else
       # A delay names the entry and SingleMessageMetadata has no field for one, so this cannot
       # ride in a batch. What is pending goes first, or it would overtake earlier messages.
       send_unbatched(payload, opts, from, taken_at, do_flush_batch(state))
-    else
-      add_to_batch(payload, opts, from, taken_at, state)
     end
   end
 
@@ -739,11 +742,6 @@ defmodule Pulsar.Producer.Worker do
 
   ## Private Functions
 
-  defp await_hand_back(state) do
-    Logger.debug("Segment #{state.segment} of #{state.base_topic} is sealed; waiting to hand back")
-    {:noreply, state}
-  end
-
   defp hand_back(state, router) do
     if state.send_timeout_timer, do: Process.cancel_timer(state.send_timeout_timer)
     send(router, {:handed_back, self()})
@@ -987,12 +985,13 @@ defmodule Pulsar.Producer.Worker do
   defp publish_batch(batch, state) do
     {metadata, payload} = Batch.encode(batch, state.sequence_id + 1, base_metadata(state))
     metadata = stamp_entry_hashes(metadata, batch, state)
+    count = metadata.num_messages_in_batch
 
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
       sequence_id: metadata.sequence_id,
       highest_sequence_id: metadata.highest_sequence_id,
-      num_messages: metadata.num_messages_in_batch
+      num_messages: count
     }
 
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
@@ -1002,8 +1001,10 @@ defmodule Pulsar.Producer.Worker do
       not too_large?(state, encoded_frame) ->
         queue_batch(encoded_frame, batch, metadata, state)
 
-      metadata.num_messages_in_batch > 1 ->
-        split_batch(batch, state)
+      count > 1 ->
+        {first, second} = Enum.split(batch, div(count, 2))
+        state = publish_batch(first, state)
+        publish_batch(second, state)
 
       # Only this entry's caller hears about it; the ones published before it are still owed
       # their receipts. The next entry takes its sequence id.
@@ -1018,12 +1019,6 @@ defmodule Pulsar.Producer.Worker do
   defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit), do: byte_size(frame) > limit
 
   defp too_large?(_state, _frame), do: false
-
-  defp split_batch(batch, state) do
-    {first, second} = Enum.split(batch, div(length(batch), 2))
-    state = publish_batch(first, state)
-    publish_batch(second, state)
-  end
 
   defp queue_batch(encoded_frame, batch, metadata, state) do
     {messages, callers} = Enum.unzip(batch)
@@ -1351,11 +1346,6 @@ defmodule Pulsar.Producer.Worker do
   defp to_timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
   defp to_timestamp(ms), do: ms
 
-  # Pulsar.Producer has turned a :deliver_after into a :deliver_at_time already.
-  defp delayed?(opts), do: not is_nil(Keyword.get(opts, :deliver_at_time))
-
-  defp deliver_at_time(opts), do: opts |> Keyword.get(:deliver_at_time) |> to_timestamp()
-
   defp emit_message_sent(%{uuid: uuid, chunk_id: chunk_id}, payload, sequence_id, state) do
     :telemetry.execute(
       [:pulsar, :producer, :chunk, :sent],
@@ -1380,7 +1370,7 @@ defmodule Pulsar.Producer.Worker do
         ordering_key: Keyword.get(opts, :ordering_key),
         properties: Protocol.to_key_value_list(Keyword.get(opts, :properties)),
         event_time: to_timestamp(Keyword.get(opts, :event_time)),
-        deliver_at_time: deliver_at_time(opts)
+        deliver_at_time: to_timestamp(Keyword.get(opts, :deliver_at_time))
     }
   end
 
@@ -1398,10 +1388,5 @@ defmodule Pulsar.Producer.Worker do
 
   defp build_schema(nil), do: nil
 
-  defp build_schema(opts) when is_list(opts) do
-    case Schema.new(opts) do
-      {:ok, schema} -> schema
-      {:error, reason} -> raise ArgumentError, "invalid schema: #{inspect(reason)}"
-    end
-  end
+  defp build_schema(opts) when is_list(opts), do: Schema.new!(opts)
 end
