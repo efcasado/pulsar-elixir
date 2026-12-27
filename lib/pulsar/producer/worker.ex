@@ -359,47 +359,38 @@ defmodule Pulsar.Producer.Worker do
   defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
     do: refuse(state, from, reason)
 
-  # It waits to encode these until it is ready: only then does the broker say which sequence id comes
-  # next, as another producer of its name may have published meanwhile. A segment's worker does so
-  # from its start, since its router sends to it at once.
-  defp do_send(payload, opts, from, taken_at, admission, %__MODULE__{phase: phase, segment: segment} = state)
-       when phase == :reconnecting or (phase == :starting and is_integer(segment)) do
-    if queue_full?(state, admission) do
-      refuse(state, from, :producer_queue_full)
-    else
-      waiting = [{payload, opts, from, taken_at} | state.waiting]
-      maybe_schedule_send_timeout(%{park_send(state) | waiting: waiting})
-    end
-  end
-
-  defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: phase} = state)
-       when phase in [:starting, :sealed] do
+  defp do_send(_payload, _opts, from, _taken_at, _admission, state)
+       when state.phase == :sealed or (state.phase == :starting and is_nil(state.segment)) do
     Logger.debug("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end
 
-  defp do_send(payload, opts, from, taken_at, admission, state) do
-    if queue_full?(state, admission) do
-      refuse(state, from, :producer_queue_full)
-    else
-      publish_or_batch(payload, opts, from, taken_at, state)
+  defp do_send(_payload, _opts, from, _taken_at, :new, state)
+       when is_integer(state.max_pending_messages) and state.pending_messages >= state.max_pending_messages,
+       do: refuse(state, from, :producer_queue_full)
+
+  defp do_send(payload, opts, from, taken_at, _admission, state) do
+    state = %{state | pending_messages: state.pending_messages + 1}
+
+    case state.phase do
+      :ready ->
+        publish_or_batch(payload, opts, from, taken_at, state)
+
+      # Only registration tells us which sequence id comes next. A segment's router
+      # can forward sends even before the worker first registers.
+      phase when phase in [:starting, :reconnecting] ->
+        waiting = [{payload, opts, from, taken_at} | state.waiting]
+        maybe_schedule_send_timeout(%{state | waiting: waiting})
     end
   end
 
+  # For a send this worker has not counted yet. One it has holds a slot, which answer/3 releases.
   defp refuse(state, from, reason) do
     GenServer.reply(from, {:error, reason})
 
     state
   end
-
-  defp queue_full?(_state, :accepted), do: false
-  defp queue_full?(%__MODULE__{max_pending_messages: false}, :new), do: false
-  defp queue_full?(%__MODULE__{} = state, :new), do: state.pending_messages >= state.max_pending_messages
-
-  # Counted once it waits for its answer, which a send answered synchronously never does. A chunked
-  # message counts once.
-  defp park_send(%__MODULE__{} = state), do: %{state | pending_messages: state.pending_messages + 1}
 
   defp answer(%__MODULE__{} = state, callers, reply) do
     Enum.each(callers, fn from -> GenServer.reply(from, reply) end)
@@ -437,8 +428,6 @@ defmodule Pulsar.Producer.Worker do
     }
 
     state = if room_for?(state, message.size), do: state, else: do_flush_batch(state)
-
-    state = park_send(state)
 
     state = %{
       state
@@ -482,7 +471,7 @@ defmodule Pulsar.Producer.Worker do
         publish_messages(messages, base_metadata, from, taken_at, state)
 
       {:error, reason} ->
-        refuse(state, from, reason)
+        answer(state, [from], {:error, reason})
     end
   end
 
@@ -515,14 +504,13 @@ defmodule Pulsar.Producer.Worker do
       end)
 
     if Enum.any?(entries, fn {_sequence_id, _payload, entry} -> too_large?(state, entry.frame) end) do
-      refuse(state, from, :message_too_large)
+      answer(state, [from], {:error, :message_too_large})
     else
       entries
       |> Enum.reduce(state, fn {sequence_id, payload, entry}, state ->
         emit_message_sent(entry.chunk, payload, sequence_id, state)
         queue_entry(%{state | sequence_id: sequence_id}, sequence_id, entry)
       end)
-      |> park_send()
       |> maybe_schedule_send_timeout()
     end
   end
@@ -1119,20 +1107,16 @@ defmodule Pulsar.Producer.Worker do
     answer(%{state | waiting: waiting}, Enum.map(due, &elem(&1, 2)), {:error, :send_timeout})
   end
 
-  # Ready to publish: what it took meanwhile goes out, in order, except what has run out of time by
-  # its turn, which is answered instead of sent. It took all of it already, so none of it is refused
-  # for want of room.
+  # These sends already count against the limit, even if they expire before their turn.
   defp release_waiting(state) do
     state.waiting
     |> Enum.reverse()
     |> Enum.reduce(%{state | waiting: []}, fn {payload, opts, from, taken_at}, state ->
-      state = %{state | pending_messages: state.pending_messages - 1}
-
       if overdue?(state, taken_at) do
         report_waiting_timeout(1, state)
-        refuse(state, from, :send_timeout)
+        answer(state, [from], {:error, :send_timeout})
       else
-        do_send(payload, opts, from, taken_at, :accepted, state)
+        publish_or_batch(payload, opts, from, taken_at, state)
       end
     end)
   end

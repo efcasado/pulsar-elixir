@@ -381,6 +381,22 @@ defmodule Pulsar.Producer.BatchTest do
       assert delayed.metadata.deliver_at_time
     end
 
+    test "an oversized delayed send frees only its own slot after flushing a batch", %{state: state} do
+      state = %{state | max_pending_messages: 2, broker_max_message_size: 200}
+      [first, delayed] = for _ <- 1..2, do: {self(), make_ref()}
+      {:noreply, state} = send_message(state, "first", [], first)
+      opts = [deliver_at_time: @deliver_at_time]
+      {:noreply, state} = send_message(state, String.duplicate("x", 300), opts, delayed)
+
+      assert_replied(delayed, {:error, :message_too_large})
+      assert state.pending_messages == 1
+      assert [batch] = published()
+      receipt = %Binary.CommandSendReceipt{sequence_id: batch.command.sequence_id, message_id: %Binary.MessageIdData{}}
+      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      assert_replied(first, {:ok, receipt.message_id})
+      assert state.pending_messages == 0
+    end
+
     test "takes a sequence id after the batch it flushed", %{state: state} do
       {:noreply, state} = send_message(state, "first", [])
       {:noreply, state} = send_message(state, "second", [])

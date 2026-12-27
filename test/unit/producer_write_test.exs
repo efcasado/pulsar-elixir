@@ -36,7 +36,7 @@ defmodule Pulsar.Producer.WriteTest do
 
   test "a message too large for the broker is refused, and leaves its sequence id for the next", ctx do
     from = {_pid, ref} = {self(), make_ref()}
-    state = %{ctx.state | broker_max_message_size: 200}
+    state = %{ctx.state | broker_max_message_size: 200, max_pending_messages: 1}
 
     {:noreply, state} = Worker.handle_cast({:send_message, String.duplicate("x", 300), [], from}, state)
     state |> queue("small") |> write()
