@@ -362,7 +362,7 @@ defmodule Pulsar.Producer.Worker do
        when is_integer(state.max_pending_messages) and state.pending_messages >= state.max_pending_messages,
        do: refuse(state, from, :producer_queue_full)
 
-  defp do_send(payload, opts, from, taken_at, admission, state) when admission in [:new, :accepted] do
+  defp do_send(payload, opts, from, taken_at, _admission, state) do
     state = %{state | pending_messages: state.pending_messages + 1}
 
     case state.phase do
@@ -377,6 +377,7 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
+  # For a send this worker has not counted yet. One it has holds a slot, which answer/3 releases.
   defp refuse(state, from, reason) do
     GenServer.reply(from, {:error, reason})
 
