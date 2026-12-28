@@ -148,6 +148,12 @@ defmodule Pulsar.ProtocolTest do
       end
     end
 
+    test "decodes an overflowing sequence id as protobuf does" do
+      encoded = <<24, 1, 64>> <> :binary.copy(<<0xFF>>, 9) <> <<2>>
+
+      assert Protocol.decode_single_message_metadata(encoded) == Binary.SingleMessageMetadata.decode(encoded)
+    end
+
     test "raises on truncated and trailing bytes" do
       for tail <- [<<0x80>>, <<2, 0>>] do
         assert_raise Protobuf.DecodeError, fn ->
@@ -180,6 +186,44 @@ defmodule Pulsar.ProtocolTest do
       command = %Binary.CommandMessage{consumer_id: 7, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 2}}
 
       assert {:invalid, ^command, <<>>, :malformed_frame} = Protocol.decode(Protocol.encode(command))
+    end
+
+    test "preserves the broker's explicit partition and any delivery fields" do
+      # For a non-partitioned topic the broker writes -1, which protobuf omits by default.
+      unset = :binary.copy(<<0xFF>>, 9) <> <<1>>
+
+      for partition <- [unset, <<2>>], extra <- [<<>>, <<24, 3, 32, 5>>] do
+        id = <<8, 128, 1, 16, 128, 128, 1, 24, partition::binary>>
+        body = <<8, 172, 2, 18, byte_size(id), id::binary, extra::binary>>
+        encoded = <<8, 9, 74, byte_size(body), body::binary>>
+        expected = BaseCommand.decode(encoded).message
+
+        assert {:invalid, ^expected, <<>>, :malformed_frame} = Protocol.decode(command_only_frame(encoded))
+      end
+    end
+
+    test "rejects a delivery missing the ledger or entry id" do
+      for id <- [<<>>, <<8, 3>>, <<16, 4>>] do
+        [delivery, _receipt] = commands_with_id(id)
+        assert Protocol.decode(command_only_frame(delivery)) == {:error, :malformed_command}
+      end
+    end
+
+    test "rejects unterminated entry ids in deliveries and receipts" do
+      for id <- [<<8, 3, 16, 0x80>>, <<8, 3, 16>> <> :binary.copy(<<0x80>>, 10)],
+          encoded <- commands_with_id(id) do
+        assert Protocol.decode(command_only_frame(encoded)) == {:error, :malformed_command}
+      end
+    end
+
+    test "decodes an overflowing entry id as protobuf does" do
+      id = <<8, 3, 16>> <> :binary.copy(<<0xFF>>, 9) <> <<2>>
+      [delivery, receipt] = commands_with_id(id)
+      message = BaseCommand.decode(delivery).message
+      send_receipt = BaseCommand.decode(receipt).send_receipt
+
+      assert {:invalid, ^message, <<>>, :malformed_frame} = Protocol.decode(command_only_frame(delivery))
+      assert {:ok, ^send_receipt} = Protocol.decode(command_only_frame(receipt))
     end
 
     test "keeps the broker's sequence numbers and message id in send receipts" do
@@ -300,6 +344,13 @@ defmodule Pulsar.ProtocolTest do
 
       assert {:ok, {_command, metadata, _payload, nil}} = Protocol.decode(frame)
       assert metadata.num_messages_in_batch == 1
+    end
+
+    test "preserves a non-default batch count and the rest of the metadata", ctx do
+      metadata = %{ctx.metadata | num_messages_in_batch: 100, partition_key: "key"}
+      frame = Protocol.encode_batch(ctx.command, metadata, ctx.payload)
+
+      assert {:ok, {_command, ^metadata, _payload, nil}} = Protocol.decode(frame)
     end
 
     test "frames a payload in pieces as it does the whole", ctx do
@@ -844,6 +895,14 @@ defmodule Pulsar.ProtocolTest do
     <<head::bytes-size(^size), rest::binary>> = binary
 
     [head | chunk_every(rest, size)]
+  end
+
+  defp commands_with_id(id) do
+    unset = :binary.copy(<<0xFF>>, 9) <> <<1>>
+    delivery = <<8, 1, 18, byte_size(id), id::binary>>
+    receipt = <<8, 1, 16, 2, 26, byte_size(id), id::binary, 32, unset::binary>>
+
+    [<<8, 9, 74, byte_size(delivery), delivery::binary>>, <<8, 7, 58, byte_size(receipt), receipt::binary>>]
   end
 
   defp frame_base_command(base_command) do
