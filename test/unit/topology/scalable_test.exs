@@ -992,6 +992,7 @@ defmodule Pulsar.Topology.ScalableTest do
       assert :ok = Topology.await_ready(root, :producers, timeout: 2_000)
       refute Topology.router(root) == router
       assert routed_ranges(root) == %{{0, 1_000} => {0x0000, 0xFFFF}}
+      assert Pulsar.Producer.send(root, "payload") == {:ok, "payload"}
     end
 
     test "replaces a segment whose id comes back in a topic created again, once the old one has handed back" do

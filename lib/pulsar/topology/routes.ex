@@ -33,7 +33,7 @@ defmodule Pulsar.Topology.Routes do
   end
 
   @doc """
-  A child specification for `child` that enters it under `key` whenever it is started.
+  A child specification that records the router or partition worker whenever it starts.
 
   Its supervisor makes the entry, so one that was killed cannot replace what its successor entered.
   """
@@ -44,7 +44,11 @@ defmodule Pulsar.Topology.Routes do
 
   def start_link(module, opts, routes, key) do
     with {:ok, pid} <- module.start_link(opts) do
-      :ets.insert(routes, {key, pid})
+      case key do
+        :router -> :ets.insert(routes, {:route, {:router, pid}})
+        index -> :ets.insert(routes, {index, pid})
+      end
+
       {:ok, pid}
     end
   end
@@ -52,9 +56,9 @@ defmodule Pulsar.Topology.Routes do
   # Never lowered, as partitions are never removed.
   @spec put_partitions(:ets.table(), pos_integer(), Hash.scheme() | nil) :: :ok
   def put_partitions(routes, count, hashing_scheme) do
-    case :ets.lookup(routes, :partitions) do
-      [{:partitions, current, _hashing_scheme}] when current >= count -> :ok
-      _fewer -> :ets.insert(routes, {:partitions, count, hashing_scheme})
+    case :ets.lookup(routes, :route) do
+      [{:route, {:partitions, current, _hashing_scheme}}] when current >= count -> :ok
+      _fewer -> :ets.insert(routes, {:route, {:partitions, count, hashing_scheme}})
     end
 
     :ok
@@ -80,28 +84,19 @@ defmodule Pulsar.Topology.Routes do
   @spec route(:ets.table(), binary() | nil) ::
           {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found}
   def route(routes, partition_key) do
-    case lookup(routes, :router) do
-      {:router, router} -> {:ok, {:router, router}}
-      nil -> route_partition(routes, partition_key)
-      :gone -> {:error, :not_found}
-    end
-  end
-
-  defp route_partition(routes, partition_key) do
-    with {:partitions, count, hashing_scheme} <- lookup(routes, :partitions),
-         {_index, worker} <- lookup(routes, select(partition_key, hashing_scheme, count)) do
-      {:ok, worker}
-    else
-      nil -> {:error, :not_ready}
-      :gone -> {:error, :not_found}
+    with {:ok, {:partitions, count, hashing_scheme}} <- lookup(routes, :route) do
+      lookup(routes, select(partition_key, hashing_scheme, count))
     end
   end
 
   # The table goes with its root, which can stop at any time.
   defp lookup(routes, key) do
-    routes |> :ets.lookup(key) |> List.first()
+    case :ets.lookup(routes, key) do
+      [{_key, value}] -> {:ok, value}
+      [] -> {:error, :not_ready}
+    end
   rescue
-    ArgumentError -> :gone
+    ArgumentError -> {:error, :not_found}
   end
 
   defp select(nil, _hashing_scheme, 1), do: 0
