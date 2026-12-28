@@ -151,14 +151,14 @@ defmodule Pulsar.Producer.SendTest do
 
       {from, state} = send_message(state, "a")
 
-      assert state.batched == 1
+      assert state.batch.count == 1
       assert [] == published(), "nothing was published: it is waiting for a flush"
 
       state = expire(state)
 
       assert_replied(from, {:error, :send_timeout})
-      assert state.batch == []
-      assert state.batch_started_at == nil
+      assert state.batch.messages == []
+      assert state.batch.started_at == nil
       assert state.pending_messages == 0
     end
 
@@ -169,8 +169,8 @@ defmodule Pulsar.Producer.SendTest do
       {:noreply, state} = Worker.handle_info(:expire_sends, state)
 
       refute_received {_ref, {:error, :send_timeout}}
-      assert state.batched == 1
-      assert state.batch_started_at
+      assert state.batch.count == 1
+      assert state.batch.started_at
     end
 
     test "hands a flushed batch the time its oldest message was taken, not a fresh one", ctx do
@@ -179,13 +179,16 @@ defmodule Pulsar.Producer.SendTest do
       {_first, state} = send_message(state, "a")
 
       # As if the first message had been sitting in the batch for a second.
-      [{message, from}] = state.batch
+      [{message, from}] = state.batch.messages
       taken_at = message.taken_at - 1_000
-      state = %{state | batch: [{%{message | taken_at: taken_at}, from}], batch_started_at: taken_at}
+
+      state =
+        put_in(state.batch, %{state.batch | messages: [{%{message | taken_at: taken_at}, from}], started_at: taken_at})
+
       {_second, state} = send_message(state, "b")
 
       assert [%{taken_at: ^taken_at}] = Map.values(state.pending_frames)
-      assert is_nil(state.batch_started_at)
+      assert is_nil(state.batch.started_at)
     end
 
     test "answers only the batched messages whose own time has run out", ctx do
@@ -194,16 +197,17 @@ defmodule Pulsar.Producer.SendTest do
       {_fresh, state} = send_message(state, "fresh")
 
       # As if the first had been waiting for longer than the timeout.
-      [{fresh_message, fresh_from}, {old_message, old_from}] = state.batch
+      [{fresh_message, fresh_from}, {old_message, old_from}] = state.batch.messages
       taken_at = old_message.taken_at - 2_000
       batch = [{fresh_message, fresh_from}, {%{old_message | taken_at: taken_at}, old_from}]
 
-      {:noreply, state} = Worker.handle_info(:expire_sends, %{state | batch: batch, batch_started_at: taken_at})
+      {:noreply, state} =
+        Worker.handle_info(:expire_sends, put_in(state.batch, %{state.batch | messages: batch, started_at: taken_at}))
 
       assert_replied(old, {:error, :send_timeout})
       refute_received {_ref, {:error, :send_timeout}}
-      assert [{%{payload: "fresh"}, _from}] = state.batch
-      assert state.batch_started_at == fresh_message.taken_at
+      assert [{%{payload: "fresh"}, _from}] = state.batch.messages
+      assert state.batch.started_at == fresh_message.taken_at
       assert state.pending_messages == 1
     end
 
@@ -261,7 +265,7 @@ defmodule Pulsar.Producer.SendTest do
       {_from, state} = send_message(state, "a")
       {_from, state} = send_message(state, "b")
 
-      assert state.batched == 2
+      assert state.batch.count == 2
       assert [] == published(), "neither has been published yet"
 
       {refused, {:noreply, _state}} = cast(state, "c")

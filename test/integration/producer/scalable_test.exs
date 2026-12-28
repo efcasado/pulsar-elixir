@@ -274,7 +274,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
 
   defp messages_waiting_in_batches(producer) do
     :sys.get_state(Topology.router(producer))
-    for worker <- Topology.workers(producer), do: :sys.get_state(worker).batched
+    for worker <- Topology.workers(producer), do: :sys.get_state(worker).batch.count
   end
 
   defp start_consumer(topic, subscription, opts) do
