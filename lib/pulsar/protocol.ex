@@ -161,18 +161,24 @@ defmodule Pulsar.Protocol do
     end
   end
 
-  # SingleMessageMetadata.decode/1 returns the same struct, but is much slower. It is left the sizes
-  # that wrap to a negative int32.
+  # Decode a payload size followed by a sequence id in one pass. Leave extra fields and
+  # sizes that wrap to a negative int32 to the generated decoder.
   @spec decode_single_message_metadata(binary()) :: Binary.SingleMessageMetadata.t()
-  def decode_single_message_metadata(encoded) do
-    with <<3::5, 0::3, rest::binary>> <- encoded,
-         {size, <<8::5, 0::3, rest::binary>>} when size < 0x80000000 <- read_varint(rest, 0, 0),
-         {id, <<>>} <- read_varint(rest, 0, 0) do
-      %Binary.SingleMessageMetadata{payload_size: size, sequence_id: id}
-    else
-      _other -> Binary.SingleMessageMetadata.decode(encoded)
-    end
-  end
+  def decode_single_message_metadata(<<3::5, 0::3, rest::binary>> = encoded),
+    do: decode_single_fields(rest, 0, 0, nil, encoded)
+
+  def decode_single_message_metadata(encoded), do: Binary.SingleMessageMetadata.decode(encoded)
+
+  defp decode_single_fields(<<1::1, bits::7, rest::binary>>, shift, n, size, encoded) when shift < 56,
+    do: decode_single_fields(rest, shift + 7, n + (bits <<< shift), size, encoded)
+
+  defp decode_single_fields(<<0::1, bits::7, 8::5, 0::3, rest::binary>>, shift, n, nil, encoded)
+       when n + (bits <<< shift) < 0x80000000, do: decode_single_fields(rest, 0, 0, n + (bits <<< shift), encoded)
+
+  defp decode_single_fields(<<0::1, bits::7>>, shift, n, size, _encoded) when is_integer(size),
+    do: %Binary.SingleMessageMetadata{payload_size: size, sequence_id: n + (bits <<< shift)}
+
+  defp decode_single_fields(_bytes, _shift, _n, _size, encoded), do: Binary.SingleMessageMetadata.decode(encoded)
 
   defp read_varint(<<0::1, bits::7, rest::binary>>, shift, n), do: {n + (bits <<< shift), rest}
 
@@ -395,22 +401,22 @@ defmodule Pulsar.Protocol do
   defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
+  @message_header Map.fetch!(@envelope_by_module, Binary.CommandMessage)
   @receipt_header Map.fetch!(@envelope_by_module, Binary.CommandSendReceipt)
-  # Pulsar sends -1 as an unsigned varint for an unbatched send's highest_sequence_id.
-  @unset_highest :binary.copy(<<0xFF>>, 9) <> <<1>>
+  # The broker writes -1 for an unset highest_sequence_id and for a non-partitioned topic.
+  @unset :binary.copy(<<0xFF>>, 9) <> <<1>>
+  @unset_partition <<3::5, 0::3, @unset::binary>>
 
   defp decode_command(<<@receipt_header, size, body::binary-size(size)>> = binary) when size < 128 do
     with <<1::5, 0::3, rest::binary>> <- body,
          {producer, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
-         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, @unset_highest>>} <- read_varint(rest, 0, 0),
-         <<1::5, 0::3, rest::binary>> <- id,
-         {ledger, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
-         {entry, <<>>} <- read_varint(rest, 0, 0) do
+         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, @unset>>} <- read_varint(rest, 0, 0),
+         %Binary.MessageIdData{} = message_id <- plain_message_id(id) do
       {:ok,
        %Binary.CommandSendReceipt{
          producer_id: producer,
          sequence_id: sequence,
-         message_id: %Binary.MessageIdData{ledgerId: ledger, entryId: entry},
+         message_id: message_id,
          highest_sequence_id: @max_uint64
        }}
     else
@@ -418,7 +424,28 @@ defmodule Pulsar.Protocol do
     end
   end
 
+  defp decode_command(<<@message_header, size, body::binary-size(size)>> = binary) when size < 128 do
+    with <<1::5, 0::3, rest::binary>> <- body,
+         {consumer, <<2::5, 2::3, len, id::binary-size(len)>>} <- read_varint(rest, 0, 0),
+         %Binary.MessageIdData{} = message_id <- plain_message_id(id) do
+      {:ok, %Binary.CommandMessage{consumer_id: consumer, message_id: message_id}}
+    else
+      _other -> decode_base_command(binary)
+    end
+  end
+
   defp decode_command(binary), do: decode_base_command(binary)
+
+  defp plain_message_id(<<1::5, 0::3, rest::binary>>) do
+    with {ledger, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
+         {entry, partition} when partition in [<<>>, @unset_partition] <- read_varint(rest, 0, 0) do
+      %Binary.MessageIdData{ledgerId: ledger, entryId: entry}
+    else
+      _other -> :error
+    end
+  end
+
+  defp plain_message_id(_id), do: :error
 
   defp decode_base_command(binary) do
     with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
@@ -432,8 +459,12 @@ defmodule Pulsar.Protocol do
 
   defp decode_message_metadata(binary) do
     with {:ok, metadata} <- decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata) do
-      count = if batch_count_present?(binary), do: metadata.num_messages_in_batch, else: 0
-      {:ok, %{metadata | num_messages_in_batch: count}}
+      # Only the proto2 default leaves it ambiguous whether the field was on the wire.
+      if metadata.num_messages_in_batch == 1 and not batch_count_present?(binary) do
+        {:ok, %{metadata | num_messages_in_batch: 0}}
+      else
+        {:ok, metadata}
+      end
     end
   end
 
