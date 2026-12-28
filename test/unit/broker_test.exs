@@ -157,6 +157,20 @@ defmodule Pulsar.BrokerTest do
     assert log =~ "Failed to send frame"
   end
 
+  test "a connection killed during producer creation propagates the exit" do
+    connection =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", _from, {:send_request, _id, _frame}} -> Process.exit(self(), :kill)
+        end
+      end)
+
+    command = %Proto.CommandProducer{topic: "persistent://public/default/orders", producer_id: 1}
+    reason = catch_exit(Broker.send_request(connection, command))
+    assert {:killed, _call} = reason
+    refute Pulsar.Backoff.retryable?({:resolver_failed, :exit, reason})
+  end
+
   test "answers a request by the id its sender wrote into it" do
     {client, server} = socket_pair()
     test = self()
