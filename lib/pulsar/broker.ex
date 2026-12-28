@@ -239,6 +239,8 @@ defmodule Pulsar.Broker do
           {:ok, map()} | {:error, term()}
   def lookup_topic(broker, topic, authoritative \\ false, timeout \\ 5_000) do
     send_request(broker, %Binary.CommandLookupTopic{topic: topic, authoritative: authoritative}, timeout)
+  catch
+    :exit, {:killed, {:gen_statem, :call, _args}} -> {:error, :disconnected}
   end
 
   @doc """

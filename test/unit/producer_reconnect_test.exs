@@ -11,6 +11,7 @@ defmodule Pulsar.Producer.ReconnectTest do
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.ProducerState
+  alias Pulsar.Test.Support.Utils
 
   # These tests run the worker in the test process, so an event from another process is another test's.
   def forward(_event, _measurements, metadata, pid) do
@@ -238,6 +239,33 @@ defmodule Pulsar.Producer.ReconnectTest do
   end
 
   describe "while registering again" do
+    test "keeps a pending send when the connection is killed during topic lookup", ctx do
+      {from, state} = send_message(ctx.state, "pending")
+      [%{metadata: %{sequence_id: id}}] = published()
+      state = disconnect(%{state | client: ctx.test, connection_slot: 0}, ctx.broker)
+
+      connection = BrokerStub.serve(ctx.test, self(), [])
+      Utils.report_lookups(client: ctx.test, success: false)
+      :sys.suspend(connection)
+      :erlang.trace(connection, true, [:receive])
+
+      attempt =
+        Task.async(fn ->
+          assert {:noreply, state} = Worker.handle_continue(:register_producer, state)
+          assert_receive {:retry_register, _wait}, 1_000
+          state
+        end)
+
+      assert_receive {:trace, ^connection, :receive, {:"$gen_call", _, {:send_request, _, _}}}
+      Process.exit(connection, :kill)
+
+      assert_receive {:lookup, pid} when pid == attempt.pid
+      state = attempt |> Task.await() |> registered(ctx.broker)
+      assert [%{payload: "pending", metadata: %{sequence_id: ^id}}] = published()
+      receipt(state, id)
+      assert_replied(from, {:ok, message_id()})
+    end
+
     test "takes sends and holds them, then sends everything again in order", ctx do
       {first, state} = send_message(ctx.state, "before")
       assert [%{payload: "before"}] = published()
