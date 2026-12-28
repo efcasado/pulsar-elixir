@@ -131,10 +131,23 @@ defmodule Pulsar.Protocol do
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
   # protocol, until elixir-protobuf/protobuf#449 is released.
   defp encode_base_command(%module{} = command) do
-    encoded = module.encode(command)
+    encoded = encode_command(command)
 
     <<Map.fetch!(@envelope_by_module, module)::binary, varint(byte_size(encoded))::binary, encoded::binary>>
   end
+
+  @max_uint64 0xFFFFFFFFFFFFFFFF
+
+  defp encode_command(%Binary.CommandSend{producer_id: producer, sequence_id: id} = command)
+       when producer in 0..@max_uint64 and id in 0..@max_uint64 do
+    if command === %Binary.CommandSend{producer_id: producer, sequence_id: id} do
+      <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary>>
+    else
+      Binary.CommandSend.encode(command)
+    end
+  end
+
+  defp encode_command(%module{} = command), do: module.encode(command)
 
   # SingleMessageMetadata.encode/1 produces the same bytes, but checks every field, until
   # elixir-protobuf/protobuf#449 is released.
@@ -176,6 +189,27 @@ defmodule Pulsar.Protocol do
     checksummed = [<<byte_size(metadata)::32>>, metadata, payload]
 
     [<<@magic_crc32c::16, :crc32cer.nif_iolist(checksummed)::32>>, checksummed]
+  end
+
+  # With no event time the worker sets nil, and a broker with no schema returns empty bytes.
+  # Unlike the default event time, those bytes still need a field on the wire.
+  @plain_metadata %Binary.MessageMetadata{event_time: nil, schema_version: ""}
+  @empty_schema_version <<0x82, 1, 0>>
+
+  defp encode_message_metadata(
+         %Binary.MessageMetadata{producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size} =
+           metadata,
+         false
+       )
+       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF do
+    plain = %{@plain_metadata | producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size}
+
+    if metadata === plain and String.valid?(name) do
+      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
+        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @empty_schema_version>>
+    else
+      Binary.MessageMetadata.encode(metadata)
+    end
   end
 
   defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true) do
