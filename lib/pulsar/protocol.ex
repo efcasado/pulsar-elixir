@@ -395,7 +395,32 @@ defmodule Pulsar.Protocol do
   defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  defp decode_command(binary) do
+  @receipt_header Map.fetch!(@envelope_by_module, Binary.CommandSendReceipt)
+  # Pulsar sends -1 as an unsigned varint for an unbatched send's highest_sequence_id.
+  @unset_highest :binary.copy(<<0xFF>>, 9) <> <<1>>
+
+  defp decode_command(<<@receipt_header, size, body::binary-size(size)>> = binary) when size < 128 do
+    with <<1::5, 0::3, rest::binary>> <- body,
+         {producer, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
+         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, @unset_highest>>} <- read_varint(rest, 0, 0),
+         <<1::5, 0::3, rest::binary>> <- id,
+         {ledger, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
+         {entry, <<>>} <- read_varint(rest, 0, 0) do
+      {:ok,
+       %Binary.CommandSendReceipt{
+         producer_id: producer,
+         sequence_id: sequence,
+         message_id: %Binary.MessageIdData{ledgerId: ledger, entryId: entry},
+         highest_sequence_id: @max_uint64
+       }}
+    else
+      _other -> decode_base_command(binary)
+    end
+  end
+
+  defp decode_command(binary), do: decode_base_command(binary)
+
+  defp decode_base_command(binary) do
     with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
          do: command_from_type(base_command)
   end
