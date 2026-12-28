@@ -518,6 +518,38 @@ defmodule Pulsar.Consumer.WorkerTest do
       refute_received {:handled, _message}
     end
 
+    test "rejects the whole entry when the last message has malformed metadata or a truncated payload" do
+      malformed_metadata = <<1::32, 0xFF>>
+      second = batch_payload(["second"])
+      truncated_payload = binary_part(second, 0, byte_size(second) - 1)
+
+      for last <- [malformed_metadata, truncated_payload] do
+        payload = batch_payload(["first"]) <> last
+        delivery = delivery(:NONE, payload, num_messages_in_batch: 2)
+
+        assert {:noreply, _state} = Worker.handle_info(delivery, reporting_state())
+        assert_received {:invalid, %{validation_error: :batch_deserialization_failed, payload: ^payload}}
+        refute_received {:invalid, _message}
+        refute_received {:handled, _message}
+      end
+    end
+
+    test "rejects a corrupt redelivery without acknowledging the skipped index separately" do
+      batch = batch_payload(["first", "second"])
+      payload = binary_part(batch, 0, byte_size(batch) - 1)
+      {:broker_message, {command, rest}} = delivery(:NONE, payload, num_messages_in_batch: 2)
+      redelivery = {:broker_message, {%{command | ack_set: [0b10]}, rest}}
+      state = %{reporting_state() | acks: Ack.new(batch_index_ack_enabled: true)}
+
+      assert {:noreply, state} = Worker.handle_info(redelivery, state)
+      assert state.flow_outstanding_permits == 99
+      assert_received {:invalid, %{validation_error: :batch_deserialization_failed}}
+      refute_received {:invalid, _}
+      refute_received {:handled, _}
+      assert sent_ack().validation_error == :BatchDeSerializeError
+      refute_received {:"$gen_cast", {:send_frame, _}}
+    end
+
     test "rejects trailing bytes after the advertised batch" do
       payload = batch_payload(["first", "second"]) <> "trailing"
       delivery = delivery(:NONE, payload, num_messages_in_batch: 2)

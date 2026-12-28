@@ -91,7 +91,8 @@ defmodule Pulsar.Consumer.Decoder do
 
   defp decode_entry(decoder, {:ok, {command, metadata, payload, broker_metadata}}) do
     {msgs, skipped_ids} = build_messages_from_entry(command, metadata, payload, broker_metadata, decoder)
-    count = length(skipped_ids) + Enum.sum(Enum.map(msgs, &Pulsar.Message.num_broker_messages/1))
+    # Even a batch delivered as one invalid message spent the whole batch's permits.
+    count = max(metadata.num_messages_in_batch, 1)
     {msgs, skipped_ids, entry_permits(command, count), decoder.chunks}
   end
 
@@ -276,60 +277,6 @@ defmodule Pulsar.Consumer.Decoder do
     {:error, {:uncompressed_size_mismatch, expected: size, actual: byte_size(payload)}}
   end
 
-  # A partly acknowledged entry is redelivered whole, carrying a set of what is still owed, and a
-  # compacted topic leaves entries holding messages compaction has replaced. Neither is delivered,
-  # and both still count towards their entry, so they come back to be counted off.
-  defp build_messages_from_unwrapped(command, metadata, broker_metadata, unwrapped_messages) do
-    # Preserve the broker's batch-index state on each unwrapped id. A later cumulative ack uses
-    # it as its starting point instead of making previously acknowledged messages outstanding.
-    base_message_id = %{command.message_id | ack_set: command.ack_set}
-    batch_size = length(unwrapped_messages)
-    outstanding = Ack.outstanding(command.ack_set)
-
-    {delivered, skipped} =
-      unwrapped_messages
-      |> Enum.with_index()
-      |> Enum.split_with(fn {{single_metadata, _payload}, index} ->
-        deliverable?(single_metadata, outstanding, index)
-      end)
-
-    messages =
-      Enum.map(delivered, fn {{single_metadata, payload}, index} ->
-        %Pulsar.Message{
-          payload: payload,
-          message_id: unwrapped_message_id(base_message_id, single_metadata, index, batch_size),
-          chunk_metadata: nil,
-          raw: %{
-            command: command,
-            metadata: metadata,
-            single_metadata: single_metadata,
-            broker_metadata: broker_metadata
-          }
-        }
-      end)
-
-    skipped_ids =
-      Enum.map(skipped, fn {{single_metadata, _payload}, index} ->
-        unwrapped_message_id(base_message_id, single_metadata, index, batch_size)
-      end)
-
-    {messages, skipped_ids}
-  end
-
-  # The width travels on the id so a deferred ack, arriving with nothing else, can still tell
-  # when its entry is complete.
-  defp unwrapped_message_id(base_message_id, nil, _index, _batch_size), do: base_message_id
-
-  defp unwrapped_message_id(base_message_id, _single_metadata, index, batch_size) do
-    %{base_message_id | batch_index: index, batch_size: batch_size}
-  end
-
-  # A delivery with no batch framing is one message, whatever set the entry arrived with.
-  defp deliverable?(nil, _outstanding, _index), do: true
-
-  defp deliverable?(%Binary.SingleMessageMetadata{compacted_out: true}, _outstanding, _index), do: false
-  defp deliverable?(_metadata, outstanding, index), do: Ack.deliverable?(outstanding, index)
-
   @spec wire_validation_error(Pulsar.Message.t()) :: atom() | nil
   def wire_validation_error(%Pulsar.Message{validation_error: error}), do: @wire_validation_errors[error]
 
@@ -348,11 +295,11 @@ defmodule Pulsar.Consumer.Decoder do
   defp build_messages_from_entry(command, metadata, payload, broker_metadata, decoder) do
     case maybe_uncompress(metadata, payload) do
       {:ok, uncompressed} ->
-        case unwrap_messages(metadata, uncompressed) do
-          {:ok, unwrapped} ->
-            build_messages_from_unwrapped(command, metadata, broker_metadata, unwrapped)
+        case unwrap_messages(command, metadata, broker_metadata, uncompressed) do
+          {_messages, _skipped} = result ->
+            result
 
-          {:error, :batch_deserialization_failed} ->
+          :error ->
             report_invalid_message(decoder.metadata.(), :batch_deserialization_failed)
 
             {[
@@ -442,29 +389,49 @@ defmodule Pulsar.Consumer.Decoder do
     }
   end
 
-  defp unwrap_messages(%Binary.MessageMetadata{num_messages_in_batch: count}, payload)
-       when is_integer(count) and count > 0, do: parse_batch_messages(payload, count, [])
+  defp unwrap_messages(command, metadata, broker_metadata, payload) do
+    # A cumulative ack starts from the broker's set of outstanding batch indexes.
+    id = %{command.message_id | ack_set: command.ack_set}
+    raw = %{command: command, metadata: metadata, single_metadata: nil, broker_metadata: broker_metadata}
+    count = metadata.num_messages_in_batch
 
-  defp unwrap_messages(%Binary.MessageMetadata{}, payload), do: {:ok, [{nil, payload}]}
-
-  defp parse_batch_messages(<<>>, 0, acc), do: {:ok, Enum.reverse(acc)}
-  defp parse_batch_messages(_trailing, 0, _acc), do: {:error, :batch_deserialization_failed}
-
-  defp parse_batch_messages(<<metadata_size::32, metadata::bytes-size(metadata_size), data::binary>>, count, acc) do
-    single_metadata = Protocol.decode_single_message_metadata(metadata)
-
-    payload_size = single_metadata.payload_size
-
-    <<payload::bytes-size(^payload_size), rest::binary>> = data
-
-    message = {single_metadata, payload}
-
-    parse_batch_messages(rest, count - 1, [message | acc])
-  rescue
-    _ -> {:error, :batch_deserialization_failed}
+    if count > 0 do
+      batch = %{id: %{id | batch_size: count}, raw: raw, outstanding: Ack.outstanding(command.ack_set)}
+      parse_batch_messages(payload, batch, 0, [], [])
+    else
+      {[%Pulsar.Message{payload: payload, message_id: id, raw: raw}], []}
+    end
   end
 
-  defp parse_batch_messages(_payload, _count, _acc), do: {:error, :batch_deserialization_failed}
+  defp parse_batch_messages(<<>>, %{id: %{batch_size: count}}, count, messages, skipped),
+    do: {Enum.reverse(messages), Enum.reverse(skipped)}
+
+  # Redelivery includes already acknowledged messages, and compaction leaves holes. Both still
+  # count towards the entry, so keep their ids and the original indexes of the messages we deliver.
+  defp parse_batch_messages(<<size::32, metadata::bytes-size(size), data::binary>>, batch, index, messages, skipped)
+       when index < batch.id.batch_size do
+    with %{payload_size: payload_size} = single <- decode_single_metadata(metadata),
+         <<payload::bytes-size(^payload_size), rest::binary>> <- data do
+      id = %{batch.id | batch_index: index}
+
+      if single.compacted_out or not Ack.deliverable?(batch.outstanding, index) do
+        parse_batch_messages(rest, batch, index + 1, messages, [id | skipped])
+      else
+        message = %Pulsar.Message{payload: payload, message_id: id, raw: %{batch.raw | single_metadata: single}}
+        parse_batch_messages(rest, batch, index + 1, [message | messages], skipped)
+      end
+    else
+      _ -> :error
+    end
+  end
+
+  defp parse_batch_messages(_payload, _batch, _index, _messages, _skipped), do: :error
+
+  defp decode_single_metadata(metadata) do
+    Protocol.decode_single_message_metadata(metadata)
+  rescue
+    _ -> :error
+  end
 
   defp complete_chunked_message(decoder, ctx, num_chunks) do
     {assembled, metadata} = ChunkedMessageContext.assemble(ctx)

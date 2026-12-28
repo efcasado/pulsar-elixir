@@ -455,9 +455,13 @@ defmodule Pulsar.Consumer.Worker do
     |> Map.merge(%{dead_letter_topic: state.dead_letter.topic, redelivery_count: redelivery_count})
   end
 
-  defp process_messages_normally(state, messages) when is_list(messages) do
+  defp process_messages_normally(state, messages) do
     {outcome, new_state, acked_ids, nacked_ids} =
-      Enum.reduce_while(messages, {:continue, state, [], []}, &process_single_message/2)
+      if fresh_batch?(messages, state.acks) do
+        process_batch(messages, state, state.callback_state, [])
+      else
+        process_messages(messages, state, [], [])
+      end
 
     if nacked_ids != [] do
       :telemetry.execute(
@@ -571,8 +575,27 @@ defmodule Pulsar.Consumer.Worker do
     end
   end
 
-  defp process_single_message(%Pulsar.Message{} = message, {:continue, state, acked_ids, nacked_ids}) do
-    result = Dispatch.message(state, message)
+  defp fresh_batch?([%{message_id: id}, _ | _], acks), do: Ack.awaits_batch?(acks, id)
+  defp fresh_batch?(_messages, _acks), do: false
+
+  # A malformed batch arrives as one invalid message. With multiple messages, only the
+  # callback state changes until a callback does something other than acknowledge.
+  defp process_batch([], state, callback_state, ids), do: {:continue, %{state | callback_state: callback_state}, ids, []}
+
+  defp process_batch([message | rest] = messages, state, callback_state, ids) do
+    case state.callback_module.handle_message(message, callback_state) do
+      {:ok, next} -> process_batch(rest, state, next, [message.message_id | ids])
+      result -> process_result(result, messages, state, ids, [])
+    end
+  end
+
+  defp process_messages([], state, acked_ids, nacked_ids), do: {:continue, state, acked_ids, nacked_ids}
+
+  defp process_messages([message | _] = messages, state, acked_ids, nacked_ids) do
+    process_result(Dispatch.message(state, message), messages, state, acked_ids, nacked_ids)
+  end
+
+  defp process_result(result, [message | rest], state, acked_ids, nacked_ids) do
     message_ids_list = List.wrap(message.message_id)
 
     case result do
@@ -582,17 +605,17 @@ defmodule Pulsar.Consumer.Worker do
         cond do
           not Pulsar.Message.valid?(message) ->
             state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
-            {:cont, {:continue, state, acked_ids, nacked_ids}}
+            process_messages(rest, state, acked_ids, nacked_ids)
 
           Ack.awaits_batch?(state.acks, message.message_id) ->
-            {:cont, {:continue, state, [message.message_id | acked_ids], nacked_ids}}
+            process_messages(rest, state, [message.message_id | acked_ids], nacked_ids)
 
           true ->
-            {:cont, {:continue, buffer_acks(state, message_ids_list), acked_ids, nacked_ids}}
+            process_messages(rest, buffer_acks(state, message_ids_list), acked_ids, nacked_ids)
         end
 
       {:noreply, new_callback_state} ->
-        {:cont, {:continue, %{state | callback_state: new_callback_state}, acked_ids, nacked_ids}}
+        process_messages(rest, %{state | callback_state: new_callback_state}, acked_ids, nacked_ids)
 
       {:error, reason, new_callback_state} ->
         redelivery_count = Pulsar.Message.redelivery_count(message)
@@ -601,14 +624,14 @@ defmodule Pulsar.Consumer.Worker do
           "Message processing failed: #{inspect(reason)}, tracking for redelivery (count: #{redelivery_count})"
         )
 
-        {:cont, {:continue, %{state | callback_state: new_callback_state}, acked_ids, message_ids_list ++ nacked_ids}}
+        process_messages(rest, %{state | callback_state: new_callback_state}, acked_ids, message_ids_list ++ nacked_ids)
 
       {:stop, reason, new_callback_state} ->
         # Do not force an entry-level ack for a partial batch: that would also acknowledge the
         # unread suffix. The normal ledger sends the prefix only when batch-index acks are enabled.
         state = buffer_batch(state, acked_ids)
         state = ack_now(state, message_ids_list, Decoder.wire_validation_error(message))
-        {:halt, {{:stop, reason}, %{state | callback_state: new_callback_state}, [], nacked_ids}}
+        {{:stop, reason}, %{state | callback_state: new_callback_state}, [], nacked_ids}
     end
   end
 
