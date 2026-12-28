@@ -25,6 +25,8 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       case Map.get(answers, message.payload, :ack) do
         :ack -> {:ok, answers}
+        {:ack, next} -> {:ok, next}
+        {:defer, next} -> {:noreply, next}
         :defer -> {:noreply, answers}
         :nack -> {:error, :rejected, answers}
         :raise -> raise "boom"
@@ -556,6 +558,30 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   describe "acking a batched message" do
+    test "passes the last successful callback's state to the next delivery" do
+      after_b = %{"c" => {:stop, :normal}}
+      after_a = %{"b" => {:ack, after_b}}
+      state = deliver(worker_state(%{"a" => {:ack, after_a}}), ["a", "b"])
+      assert [%{message_id: [%{batch_index: -1}]}] = acks()
+
+      assert {:stop, :normal, _state} = deliver_result(state, ["c", "d"])
+      assert delivered_payloads() == ["a", "b", "c"]
+    end
+
+    test "passes callback state through a deferred message and on to the next delivery" do
+      after_c = %{"d" => {:stop, :normal}}
+      after_b = %{"c" => {:ack, after_c}}
+      after_a = %{"b" => {:defer, after_b}}
+      answers = %{"a" => {:ack, after_a}}
+      state = deliver(worker_state(answers), ["a", "b", "c"])
+      assert [] == acks()
+
+      {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
+      assert [%{message_id: [%{batch_index: -1}]}] = acks()
+      assert {:stop, :normal, _state} = deliver_result(state, ["d", "e"])
+      assert delivered_payloads() == ["a", "b", "c", "d"]
+    end
+
     test "a normal callback stop records its message and halts the rest of the batch" do
       answers = %{"b" => {:stop, :normal}}
       assert {:stop, :normal, state} = deliver_result(worker_state(answers), ["a", "b", "c"])
@@ -960,6 +986,16 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [ack] = acks()
       assert [%{batch_index: -1}] = ack.message_id
       assert state.acks.acked == %{}
+    end
+
+    test "waits for a deferred message when another index was acknowledged before redelivery" do
+      state = deliver(worker_state(%{"b" => :defer}), ["a", "b", "c"], ack_set: [0b110])
+
+      assert delivered_payloads() == ["b", "c"]
+      assert [] == acks()
+
+      assert {:reply, :ok, _state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
+      assert [%{message_id: [%{batch_index: -1}]}] = acks()
     end
 
     test "keeps its full width under batch index acking, so it can still complete" do
