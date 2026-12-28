@@ -182,6 +182,43 @@ defmodule Pulsar.ProtocolTest do
       assert {:invalid, ^command, <<>>, :malformed_frame} = Protocol.decode(Protocol.encode(command))
     end
 
+    test "keeps the broker's sequence numbers and message id in send receipts" do
+      max = 0xFFFFFFFFFFFFFFFF
+      id = %Binary.MessageIdData{ledgerId: 16_384, entryId: 128}
+
+      for sequence <- [0, 127, 128, 16_384, max],
+          highest <- [0, sequence + 1, max],
+          highest <= max,
+          message_id <- [id, %{id | partition: 2}, %{id | ledgerId: max, entryId: max}] do
+        receipt = %Binary.CommandSendReceipt{
+          producer_id: 300,
+          sequence_id: sequence,
+          highest_sequence_id: highest,
+          message_id: message_id
+        }
+
+        frame = frame_base_command(%BaseCommand{type: :SEND_RECEIPT, send_receipt: receipt})
+        assert Protocol.decode(frame) == {:ok, receipt}
+      end
+    end
+
+    test "rejects a send receipt with a truncated message id" do
+      receipt = %Binary.CommandSendReceipt{
+        producer_id: 1,
+        sequence_id: 2,
+        highest_sequence_id: 0xFFFFFFFFFFFFFFFF,
+        message_id: %Binary.MessageIdData{ledgerId: 3, entryId: 4}
+      }
+
+      encoded = BaseCommand.encode(%BaseCommand{type: :SEND_RECEIPT, send_receipt: receipt})
+      <<prefix::binary-size(9), 4, 8, 3, 16, 4, rest::binary>> = encoded
+
+      for {length, entry} <- [{3, 4}, {4, 0x80}] do
+        frame = command_only_frame(<<prefix::binary, length, 8, 3, 16, entry, rest::binary>>)
+        assert Protocol.decode(frame) == {:error, :malformed_command}
+      end
+    end
+
     test "decodes a broker-sent command frame" do
       success = %Binary.CommandSuccess{request_id: 42}
       frame = frame_base_command(%BaseCommand{type: :SUCCESS, success: success})
