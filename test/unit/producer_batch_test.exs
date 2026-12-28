@@ -87,8 +87,8 @@ defmodule Pulsar.Producer.BatchTest do
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 1
-      assert state.batched == 1
-      assert state.batch_bytes == 60
+      assert state.batch.count == 1
+      assert state.batch.bytes == 60
     end
 
     test "are flushed once they reach :batch_max_bytes", %{state: state} do
@@ -98,7 +98,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 2
-      assert state.batch == [] and state.batch_bytes == 0
+      assert state.batch.messages == [] and state.batch.bytes == 0
     end
 
     test "take a message larger than :batch_max_bytes on its own, as a batch of one", %{state: state} do
@@ -106,7 +106,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       assert [entry] = published()
       assert entry.metadata.num_messages_in_batch == 1
-      assert state.batch == []
+      assert state.batch.messages == []
     end
 
     test "are counted as payload, whatever the keys and properties", %{state: state} do
@@ -114,7 +114,7 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} = send_message(%{state | batch_max_bytes: 100}, @payload_of_60_bytes, opts)
 
       assert published() == []
-      assert state.batch_bytes == 60
+      assert state.batch.bytes == 60
     end
 
     test "count only what is left after a message times out", %{state: state} do
@@ -122,12 +122,14 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} = send_message(state, @payload_of_60_bytes, [])
       {:noreply, state} = send_message(state, "short", [])
 
-      [{short, short_from}, {old, old_from}] = state.batch
+      [{short, short_from}, {old, old_from}] = state.batch.messages
       taken_at = old.taken_at - 2_000
       batch = [{short, short_from}, {%{old | taken_at: taken_at}, old_from}]
-      {:noreply, state} = Worker.handle_info(:expire_sends, %{state | batch: batch, batch_started_at: taken_at})
 
-      assert state.batch_bytes == 5
+      {:noreply, state} =
+        Worker.handle_info(:expire_sends, put_in(state.batch, %{state.batch | messages: batch, started_at: taken_at}))
+
+      assert state.batch.bytes == 5
     end
   end
 
@@ -262,7 +264,7 @@ defmodule Pulsar.Producer.BatchTest do
           Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
         )
 
-      assert state.batch_started_at == taken_at
+      assert state.batch.started_at == taken_at
     end
   end
 
@@ -413,7 +415,7 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} = send_message(state, "a", properties: %{"k" => "v"})
 
       assert [] == published()
-      assert state.batched == 1
+      assert state.batch.count == 1
     end
   end
 

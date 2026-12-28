@@ -216,7 +216,7 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       [producer] = Topology.workers(producer_pid)
       state = :sys.get_state(producer)
       assert state.phase == :ready
-      assert state.batch == []
+      assert state.batch.messages == []
 
       refute_batch_published(state.producer_name)
     end
@@ -295,7 +295,7 @@ defmodule Pulsar.Integration.Producer.BatchTest do
 
       # Sent from this process, so the state call is handled after both casts. Both are queued
       # before the delayed one arrives, making it the send that flushes them.
-      assert :sys.get_state(producer).batched == 2
+      assert :sys.get_state(producer).batch.count == 2
 
       assert {:ok, _message_id} = Pulsar.Producer.send(producer_pid, "delayed-1", deliver_at_time: deliver_at)
 

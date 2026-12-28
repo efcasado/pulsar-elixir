@@ -36,6 +36,9 @@ defmodule Pulsar.Producer.Worker do
   # it, and proto2 rejects a nil on a required field.
   @blank_metadata %Binary.MessageMetadata{sequence_id: 0}
 
+  # Every message of a batch changes these, which costs less in a small map than in the state.
+  @empty_batch %{messages: [], count: 0, bytes: 0, started_at: nil}
+
   defstruct [
     :client,
     :topic,
@@ -78,10 +81,7 @@ defmodule Pulsar.Producer.Worker do
     :max_message_size,
     :broker_max_message_size,
     :batch_enabled,
-    {:batch, []},
-    {:batched, 0},
-    {:batch_bytes, 0},
-    :batch_started_at,
+    {:batch, @empty_batch},
     :batch_size,
     :batch_max_bytes,
     :batch_builder,
@@ -99,6 +99,14 @@ defmodule Pulsar.Producer.Worker do
   ]
 
   @type phase :: :starting | :ready | :reconnecting | :sealed | {:fenced, {:ProducerFenced, String.t()}}
+
+  @type batch :: %{
+          # Newest first.
+          messages: Batch.t(),
+          count: non_neg_integer(),
+          bytes: non_neg_integer(),
+          started_at: integer() | nil
+        }
 
   @type t :: %__MODULE__{
           topic: String.t(),
@@ -130,11 +138,7 @@ defmodule Pulsar.Producer.Worker do
           max_message_size: non_neg_integer(),
           broker_max_message_size: pos_integer() | nil,
           batch_enabled: boolean(),
-          # Newest first.
-          batch: Batch.t(),
-          batched: non_neg_integer(),
-          batch_bytes: non_neg_integer(),
-          batch_started_at: integer() | nil,
+          batch: batch(),
           batch_size: non_neg_integer(),
           batch_max_bytes: pos_integer() | false,
           batch_builder: :default | :key_based,
@@ -429,17 +433,18 @@ defmodule Pulsar.Producer.Worker do
 
     state = if room_for?(state, message.size), do: state, else: do_flush_batch(state)
 
-    state = %{
-      state
-      | batch: [{message, from} | state.batch],
-        batched: state.batched + 1,
-        batch_bytes: state.batch_bytes + message.size,
-        # Each message keeps the time it was taken, which for one a router took a while ago is
-        # older than the rest. The batch's clock is its oldest, to schedule the timer by.
-        batch_started_at: min(state.batch_started_at || taken_at, taken_at)
+    batch = %{
+      messages: [{message, from} | state.batch.messages],
+      count: state.batch.count + 1,
+      bytes: state.batch.bytes + message.size,
+      # Each message keeps the time it was taken, which for one a router took a while ago is
+      # older than the rest. The batch's clock is its oldest, to schedule the timer by.
+      started_at: min(state.batch.started_at || taken_at, taken_at)
     }
 
-    if state.batched >= state.batch_size or state.batch_bytes >= batch_byte_limit(state) do
+    state = %{state | batch: batch}
+
+    if batch.count >= state.batch_size or batch.bytes >= batch_byte_limit(state) do
       do_flush_batch(state)
     else
       maybe_schedule_send_timeout(state)
@@ -448,8 +453,8 @@ defmodule Pulsar.Producer.Worker do
 
   # An empty batch takes any message, as the Java client's does: one too large for the bound on
   # its own is published as a batch of one.
-  defp room_for?(%__MODULE__{batch: []}, _size), do: true
-  defp room_for?(state, size), do: state.batch_bytes + size <= batch_byte_limit(state)
+  defp room_for?(%__MODULE__{batch: %{messages: []}}, _size), do: true
+  defp room_for?(state, size), do: state.batch.bytes + size <= batch_byte_limit(state)
 
   # :batch_max_bytes, in payload bytes counted uncompressed, as the Java client counts them, or the
   # broker's limit without it. Compression and an entry's own framing are only known once it is
@@ -709,7 +714,7 @@ defmodule Pulsar.Producer.Worker do
 
   @impl true
   def terminate(reason, state) do
-    for {_message, from} <- state.batch, do: GenServer.reply(from, {:error, :producer_terminated})
+    for {_message, from} <- state.batch.messages, do: GenServer.reply(from, {:error, :producer_terminated})
 
     # CloseProducer is sent by the broker's DOWN handler
     Logger.debug("Producer #{inspect(state.producer_name)} terminating: #{inspect(reason)}")
@@ -948,18 +953,18 @@ defmodule Pulsar.Producer.Worker do
   defp resend(_entry, acc), do: acc
 
   defp fail_pending(state, reason) do
-    batched = for {_message, from} <- state.batch, do: from
+    batched = for {_message, from} <- state.batch.messages, do: from
     waiting = for {_payload, _opts, from, _taken_at} <- Enum.reverse(state.waiting), do: from
     callers = Pending.callers(state.pending_frames) ++ batched ++ waiting
 
     answer(clear_batch(%{state | pending_frames: %{}, waiting: []}), callers, {:error, reason})
   end
 
-  defp do_flush_batch(%{batch: []} = state), do: state
+  defp do_flush_batch(%{batch: %{messages: []}} = state), do: state
   defp do_flush_batch(%{phase: :reconnecting} = state), do: state
 
   defp do_flush_batch(state) do
-    state.batch
+    state.batch.messages
     |> Enum.reverse()
     |> Batch.entries(builder(state))
     |> Enum.reduce(state, &publish_batch/2)
@@ -968,7 +973,7 @@ defmodule Pulsar.Producer.Worker do
     |> clear_batch()
   end
 
-  defp clear_batch(state), do: %{state | batch: [], batched: 0, batch_bytes: 0, batch_started_at: nil}
+  defp clear_batch(state), do: %{state | batch: @empty_batch}
 
   defp builder(%__MODULE__{segment: segment} = state) when is_integer(segment),
     do: {:entry_buckets, state.entry_bucket_splits}
@@ -1084,7 +1089,7 @@ defmodule Pulsar.Producer.Worker do
   defp oldest_send(%__MODULE__{} = state) do
     taken_ats = for {_payload, _opts, _from, taken_at} <- state.waiting, do: taken_at
 
-    [Pending.oldest(state.pending_frames), state.batch_started_at | taken_ats]
+    [Pending.oldest(state.pending_frames), state.batch.started_at | taken_ats]
     |> Enum.reject(&is_nil/1)
     |> Enum.min(fn -> nil end)
   end
@@ -1123,27 +1128,24 @@ defmodule Pulsar.Producer.Worker do
 
   defp now, do: System.monotonic_time(:millisecond)
 
-  defp expire_due_batch(%__MODULE__{batch_started_at: nil} = state, _cutoff), do: state
+  defp expire_due_batch(%__MODULE__{batch: %{started_at: nil}} = state, _cutoff), do: state
 
-  defp expire_due_batch(%__MODULE__{batch_started_at: started_at} = state, cutoff) when started_at > cutoff, do: state
+  defp expire_due_batch(%__MODULE__{batch: %{started_at: started_at}} = state, cutoff) when started_at > cutoff, do: state
 
   defp expire_due_batch(%__MODULE__{} = state, cutoff) do
-    {due, waiting} = Enum.split_with(state.batch, fn {message, _from} -> message.taken_at <= cutoff end)
+    {due, waiting} = Enum.split_with(state.batch.messages, fn {message, _from} -> message.taken_at <= cutoff end)
     callers = Enum.map(due, fn {_message, from} -> from end)
     report_batch_timeout(length(callers), state)
     started_at = waiting |> Enum.map(fn {message, _from} -> message.taken_at end) |> Enum.min(fn -> nil end)
 
-    answer(
-      %{
-        state
-        | batch: waiting,
-          batched: length(waiting),
-          batch_bytes: Enum.sum_by(waiting, fn {message, _from} -> message.size end),
-          batch_started_at: started_at
-      },
-      callers,
-      {:error, :send_timeout}
-    )
+    batch = %{
+      messages: waiting,
+      count: length(waiting),
+      bytes: Enum.sum_by(waiting, fn {message, _from} -> message.size end),
+      started_at: started_at
+    }
+
+    answer(%{state | batch: batch}, callers, {:error, :send_timeout})
   end
 
   defp expire_send(sequence_id, state) do

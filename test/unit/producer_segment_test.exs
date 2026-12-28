@@ -104,7 +104,7 @@ defmodule Pulsar.Producer.SegmentTest do
 
       state = seal(state)
 
-      assert %{batch: [], batched: 0, batch_started_at: nil, pending_messages: 0} = state
+      assert %{batch: %{messages: [], count: 0, started_at: nil}, pending_messages: 0} = state
       refute_replied(from)
     end
 
