@@ -104,6 +104,7 @@ defmodule Pulsar.Topology.Routes do
     ArgumentError -> :gone
   end
 
+  defp select(nil, _hashing_scheme, 1), do: 0
   defp select(nil, _hashing_scheme, count), do: :rand.uniform(count) - 1
   defp select(partition_key, hashing_scheme, count), do: Hash.partition(hashing_scheme, partition_key, count)
 end
