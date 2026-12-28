@@ -199,6 +199,28 @@ defmodule Pulsar.ProtocolTest do
       }
     end
 
+    test "matches protobuf's wire bytes for plain sends and sends with extra fields", ctx do
+      for id <- [0, 127, 128, 16_383, 16_384, 0xFFFFFFFFFFFFFFFF] do
+        command = %Binary.CommandSend{producer_id: id, sequence_id: id}
+
+        metadata = %{
+          ctx.metadata
+          | producer_name: String.duplicate("p", 128),
+            sequence_id: id,
+            event_time: nil,
+            uncompressed_size: byte_size(ctx.payload),
+            schema_version: ""
+        }
+
+        for send <- [command, %{command | is_chunk: true}],
+            meta <- [metadata, %{metadata | partition_key: "key"}, %{metadata | schema_version: nil}] do
+          encoded = BaseCommand.encode(%BaseCommand{type: :SEND, send: send})
+          expected = raw_message_frame(encoded, Binary.MessageMetadata.encode(meta), ctx.payload)
+          assert Protocol.encode(send, meta, ctx.payload) == expected
+        end
+      end
+    end
+
     test "lays out command, magic, checksum, metadata and payload", ctx do
       frame = Protocol.encode(ctx.command, ctx.metadata, ctx.payload)
 
