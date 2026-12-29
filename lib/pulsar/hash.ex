@@ -70,6 +70,7 @@ defmodule Pulsar.Hash do
   end
 
   defp reduce(nil, key, partitions), do: reduce(@default_scheme, key, partitions)
+  defp reduce(:murmur3_32, _key, 1), do: 0
   defp reduce(:murmur3_32, key, partitions), do: rem(murmur3_32(key), partitions)
   defp reduce(:java_string_hash, key, partitions), do: rem(java_string_hash(key), partitions)
   defp reduce(:phash2_legacy, key, partitions), do: :erlang.phash2(key, partitions)
