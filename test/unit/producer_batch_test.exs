@@ -60,6 +60,15 @@ defmodule Pulsar.Producer.BatchTest do
       assert keys_in_batch(entry.payload) == ["tenant-1", "tenant-2"]
     end
 
+    test "keeps plain messages in order when the sequence id grows by a byte", %{state: state} do
+      flush(%{state | sequence_id: 126}, [[], []])
+
+      assert [entry] = published()
+      assert entry.metadata.highest_sequence_id == 128
+      assert entry.metadata.uncompressed_size == byte_size(entry.payload)
+      assert [{%{sequence_id: 127}, "msg-0"}, {%{sequence_id: 128}, "msg-1"}] = messages_in_batch(entry.payload)
+    end
+
     test "leaves each message its own sequence id, event time and properties", %{state: state} do
       state = %{state | sequence_id: 6}
       flush(state, [[event_time: ~U[2030-01-01 00:00:00Z], properties: %{"a" => 1}], [event_time: 5]])
@@ -256,6 +265,33 @@ defmodule Pulsar.Producer.BatchTest do
       assert entry.metadata.num_messages_in_batch == 2
     end
 
+    test "answers only the callers of each bucket when receipts arrive in reverse order", %{state: state} do
+      state = %{state | batch_size: 4}
+      [a, b, c, d] = for _ <- 1..4, do: {self(), make_ref()}
+      {:noreply, state} = send_message(state, "one", [], a)
+      {:noreply, state} = send_message(state, "two", [partition_key: "hello"], b)
+      {:noreply, state} = send_message(state, "three", [], c)
+      {:noreply, state} = send_message(state, "four", [partition_key: "hello"], d)
+      assert [first, second] = published()
+      assert state.pending_messages == 4
+
+      id = %Binary.MessageIdData{ledgerId: 1, entryId: 2}
+      receipt = %Binary.CommandSendReceipt{sequence_id: second.command.sequence_id, message_id: id}
+      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      assert state.pending_messages == 2
+      assert_replied(b, {:ok, id})
+      assert_replied(d, {:ok, id})
+      refute_replied(a)
+      refute_replied(c)
+
+      id = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
+      receipt = %Binary.CommandSendReceipt{sequence_id: first.command.sequence_id, message_id: id}
+      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      assert state.pending_messages == 0
+      assert_replied(a, {:ok, id})
+      assert_replied(c, {:ok, id})
+    end
+
     test "counts a batch's deadline from the oldest send its router took", %{state: state} do
       taken_at = System.monotonic_time(:millisecond) - 5_000
 
@@ -265,6 +301,25 @@ defmodule Pulsar.Producer.BatchTest do
         )
 
       assert state.batch.started_at == taken_at
+    end
+
+    test "counts each bucket's deadline from its oldest routed send", %{state: state} do
+      now = System.monotonic_time(:millisecond)
+      sends = [{"orders-1", now}, {"a", now - 1_000}, {"tenant-42", now - 2_000}, {"key", now}]
+
+      state =
+        for {key, taken_at} <- sends, reduce: state do
+          acc ->
+            send = {:send_message, "routed", [partition_key: key], {self(), make_ref()}, taken_at, :new}
+            {:noreply, next} = Worker.handle_cast(send, acc)
+            next
+        end
+
+      assert state.batch.started_at == now - 2_000
+      {:noreply, state} = ProducerState.written(Worker.handle_info(:flush_batch, state))
+      assert [first, second] = published()
+      assert state.pending_frames[first.command.sequence_id].taken_at == now - 2_000
+      assert state.pending_frames[second.command.sequence_id].taken_at == now - 1_000
     end
   end
 

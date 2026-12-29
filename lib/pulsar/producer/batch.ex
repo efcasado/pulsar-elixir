@@ -71,7 +71,7 @@ defmodule Pulsar.Producer.Batch do
   def encode([{first, _from} | _rest] = entry, sequence_id, metadata) do
     count = length(entry)
 
-    payload = Enum.with_index(entry, fn {message, _from}, index -> encode_message(message, sequence_id + index) end)
+    payload = encode_messages(entry, sequence_id)
 
     metadata = %{
       metadata
@@ -90,18 +90,25 @@ defmodule Pulsar.Producer.Batch do
     {metadata, payload}
   end
 
-  defp encode_message(message, sequence_id) do
-    metadata =
-      Protocol.encode_single_message_metadata(%Binary.SingleMessageMetadata{
-        payload_size: message.size,
-        partition_key: message.partition_key,
-        ordering_key: message.ordering_key,
-        properties: Protocol.to_key_value_list(message.properties),
-        # Its default, as only a message with every other field at its default is encoded quickly.
-        event_time: message.event_time || 0,
-        sequence_id: sequence_id
-      })
+  defp encode_messages([], _sequence_id), do: []
 
-    [<<byte_size(metadata)::32>>, metadata, message.payload]
+  defp encode_messages([{message, _from} | rest], sequence_id) do
+    metadata = encode_metadata(message, sequence_id)
+    [<<byte_size(metadata)::32, metadata::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
+  end
+
+  defp encode_metadata(%{partition_key: nil, ordering_key: nil, properties: nil, event_time: nil, size: size}, id),
+    do: Protocol.encode_single_message_metadata(size, id)
+
+  defp encode_metadata(message, sequence_id) do
+    Protocol.encode_single_message_metadata(%Binary.SingleMessageMetadata{
+      payload_size: message.size,
+      partition_key: message.partition_key,
+      ordering_key: message.ordering_key,
+      properties: Protocol.to_key_value_list(message.properties),
+      # Its default, as only a message with every other field at its default is encoded quickly.
+      event_time: message.event_time || 0,
+      sequence_id: sequence_id
+    })
   end
 end
