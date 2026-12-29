@@ -396,6 +396,14 @@ defmodule Pulsar.ProtocolTest do
       assert metadata.num_messages_in_batch == 1
     end
 
+    test "does not mistake the batch count's tag byte in another field for the count", ctx do
+      metadata = %{ctx.metadata | producer_name: "X"}
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, metadata, ctx.payload))
+
+      assert {:ok, {_command, decoded, _payload, nil}} = Protocol.decode(frame)
+      assert decoded == %{metadata | num_messages_in_batch: 0}
+    end
+
     test "preserves a non-default batch count and the rest of the metadata", ctx do
       metadata = %{ctx.metadata | num_messages_in_batch: 100, partition_key: "key"}
       frame = IO.iodata_to_binary(Protocol.encode_batch(ctx.command, metadata, ctx.payload))
