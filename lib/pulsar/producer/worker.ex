@@ -1018,9 +1018,7 @@ defmodule Pulsar.Producer.Worker do
 
   defp too_large?(_state, _frame), do: false
 
-  defp queue_batch(encoded_frame, batch, metadata, state) do
-    {messages, callers} = Enum.unzip(batch)
-
+  defp queue_batch(encoded_frame, [{first, _from} | _] = batch, metadata, state) do
     :telemetry.execute(
       [:pulsar, :producer, :batch, :published],
       %{count: metadata.num_messages_in_batch},
@@ -1029,7 +1027,9 @@ defmodule Pulsar.Producer.Worker do
 
     # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
     # held: a batch split by bucket gives each entry its own.
-    taken_at = messages |> Enum.map(& &1.taken_at) |> Enum.min()
+    {callers, taken_at} =
+      Enum.map_reduce(batch, first.taken_at, fn {message, from}, oldest -> {from, min(message.taken_at, oldest)} end)
+
     entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
 
     # Keyed on the first id, which is the one the receipt comes back on.

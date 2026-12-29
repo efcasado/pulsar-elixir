@@ -138,12 +138,24 @@ defmodule Pulsar.Protocol do
 
   @max_uint64 0xFFFFFFFFFFFFFFFF
 
-  defp encode_command(%Binary.CommandSend{producer_id: producer, sequence_id: id} = command)
+  defp encode_command(
+         %Binary.CommandSend{producer_id: producer, sequence_id: id, num_messages: count, highest_sequence_id: last} =
+           command
+       )
        when producer in 0..@max_uint64 and id in 0..@max_uint64 do
-    if command === %Binary.CommandSend{producer_id: producer, sequence_id: id} do
-      <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary>>
-    else
-      Binary.CommandSend.encode(command)
+    plain = %Binary.CommandSend{producer_id: producer, sequence_id: id}
+
+    cond do
+      command === plain ->
+        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary>>
+
+      count in 2..0x7FFFFFFF and last in 1..@max_uint64 and
+          command === %{plain | num_messages: count, highest_sequence_id: last} ->
+        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3, varint(count)::binary, 6::5,
+          0::3, varint(last)::binary>>
+
+      true ->
+        Binary.CommandSend.encode(command)
     end
   end
 
@@ -154,12 +166,15 @@ defmodule Pulsar.Protocol do
   @spec encode_single_message_metadata(Binary.SingleMessageMetadata.t()) :: binary()
   def encode_single_message_metadata(%Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} = metadata) do
     if metadata === %Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} do
-      # Each field's number, then 0 for a varint.
-      <<3::5, 0::3, varint(size)::binary, 8::5, 0::3, varint(id)::binary>>
+      encode_single_message_metadata(size, id)
     else
       Binary.SingleMessageMetadata.encode(metadata)
     end
   end
+
+  # Each field's number, then 0 for a varint.
+  @spec encode_single_message_metadata(non_neg_integer(), non_neg_integer()) :: binary()
+  def encode_single_message_metadata(size, id), do: <<3::5, 0::3, varint(size)::binary, 8::5, 0::3, varint(id)::binary>>
 
   # Decode a payload size followed by a sequence id in one pass. Leave extra fields and
   # sizes that wrap to a negative int32 to the generated decoder.
@@ -188,6 +203,8 @@ defmodule Pulsar.Protocol do
   defp read_varint(_encoded, _shift, _n), do: :error
 
   defp varint(n) when n < 128, do: <<n>>
+  defp varint(n) when n < 16_384, do: <<1::1, n::7, n >>> 7>>
+  defp varint(n) when n < 2_097_152, do: <<1::1, n::7, 1::1, n >>> 7::7, n >>> 14>>
   defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
 
   defp message_part(message_metadata, payload, batch?) do
@@ -200,7 +217,9 @@ defmodule Pulsar.Protocol do
   # With no event time the worker sets nil, and a broker with no schema returns empty bytes.
   # Unlike the default event time, those bytes still need a field on the wire.
   @plain_metadata %Binary.MessageMetadata{event_time: nil, schema_version: ""}
-  @empty_schema_version <<0x82, 1, 0>>
+  @batch_metadata %Binary.MessageMetadata{schema_version: ""}
+  @empty_version <<0x82, 1, 0>>
+  @highest_sequence_id_tag <<0xC0, 1>>
 
   defp encode_message_metadata(
          %Binary.MessageMetadata{producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size} =
@@ -212,7 +231,7 @@ defmodule Pulsar.Protocol do
 
     if metadata === plain and String.valid?(name) do
       <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
-        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @empty_schema_version>>
+        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @empty_version>>
     else
       Binary.MessageMetadata.encode(metadata)
     end
@@ -220,6 +239,38 @@ defmodule Pulsar.Protocol do
 
   defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true) do
     Binary.MessageMetadata.encode(metadata) <> @one_message_batch_marker
+  end
+
+  defp encode_message_metadata(
+         %Binary.MessageMetadata{
+           producer_name: name,
+           sequence_id: id,
+           publish_time: time,
+           uncompressed_size: size,
+           num_messages_in_batch: count,
+           highest_sequence_id: last
+         } = metadata,
+         true
+       )
+       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF and
+              count in 2..0x7FFFFFFF and last in 1..@max_uint64 do
+    plain = %{
+      @batch_metadata
+      | producer_name: name,
+        sequence_id: id,
+        publish_time: time,
+        uncompressed_size: size,
+        num_messages_in_batch: count,
+        highest_sequence_id: last
+    }
+
+    if metadata === plain and String.valid?(name) do
+      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
+        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @num_messages_in_batch_field::5, 0::3,
+        varint(count)::binary, @empty_version, @highest_sequence_id_tag, varint(last)::binary>>
+    else
+      Binary.MessageMetadata.encode(metadata)
+    end
   end
 
   defp encode_message_metadata(metadata, _batch?), do: Binary.MessageMetadata.encode(metadata)
@@ -410,14 +461,15 @@ defmodule Pulsar.Protocol do
   defp decode_command(<<@receipt_header, size, body::binary-size(size)>> = binary) when size < 128 do
     with <<1::5, 0::3, rest::binary>> <- body,
          {producer, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
-         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, @unset>>} <- read_varint(rest, 0, 0),
+         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, highest::binary>>} <- read_varint(rest, 0, 0),
+         {last, <<>>} <- highest_sequence_id(highest),
          %Binary.MessageIdData{} = message_id <- plain_message_id(id) do
       {:ok,
        %Binary.CommandSendReceipt{
          producer_id: producer,
          sequence_id: sequence,
          message_id: message_id,
-         highest_sequence_id: @max_uint64
+         highest_sequence_id: last
        }}
     else
       _other -> decode_base_command(binary)
@@ -435,6 +487,9 @@ defmodule Pulsar.Protocol do
   end
 
   defp decode_command(binary), do: decode_base_command(binary)
+
+  defp highest_sequence_id(@unset), do: {@max_uint64, <<>>}
+  defp highest_sequence_id(bytes), do: read_varint(bytes, 0, 0)
 
   defp plain_message_id(<<1::5, 0::3, rest::binary>>) do
     with {ledger, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),

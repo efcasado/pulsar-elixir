@@ -246,6 +246,20 @@ defmodule Pulsar.ProtocolTest do
       end
     end
 
+    test "rejects an unterminated highest sequence id in a receipt" do
+      for highest <- [<<>>, <<0x80>>, :binary.copy(<<0x80>>, 10)] do
+        encoded = receipt_with_highest(highest)
+        assert Protocol.decode(command_only_frame(encoded)) == {:error, :malformed_command}
+      end
+    end
+
+    test "decodes an overflowing or repeated highest sequence id as protobuf does" do
+      for highest <- [:binary.copy(<<0xFF>>, 9) <> <<2>>, <<3, 32, 4>>] do
+        encoded = receipt_with_highest(highest)
+        assert Protocol.decode(command_only_frame(encoded)) == {:ok, BaseCommand.decode(encoded).send_receipt}
+      end
+    end
+
     test "rejects a send receipt with a truncated message id" do
       receipt = %Binary.CommandSendReceipt{
         producer_id: 1,
@@ -298,6 +312,42 @@ defmodule Pulsar.ProtocolTest do
           encoded = BaseCommand.encode(%BaseCommand{type: :SEND, send: send})
           expected = raw_message_frame(encoded, Binary.MessageMetadata.encode(meta), ctx.payload)
           assert Protocol.encode(send, meta, ctx.payload) == expected
+        end
+      end
+    end
+
+    test "matches protobuf's wire bytes for batches with and without extra fields", ctx do
+      for count <- [2, 100, 127, 128, 16_384], highest <- [count - 1, 0xFFFFFFFFFFFFFFFF] do
+        first = highest - count + 1
+
+        command = %Binary.CommandSend{
+          producer_id: 128,
+          sequence_id: first,
+          num_messages: count,
+          highest_sequence_id: highest
+        }
+
+        metadata = %{
+          ctx.metadata
+          | sequence_id: first,
+            highest_sequence_id: highest,
+            num_messages_in_batch: count,
+            uncompressed_size: byte_size(ctx.payload),
+            schema_version: ""
+        }
+
+        for send <- [command, %{command | marker: true}, %{command | highest_sequence_id: 0}],
+            meta <- [
+              metadata,
+              %{metadata | partition_key: "key"},
+              %{metadata | compression: :ZSTD},
+              %{metadata | highest_sequence_id: 0},
+              %{metadata | uncompressed_size: 0},
+              %{metadata | schema_version: nil}
+            ] do
+          encoded = BaseCommand.encode(%BaseCommand{type: :SEND, send: send})
+          expected = raw_message_frame(encoded, Binary.MessageMetadata.encode(meta), ctx.payload)
+          assert Protocol.encode_batch(send, meta, ctx.payload) == expected
         end
       end
     end
@@ -903,6 +953,11 @@ defmodule Pulsar.ProtocolTest do
     receipt = <<8, 1, 16, 2, 26, byte_size(id), id::binary, 32, unset::binary>>
 
     [<<8, 9, 74, byte_size(delivery), delivery::binary>>, <<8, 7, 58, byte_size(receipt), receipt::binary>>]
+  end
+
+  defp receipt_with_highest(highest) do
+    receipt = <<8, 1, 16, 2, 26, 4, 8, 3, 16, 4, 32, highest::binary>>
+    <<8, 7, 58, byte_size(receipt), receipt::binary>>
   end
 
   defp frame_base_command(base_command) do
