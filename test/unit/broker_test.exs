@@ -99,9 +99,9 @@ defmodule Pulsar.BrokerTest do
   test "a queued delivery does not retain a large split frame for another consumer" do
     command = %Proto.CommandMessage{consumer_id: 1, message_id: %Proto.MessageIdData{ledgerId: 1, entryId: 1}}
     metadata = %Proto.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
-    large = Protocol.encode(%{command | consumer_id: 2}, metadata, :binary.copy("x", 1_000_000))
+    large = IO.iodata_to_binary(Protocol.encode(%{command | consumer_id: 2}, metadata, :binary.copy("x", 1_000_000)))
     properties = for i <- 1..10, do: %Proto.KeyValue{key: "k#{i}", value: String.duplicate("x", 48)}
-    small = Protocol.encode(command, %{metadata | properties: properties}, "hi")
+    small = IO.iodata_to_binary(Protocol.encode(command, %{metadata | properties: properties}, "hi"))
 
     <<head::binary-size(1_000_000), tail::binary>> = large
     assert {:ok, [], buffer} = Protocol.decode_stream(<<>>, head)

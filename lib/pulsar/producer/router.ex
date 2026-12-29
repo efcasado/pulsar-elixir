@@ -28,6 +28,7 @@ defmodule Pulsar.Producer.Router do
   use GenServer
 
   alias Pulsar.Hash
+  alias Pulsar.Producer.Pending
 
   require Logger
 
@@ -78,7 +79,9 @@ defmodule Pulsar.Producer.Router do
   end
 
   def handle_cast({:route, payload, opts, from, caller}, state) do
-    send = %{from: from, caller: caller, payload: payload, opts: opts, key: opts[:partition_key], taken_at: now()}
+    taken_at = now()
+    {payload, opts} = Pending.detach_send(payload, opts)
+    send = %{from: from, caller: caller, payload: payload, opts: opts, key: opts[:partition_key], taken_at: taken_at}
     {:noreply, state |> dispatch(send, :new) |> arm_expiry()}
   end
 
@@ -325,9 +328,7 @@ defmodule Pulsar.Producer.Router do
 
   # A send just taken is the newest, so a timer already set is aimed at an older one, or fires
   # early and is set again. Only the first send held needs one.
-  defp arm_expiry(%__MODULE__{timer: nil, held_count: count, send_timeout: timeout} = state)
-       when count > 0 and is_integer(timeout), do: %{state | timer: Process.send_after(self(), :expire, timeout)}
-
+  defp arm_expiry(%__MODULE__{timer: nil} = state), do: schedule_expiry(state)
   defp arm_expiry(state), do: state
 
   # One timer, aimed at the oldest send held. A send handed back can be older than those already

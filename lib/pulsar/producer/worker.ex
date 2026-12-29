@@ -384,6 +384,7 @@ defmodule Pulsar.Producer.Worker do
       # Only registration tells us which sequence id comes next. A segment's router
       # can forward sends even before the worker first registers.
       phase when phase in [:starting, :reconnecting] ->
+        {payload, opts} = Pending.detach_send(payload, opts)
         waiting = [{payload, opts, from, taken_at} | state.waiting]
         maybe_schedule_send_timeout(%{state | waiting: waiting})
     end
@@ -470,7 +471,7 @@ defmodule Pulsar.Producer.Worker do
     base_metadata = build_message_metadata(payload, opts, state)
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
 
-    case split(compressed_payload, base_metadata, state) do
+    case split(Protocol.detach(compressed_payload), base_metadata, state) do
       {:ok, messages} ->
         report_chunking(messages, state)
         publish_messages(messages, base_metadata, from, taken_at, state)
@@ -845,6 +846,7 @@ defmodule Pulsar.Producer.Worker do
     state = %{
       discard_unwritten(state)
       | broker_pid: nil,
+        batch: %{state.batch | messages: Pending.detach_batch(state.batch.messages)},
         broker_monitor: nil,
         registration_request_id: nil,
         phase: if(state.phase == :starting, do: :starting, else: :reconnecting)
@@ -865,7 +867,7 @@ defmodule Pulsar.Producer.Worker do
     state = %{
       state
       | unwritten: [sequence_id | state.unwritten],
-        unwritten_bytes: state.unwritten_bytes + byte_size(frame)
+        unwritten_bytes: state.unwritten_bytes + IO.iodata_length(frame)
     }
 
     if state.unwritten_bytes >= @max_write_bytes, do: write(state), else: state
@@ -1014,7 +1016,8 @@ defmodule Pulsar.Producer.Worker do
 
   # The broker answers an oversized frame by closing the connection, which would take down every
   # consumer and producer registered there.
-  defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit), do: byte_size(frame) > limit
+  defp too_large?(%__MODULE__{broker_max_message_size: limit}, frame) when is_integer(limit),
+    do: IO.iodata_length(frame) > limit
 
   defp too_large?(_state, _frame), do: false
 

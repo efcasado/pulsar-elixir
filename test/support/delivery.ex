@@ -26,7 +26,7 @@ defmodule Pulsar.Test.Support.Delivery do
 
     command = %{command | consumer_id: command.consumer_id || 0}
     encode = if metadata.num_messages_in_batch == 1, do: &Protocol.encode_batch/3, else: &Protocol.encode/3
-    frame = encode.(command, metadata, payload)
+    frame = IO.iodata_to_binary(encode.(command, metadata, payload))
     <<_total_size::32, size::32, _command::bytes-size(size), rest::binary>> = frame
 
     {command, rest}

@@ -25,6 +25,20 @@ defmodule Pulsar.Producer.WriteTest do
     assert [["a"], ["b"]] = payloads()
   end
 
+  test "a pending frame does not retain a large binary behind a small payload", %{state: state} do
+    payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
+    assert :binary.referenced_byte_size(payload) == 4_000_000
+
+    for opts <- [[], [batch_enabled: true, batch_size: 1], [chunking_enabled: true, max_message_size: 512]] do
+      pending = state |> struct!(opts) |> queue(payload) |> write()
+      assert map_size(pending.pending_frames) > 0
+
+      for {_id, entry} <- pending.pending_frames, part <- List.flatten([entry.frame]), is_binary(part) do
+        assert :binary.referenced_byte_size(part) < 4_000_000
+      end
+    end
+  end
+
   test "a large amount goes out without waiting for the rest of the mailbox", %{state: state} do
     large = String.duplicate("x", 600_000)
     state = state |> queue(large) |> queue(large)
@@ -45,6 +59,20 @@ defmodule Pulsar.Producer.WriteTest do
     assert [[%{payload: "small", metadata: %{sequence_id: 1}}]] = writes()
   end
 
+  test "the broker's limit includes the whole frame, including its length prefix", %{state: state} do
+    payload = :binary.copy("x", 1024)
+    state |> queue(payload) |> write()
+    assert_received {:published, [frame]}
+    limit = byte_size(IO.iodata_to_binary(frame))
+
+    %{state | broker_max_message_size: limit} |> queue(payload) |> write()
+    assert [[^payload]] = payloads()
+
+    %{state | broker_max_message_size: limit - 1} |> queue(payload) |> write()
+    assert_received {_ref, {:error, :message_too_large}}
+    assert [] == payloads()
+  end
+
   test "a send that ran out of time before it was written is not sent", %{state: state} do
     {:noreply, state} = Worker.handle_info(:expire_sends, %{queue(state, "late") | send_timeout: 0})
     %{state | send_timeout: 30_000} |> queue("in time") |> write()
@@ -52,10 +80,10 @@ defmodule Pulsar.Producer.WriteTest do
     assert [["in time"]] = payloads()
   end
 
-  test "a batch is written as soon as it is flushed", %{state: state} do
-    queue(%{state | batch_enabled: true, batch_size: 1}, "a")
+  test "flushing a batch writes the individual payloads without joining them", %{state: state} do
+    %{state | batch_enabled: true, batch_size: 2} |> queue("first") |> queue("second")
 
-    assert [[_batch]] = payloads()
+    assert_received {:published, [[_header, [_first, "first", _second, "second"]]]}
   end
 
   test "what was not written when the connection went down is sent once", %{state: state, broker: broker} do

@@ -83,8 +83,6 @@ defmodule Pulsar.Broker do
 
   @client_version "Pulsar Elixir Client"
 
-  @max_retained_ratio 16
-
   @ssl_only_opts [:verify, :cacerts, :cacertfile, :certfile, :keyfile]
 
   ## Public API
@@ -227,7 +225,7 @@ defmodule Pulsar.Broker do
   `get_max_message_size/1`. Refuses them with `{:error, :disconnected}` if the producer has not
   registered since the connection was last lost.
   """
-  @spec publish(GenServer.server(), integer(), [binary()]) :: :ok | {:error, :disconnected}
+  @spec publish(GenServer.server(), integer(), [iodata()]) :: :ok | {:error, :disconnected}
   def publish(broker, producer_id, frames) do
     :gen_statem.call(broker, {:publish, producer_id, frames})
   end
@@ -911,10 +909,7 @@ defmodule Pulsar.Broker do
   # A packet can also contain a reassembled frame for another consumer. Bound how much
   # of that buffer a delivery keeps alive while it waits in the consumer's mailbox.
   defp detach(rest) when byte_size(rest) <= 512, do: :binary.copy(rest)
-
-  defp detach(rest) do
-    if :binary.referenced_byte_size(rest) > @max_retained_ratio * byte_size(rest), do: :binary.copy(rest), else: rest
-  end
+  defp detach(rest), do: Pulsar.Protocol.detach(rest)
 
   defp write(%__MODULE__{socket_module: mod, socket: socket}, data), do: mod.send(socket, data)
 
