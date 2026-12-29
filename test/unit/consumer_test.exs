@@ -55,7 +55,6 @@ defmodule Pulsar.ConsumerTest do
         %{@message_id | batch_size: 0x7FFF_FFFF, batch_index: 0},
         %{@message_id | first_chunk_message_id: %{@message_id | ledgerId: -1}},
         %{@message_id | first_chunk_message_id: %{@message_id | batch_index: 2, batch_size: 2}},
-        Map.put(@message_id, :__pb_extensions__, %{invalid: true}),
         %{@message_id | __unknown_fields__: [:invalid]},
         %{@message_id | __unknown_fields__: [{2, 0, 99}]},
         %{@message_id | __unknown_fields__: [{0, 0, 1}]},

@@ -128,7 +128,7 @@ defmodule Pulsar.Producer.BatchTest do
             event_time: -1,
             event_time: 2 ** 64
           ] do
-        assert_raise ArgumentError, ~r/:#{option}/, fn -> flush(state, [[{option, value}]]) end
+        assert_raise Protobuf.EncodeError, ~r/##{option}/, fn -> flush(state, [[{option, value}]]) end
       end
 
       assert_raise FunctionClauseError, fn -> flush(state, [[properties: [a: 1]]]) end

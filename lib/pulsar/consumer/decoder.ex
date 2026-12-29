@@ -11,7 +11,6 @@ defmodule Pulsar.Consumer.Decoder do
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
 
   require Logger
 
@@ -429,7 +428,7 @@ defmodule Pulsar.Consumer.Decoder do
   defp parse_batch_messages(_payload, _batch, _index, _messages, _skipped), do: :error
 
   defp decode_single_metadata(metadata) do
-    Codec.decode(metadata, %Binary.SingleMessageMetadata{})
+    Binary.SingleMessageMetadata.decode(metadata)
   rescue
     _ -> :error
   end

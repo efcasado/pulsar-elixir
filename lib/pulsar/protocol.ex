@@ -2,8 +2,8 @@ defmodule Pulsar.Protocol do
   # https://pulsar.apache.org/docs/next/developing-binary-protocol/#framing
   @moduledoc false
 
+  alias Protobuf.Wire.Varint
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
 
   # A command's field in the BaseCommand oneof carries the same protobuf tag as
   # its entry in the BaseCommand.Type enum, so both directions of the mapping
@@ -80,7 +80,11 @@ defmodule Pulsar.Protocol do
 
                      collect.(
                        collect,
-                       [Binary.BaseCommand, Binary.BrokerEntryMetadata | Map.keys(@envelope_by_module)],
+                       [
+                         Binary.BaseCommand,
+                         Binary.BrokerEntryMetadata,
+                         Binary.MessageMetadata | Map.keys(@envelope_by_module)
+                       ],
                        %{}
                      )
                    )
@@ -144,17 +148,17 @@ defmodule Pulsar.Protocol do
   end
 
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
-  # protocol, until elixir-protobuf/protobuf#449 is released.
+  # protocol.
   defp encode_base_command(%module{} = command) do
-    encoded = Codec.encode(command)
+    encoded = module.encode(command)
 
-    <<Map.fetch!(@envelope_by_module, module)::binary, Codec.varint(byte_size(encoded))::binary, encoded::binary>>
+    <<Map.fetch!(@envelope_by_module, module)::binary, Varint.encode(byte_size(encoded))::binary, encoded::binary>>
   end
 
   defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true),
-    do: Codec.encode(metadata) <> @one_message_batch_marker
+    do: Binary.MessageMetadata.encode(metadata) <> @one_message_batch_marker
 
-  defp encode_message_metadata(metadata, _batch?), do: Codec.encode(metadata)
+  defp encode_message_metadata(metadata, _batch?), do: Binary.MessageMetadata.encode(metadata)
 
   @doc """
   Splits a stream of bytes into complete frames and decodes them.
@@ -327,41 +331,40 @@ defmodule Pulsar.Protocol do
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
   # BaseCommand.decode/1 would do, but takes longer to find the command.
-  for {module, envelope} <- @envelope_by_module, module in Codec.messages() do
-    defp decode_command(<<unquote(envelope), rest::binary>> = binary) do
-      case Codec.read_varint(rest) do
-        {size, command} when size == byte_size(command) ->
-          decode_protobuf(command, %unquote(module){}, :malformed_command)
-
-        _other ->
-          decode_base_command(binary)
-      end
-    end
+  for module <- [Binary.CommandMessage, Binary.CommandSendReceipt] do
+    defp decode_command(<<unquote(Map.fetch!(@envelope_by_module, module)), size, command::bytes-size(size)>>)
+         when size < 128, do: decode_protobuf(unquote(module), command, :malformed_command)
   end
 
   defp decode_command(binary), do: decode_base_command(binary)
 
   defp decode_base_command(binary) do
-    with {:ok, base_command} <- decode_protobuf(binary, %Binary.BaseCommand{}, :malformed_command),
+    with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
          do: command_from_type(base_command)
   end
 
   defp decode_broker_entry_metadata(nil), do: {:ok, nil}
 
   defp decode_broker_entry_metadata(binary),
-    do: decode_protobuf(binary, %Binary.BrokerEntryMetadata{}, :malformed_broker_entry_metadata)
+    do: decode_protobuf(Binary.BrokerEntryMetadata, binary, :malformed_broker_entry_metadata)
 
-  # A plain message has no batch count, which protobuf would decode to the field's default of 1.
-  defp decode_message_metadata(binary),
-    do: decode_protobuf(binary, %Binary.MessageMetadata{num_messages_in_batch: 0}, :malformed_message_metadata)
+  # What decode/1 does, except that a plain message, which has no batch count, does not get the
+  # field's default of 1.
+  defp decode_message_metadata(binary) do
+    binary
+    |> Binary.MessageMetadata.__decode_fields__(%Binary.MessageMetadata{num_messages_in_batch: 0}, {0, 100})
+    |> check_required(:malformed_message_metadata)
+  rescue
+    _exception -> {:error, :malformed_message_metadata}
+  end
 
-  defp decode_protobuf(binary, message, reason) do
-    decoded = Codec.decode(binary, message)
-
-    if missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded}
+  defp decode_protobuf(module, binary, reason) do
+    binary |> module.decode() |> check_required(reason)
   rescue
     _exception -> {:error, reason}
   end
+
+  defp check_required(decoded, reason), do: if(missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded})
 
   defp missing_required?(%module{} = decoded) do
     @required_fields
