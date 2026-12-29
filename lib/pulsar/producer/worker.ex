@@ -525,7 +525,7 @@ defmodule Pulsar.Producer.Worker do
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
       sequence_id: metadata.sequence_id,
-      is_chunk: not is_nil(chunk)
+      is_chunk: if(chunk, do: true)
     }
 
     Protocol.encode(command_send, Chunk.stamp(metadata, chunk), payload)
@@ -1373,7 +1373,7 @@ defmodule Pulsar.Producer.Worker do
       @blank_metadata
       | producer_name: state.producer_name,
         publish_time: System.system_time(:millisecond),
-        compression: Protocol.to_compression(state.compression),
+        compression: if(state.compression == :none, do: nil, else: Protocol.to_compression(state.compression)),
         schema_version: state.schema_version
     }
   end

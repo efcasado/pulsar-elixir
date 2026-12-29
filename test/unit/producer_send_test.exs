@@ -15,6 +15,14 @@ defmodule Pulsar.Producer.SendTest do
     %{state: ProducerState.new(broker, send_timeout: 50)}
   end
 
+  test "omits default chunk and compression fields from an ordinary send", ctx do
+    {_from, _state} = send_message(ctx.state, "a")
+
+    assert [entry] = published()
+    assert entry.command.is_chunk == nil
+    assert entry.metadata.compression == nil
+  end
+
   test "answers a chunked message once, at its last receipt, and reports it complete", ctx do
     event = [:pulsar, :producer, :chunk, :complete]
     ref = :telemetry_test.attach_event_handlers(self(), [event])

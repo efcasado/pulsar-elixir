@@ -107,14 +107,37 @@ defmodule Pulsar.Protocol do
     [header, payload]
   end
 
-  # The generated BaseCommand encoder produces the same bytes, but visits every command field.
   defp encode_base_command(%module{} = command) do
-    encoded = Binary.encode(module, command)
+    encoded = encode_command(command)
 
     <<Map.fetch!(@envelope_by_module, module)::binary, varint(byte_size(encoded))::binary, encoded::binary>>
   end
 
   @max_uint64 0xFFFFFFFFFFFFFFFF
+
+  # The generated encoder visits every field; these common producer shapes have fixed wire layouts.
+  defp encode_command(
+         %Binary.CommandSend{producer_id: producer, sequence_id: id, num_messages: count, highest_sequence_id: last} =
+           command
+       )
+       when producer in 0..@max_uint64 and id in 0..@max_uint64 do
+    plain = %Binary.CommandSend{producer_id: producer, sequence_id: id}
+
+    cond do
+      command === plain ->
+        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary>>
+
+      count in 2..0x7FFFFFFF and last in 1..@max_uint64 and
+          command === %{plain | num_messages: count, highest_sequence_id: last} ->
+        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3, varint(count)::binary, 6::5,
+          0::3, varint(last)::binary>>
+
+      true ->
+        Binary.encode(Binary.CommandSend, command)
+    end
+  end
+
+  defp encode_command(%module{} = command), do: Binary.encode(module, command)
 
   # The generated SingleMessageMetadata encoder produces the same bytes, but visits every field.
   @spec encode_single_message_metadata(Binary.SingleMessageMetadata.t()) :: binary()
@@ -161,8 +184,62 @@ defmodule Pulsar.Protocol do
   defp varint(n) when n < 2_097_152, do: <<1::1, n::7, 1::1, n >>> 7::7, n >>> 14>>
   defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
 
+  # A broker with no schema returns empty bytes, which still need a field on the wire.
+  @plain_metadata %Binary.MessageMetadata{schema_version: ""}
+  @num_messages_in_batch_field 11
+  @empty_version <<0x82, 1, 0>>
+  @highest_sequence_id_tag <<0xC0, 1>>
+
+  defp encode_message_metadata(
+         %Binary.MessageMetadata{producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size} =
+           metadata,
+         false
+       )
+       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF do
+    plain = %{@plain_metadata | producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size}
+
+    if metadata === plain and String.valid?(name) do
+      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
+        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @empty_version>>
+    else
+      Binary.encode(Binary.MessageMetadata, metadata)
+    end
+  end
+
   defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: nil} = metadata, true) do
     Binary.encode(Binary.MessageMetadata, %{metadata | num_messages_in_batch: 1})
+  end
+
+  defp encode_message_metadata(
+         %Binary.MessageMetadata{
+           producer_name: name,
+           sequence_id: id,
+           publish_time: time,
+           uncompressed_size: size,
+           num_messages_in_batch: count,
+           highest_sequence_id: last
+         } = metadata,
+         true
+       )
+       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF and
+              count in 2..0x7FFFFFFF and last in 1..@max_uint64 do
+    plain = %{
+      @plain_metadata
+      | producer_name: name,
+        sequence_id: id,
+        publish_time: time,
+        uncompressed_size: size,
+        num_messages_in_batch: count,
+        highest_sequence_id: last
+    }
+
+    if metadata === plain and String.valid?(name) do
+      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
+        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @num_messages_in_batch_field::5, 0::3,
+        varint(count)::binary, @empty_version, @highest_sequence_id_tag, varint(last)::binary>>
+    else
+      Binary.encode(Binary.MessageMetadata, metadata)
+    end
   end
 
   defp encode_message_metadata(metadata, _batch?), do: Binary.encode(Binary.MessageMetadata, metadata)

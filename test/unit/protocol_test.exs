@@ -298,8 +298,14 @@ defmodule Pulsar.ProtocolTest do
             schema_version: ""
         }
 
-        for send <- [command, %{command | is_chunk: true}],
-            meta <- [metadata, %{metadata | partition_key: "key"}, %{metadata | schema_version: nil}] do
+        for send <- [command, %{command | is_chunk: true}, %{command | is_chunk: false}, %{command | num_messages: 1}],
+            meta <- [
+              metadata,
+              %{metadata | partition_key: "key"},
+              %{metadata | schema_version: nil},
+              %{metadata | compression: :NONE},
+              %{metadata | event_time: 0}
+            ] do
           encoded = Binary.encode(BaseCommand, %BaseCommand{type: :SEND, send: send})
           expected = raw_message_frame(encoded, Binary.encode(Binary.MessageMetadata, meta), ctx.payload)
           assert IO.iodata_to_binary(Protocol.encode(send, meta, ctx.payload)) == expected
@@ -327,11 +333,18 @@ defmodule Pulsar.ProtocolTest do
             schema_version: ""
         }
 
-        for send <- [command, %{command | marker: true}, %{command | highest_sequence_id: 0}],
+        for send <- [
+              command,
+              %{command | marker: true},
+              %{command | marker: false},
+              %{command | highest_sequence_id: 0}
+            ],
             meta <- [
               metadata,
               %{metadata | partition_key: "key"},
               %{metadata | compression: :ZSTD},
+              %{metadata | compression: :NONE},
+              %{metadata | event_time: 0},
               %{metadata | highest_sequence_id: 0},
               %{metadata | uncompressed_size: 0},
               %{metadata | schema_version: nil}

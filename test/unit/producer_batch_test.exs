@@ -80,6 +80,13 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.sequence_id, second.event_time, second.properties} == {8, 5, []}
     end
 
+    test "omits compression when none is used", %{state: state} do
+      flush(state, [[], []])
+
+      assert [entry] = published()
+      assert entry.metadata.compression == nil
+    end
+
     test "carries no entry hashes for a partition", %{state: state} do
       flush(state, [[partition_key: "a"]])
 
