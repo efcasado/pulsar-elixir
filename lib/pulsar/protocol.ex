@@ -52,9 +52,10 @@ defmodule Pulsar.Protocol do
   @magic_broker_entry_metadata 0x0E02
 
   @num_messages_in_batch_field 11
+  @num_messages_in_batch_tag <<@num_messages_in_batch_field::5, 0::3>>
   # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
   # batch still needs field 11 on the wire so consumers can distinguish it from a plain message.
-  @one_message_batch_marker <<0x58, 0x01>>
+  @one_message_batch_marker @num_messages_in_batch_tag <> <<1>>
 
   # Protobuf does not enforce proto2 required fields when decoding, so an absent
   # one arrives as nil rather than an error. The structs decoded from a frame, and
@@ -532,15 +533,16 @@ defmodule Pulsar.Protocol do
   end
 
   defp batch_count_present?(binary) do
-    # Decode against an empty schema so every raw field is retained as unknown. This recovers
-    # presence without teaching the client how to parse protobuf wire types itself.
-    binary
-    |> Empty.decode()
-    |> Protobuf.get_unknown_fields()
-    |> Enum.any?(fn
-      {@num_messages_in_batch_field, _wire_type, _value} -> true
-      _other -> false
-    end)
+    # The tag byte can also occur inside another field, so confirm a match by decoding against
+    # an empty schema, which keeps every field as unknown.
+    :binary.match(binary, @num_messages_in_batch_tag) != :nomatch and
+      binary
+      |> Empty.decode()
+      |> Protobuf.get_unknown_fields()
+      |> Enum.any?(fn
+        {@num_messages_in_batch_field, _wire_type, _value} -> true
+        _other -> false
+      end)
   end
 
   defp decode_protobuf(module, binary, reason) do
