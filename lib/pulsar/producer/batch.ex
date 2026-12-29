@@ -4,6 +4,7 @@ defmodule Pulsar.Producer.Batch do
   alias Pulsar.Hash
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Codec
 
   @type message :: %{
           payload: binary(),
@@ -103,17 +104,17 @@ defmodule Pulsar.Producer.Batch do
     [<<byte_size(metadata)::32, metadata::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
   end
 
+  # Most messages have only a size and a sequence id, which the codec takes twice as long to encode.
   defp encode_metadata(%{partition_key: nil, ordering_key: nil, properties: nil, event_time: nil, size: size}, id),
-    do: Protocol.encode_single_message_metadata(size, id)
+    do: <<3::5, 0::3, Codec.varint(size)::binary, 8::5, 0::3, Codec.varint(id)::binary>>
 
   defp encode_metadata(message, sequence_id) do
-    Protocol.encode_single_message_metadata(%Binary.SingleMessageMetadata{
+    Codec.encode(%Binary.SingleMessageMetadata{
       payload_size: message.size,
       partition_key: message.partition_key,
       ordering_key: message.ordering_key,
       properties: Protocol.to_key_value_list(message.properties),
-      # Its default, as only a message with every other field at its default is encoded quickly.
-      event_time: message.event_time || 0,
+      event_time: message.event_time,
       sequence_id: sequence_id
     })
   end
