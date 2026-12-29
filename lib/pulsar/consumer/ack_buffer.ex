@@ -25,7 +25,7 @@ defmodule Pulsar.Consumer.AckBuffer do
   # Only the tracker can combine masks, and an unindexed mask has no index to count off.
   # Delivery validation does not reach a nested first chunk ID.
   defp bufferable?(%Binary.MessageIdData{first_chunk_message_id: nil} = id) do
-    id.ack_set == [] or id.batch_index >= 0
+    id.ack_set == [] or (is_integer(id.batch_index) and id.batch_index >= 0)
   end
 
   defp bufferable?(_), do: false

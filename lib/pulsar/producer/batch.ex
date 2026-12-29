@@ -112,8 +112,7 @@ defmodule Pulsar.Producer.Batch do
       partition_key: message.partition_key,
       ordering_key: message.ordering_key,
       properties: Protocol.to_key_value_list(message.properties),
-      # Its default, as only a message with every other field at its default is encoded quickly.
-      event_time: message.event_time || 0,
+      event_time: message.event_time,
       sequence_id: sequence_id
     })
   end

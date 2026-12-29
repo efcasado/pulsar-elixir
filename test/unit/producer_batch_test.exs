@@ -510,7 +510,7 @@ defmodule Pulsar.Producer.BatchTest do
   defp messages_in_batch(<<>>, acc), do: Enum.reverse(acc)
 
   defp messages_in_batch(<<size::32, metadata::bytes-size(size), rest::binary>>, acc) do
-    single = Binary.SingleMessageMetadata.decode(metadata)
+    single = Binary.decode(Binary.SingleMessageMetadata, metadata)
     payload_size = single.payload_size
     <<payload::bytes-size(^payload_size), tail::binary>> = rest
 

@@ -205,10 +205,10 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   end
 
   test "an encoding failure stops a batch with the latest callback state" do
-    state = worker_state(consumer_id: -1)
+    state = worker_state(consumer_id: "invalid")
     delivery = delivery(batch_payload(["update", "second"]), num_messages_in_batch: 2)
 
-    assert {:stop, {:stream_ack_failed, {:error, %Protobuf.EncodeError{}}} = reason, stopped} =
+    assert {:stop, {:stream_ack_failed, {:error, %Protox.EncodingError{}}} = reason, stopped} =
              StreamWorker.handle_info(delivery, state)
 
     refute_received {:handled, _payload}
@@ -224,18 +224,18 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
   end
 
   test "an encoding failure preserves a callback's deliberate stop" do
-    assert {:stop, :normal, stopped} = StreamWorker.handle_info(delivery("finish"), worker_state(consumer_id: -1))
+    assert {:stop, :normal, stopped} = StreamWorker.handle_info(delivery("finish"), worker_state(consumer_id: "invalid"))
     StreamWorker.terminate(:normal, stopped)
     assert_received {:terminated, :normal, :finished}
     refute_received {_ref, {:error, _reason}}
   end
 
   test "a failed ACK for a skipped batch index stops before delivery" do
-    state = worker_state(consumer_id: -1, acks: Ack.new(batch_index_ack_enabled: true))
+    state = worker_state(consumer_id: "invalid", acks: Ack.new(batch_index_ack_enabled: true))
     {:broker_message, {command, body}} = delivery(batch_payload(["skipped", "second"]), num_messages_in_batch: 2)
     message = {:broker_message, {%{command | ack_set: [0b10]}, body}}
 
-    assert {:stop, {:stream_ack_failed, {:error, %Protobuf.EncodeError{}}}, _} =
+    assert {:stop, {:stream_ack_failed, {:error, %Protox.EncodingError{}}}, _} =
              StreamWorker.handle_info(message, state)
 
     refute_received {:handled, _payload}
@@ -243,14 +243,14 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
   test "a drain stops and replies with the encoding error for a malformed stored id" do
     id = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
-    stored = %{id | partition: 0x8000_0000}
+    stored = %{id | partition: "invalid"}
     state = worker_state(acks: Ack.new(ack_type: :individual), pending: pending_deliveries([stored]))
     {:noreply, draining, :infinity} = assignment(:revoked, state)
 
     assert {:stop, {:stream_ack_failed, error}, error, stopped} =
              StreamWorker.handle_call({:ack, [id]}, self(), draining)
 
-    assert {:error, %Protobuf.EncodeError{}} = error
+    assert {:error, %Protox.EncodingError{}} = error
     assert stopped.receipts == %{}
   end
 
@@ -400,7 +400,9 @@ defmodule Pulsar.Consumer.StreamWorkerTest do
 
   defp batch_payload(payloads) do
     for payload <- payloads, into: <<>> do
-      metadata = Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{payload_size: byte_size(payload)})
+      metadata =
+        Binary.encode(Binary.SingleMessageMetadata, %Binary.SingleMessageMetadata{payload_size: byte_size(payload)})
+
       <<byte_size(metadata)::32, metadata::binary, payload::binary>>
     end
   end

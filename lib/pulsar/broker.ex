@@ -233,7 +233,7 @@ defmodule Pulsar.Broker do
   @doc """
   Service discovery: lookup topic.
   """
-  @spec lookup_topic(GenServer.server(), String.t(), boolean(), timeout()) ::
+  @spec lookup_topic(GenServer.server(), String.t(), boolean() | nil, timeout()) ::
           {:ok, map()} | {:error, term()}
   def lookup_topic(broker, topic, authoritative \\ false, timeout \\ 5_000) do
     send_request(broker, %Binary.CommandLookupTopic{topic: topic, authoritative: authoritative}, timeout)

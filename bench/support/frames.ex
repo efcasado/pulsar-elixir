@@ -13,7 +13,7 @@ defmodule Pulsar.Bench.Frames do
   @spec message(non_neg_integer()) :: binary()
   def message(size) do
     command =
-      Binary.BaseCommand.encode(%Binary.BaseCommand{
+      Binary.encode(Binary.BaseCommand, %Binary.BaseCommand{
         type: :MESSAGE,
         message: %Binary.CommandMessage{
           consumer_id: 1,
@@ -22,7 +22,7 @@ defmodule Pulsar.Bench.Frames do
       })
 
     metadata =
-      Binary.MessageMetadata.encode(%Binary.MessageMetadata{
+      Binary.encode(Binary.MessageMetadata, %Binary.MessageMetadata{
         producer_name: "bench",
         sequence_id: 1,
         publish_time: 1

@@ -60,7 +60,7 @@ defmodule Pulsar.BackoffTest do
       refute Backoff.retryable?({:resolver_failed, :exit, :noproc})
       refute Backoff.retryable?({:invalid_partition_count, :invalid})
       # A command that could not be encoded, which the broker connection rescues and returns.
-      refute Backoff.retryable?(%Protobuf.EncodeError{message: "bad field"})
+      refute Backoff.retryable?(%Protox.EncodingError{message: "bad field"})
 
       # A broker that disappears while the resolver calls it is not a fault of the resolver.
       assert Backoff.retryable?({:resolver_failed, :exit, {:noproc, call}})

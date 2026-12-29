@@ -308,7 +308,7 @@ defmodule Pulsar.Integration.Producer.BatchTest do
       assert delayed.raw.metadata.deliver_at_time == deliver_at_ms
 
       # It arrived as an entry of its own: a batched message carries an index into its entry.
-      assert delayed.message_id.batch_index == -1
+      assert is_nil(delayed.message_id.batch_index)
       assert batched.message_id.batch_index >= 0
     end
   end

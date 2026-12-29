@@ -74,6 +74,12 @@ defmodule Pulsar.Consumer.SubscriptionTest do
       assert %Binary.CommandSubscribe{initialPosition: :Latest, schema: nil} = Subscription.command(worker)
     end
 
+    test "keeps a non-default durable flag" do
+      worker = Subscription.init(Worker, Keyword.put(@opts, :durable, false))
+
+      assert %Binary.CommandSubscribe{durable: false} = Subscription.command(worker)
+    end
+
     test "sets the fields a worker adds on top" do
       worker = Subscription.init(Worker, @opts)
       metadata = [%Binary.KeyValue{key: "k", value: "v"}]

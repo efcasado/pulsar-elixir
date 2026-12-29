@@ -199,19 +199,19 @@ defmodule Pulsar.BrokerTest do
   end
 
   test "leaves a command that cannot be encoded with its sender" do
-    flow = %Proto.CommandFlow{consumer_id: 1, messagePermits: 4_294_967_296}
-    seek = %Proto.CommandSeek{consumer_id: 1, message_publish_time: -1}
+    flow = %Proto.CommandFlow{consumer_id: "invalid", messagePermits: 1}
+    seek = %Proto.CommandSeek{consumer_id: 1, message_publish_time: "invalid"}
 
-    assert {:error, %Protobuf.EncodeError{}} = Broker.send_command(self(), flow)
-    assert {:error, %Protobuf.EncodeError{}} = Broker.send_request(self(), seek)
+    assert {:error, %Protox.EncodingError{}} = Broker.send_command(self(), flow)
+    assert {:error, %Protox.EncodingError{}} = Broker.send_request(self(), seek)
 
     ack = %Proto.CommandAck{
       consumer_id: 1,
       ack_type: :Individual,
-      message_id: [%Proto.MessageIdData{ledgerId: -1, entryId: 0}]
+      message_id: [%Proto.MessageIdData{ledgerId: "invalid", entryId: 0}]
     }
 
-    assert {:error, %Protobuf.EncodeError{}} = Broker.send_ack_with_receipt(self(), ack)
+    assert {:error, %Protox.EncodingError{}} = Broker.send_ack_with_receipt(self(), ack)
     refute_received {_ref, {:error, _reason}}
     refute_received {:"$gen_cast", _request}
   end

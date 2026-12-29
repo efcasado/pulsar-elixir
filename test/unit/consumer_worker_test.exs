@@ -161,7 +161,9 @@ defmodule Pulsar.Consumer.WorkerTest do
   defp batch_payload(payloads) do
     payloads
     |> Enum.map(fn payload ->
-      metadata = Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{payload_size: byte_size(payload)})
+      metadata =
+        Binary.encode(Binary.SingleMessageMetadata, %Binary.SingleMessageMetadata{payload_size: byte_size(payload)})
+
       <<byte_size(metadata)::32, metadata::binary, payload::binary>>
     end)
     |> IO.iodata_to_binary()
@@ -361,6 +363,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       events = [
         {%Binary.CommandActiveConsumerChange{is_active: true}, :normal, :active_state},
         {%Binary.CommandActiveConsumerChange{is_active: false}, :shutdown, :passive_state},
+        {%Binary.CommandActiveConsumerChange{}, :shutdown, :passive_state},
         {%Binary.CommandReachedEndOfTopic{}, {:shutdown, :drained}, :end_state}
       ]
 
@@ -995,7 +998,7 @@ defmodule Pulsar.Consumer.WorkerTest do
       state = struct(reporting_state(), max_pending_chunked_messages: 10)
 
       {:broker_message, {command, bytes}} = chunk_delivery(1, second, inconsistent)
-      broker = Binary.BrokerEntryMetadata.encode(%Binary.BrokerEntryMetadata{index: 42})
+      broker = Binary.encode(Binary.BrokerEntryMetadata, %Binary.BrokerEntryMetadata{index: 42})
       entry = <<0x0E02::16, byte_size(broker)::32, broker::binary, bytes::binary>>
 
       {:noreply, state} = Worker.handle_info({:broker_message, {command, entry}}, state)
@@ -1155,7 +1158,7 @@ defmodule Pulsar.Consumer.WorkerTest do
   end
 
   test "logs an acknowledgement it cannot encode and keeps running" do
-    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    unencodable = %Binary.MessageIdData{ledgerId: "invalid", entryId: 0}
 
     log =
       capture_log(fn ->
@@ -1168,7 +1171,7 @@ defmodule Pulsar.Consumer.WorkerTest do
 
   test "logs a redelivery request it cannot encode and keeps running" do
     state = %{reporting_state() | redelivery_interval: 60_000}
-    unencodable = %Binary.MessageIdData{ledgerId: -1, entryId: 0}
+    unencodable = %Binary.MessageIdData{ledgerId: "invalid", entryId: 0}
     assert {:reply, :ok, state} = Worker.handle_call({:nack, [unencodable]}, :from, state)
 
     log = capture_log(fn -> assert {:noreply, _state} = Worker.handle_info(:trigger_redelivery, state) end)

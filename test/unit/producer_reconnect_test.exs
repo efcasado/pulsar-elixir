@@ -343,6 +343,30 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert state.phase == :ready
     end
 
+    test "treats omitted producer success defaults as ready with no stored sequence", ctx do
+      state = disconnect(ctx.state, ctx.broker)
+      state = registered(%{state | registration_request_id: 9}, ctx.broker, ready: false)
+      success = %Binary.CommandProducerSuccess{request_id: 9, producer_name: state.producer_name}
+
+      {:noreply, state} = ProducerState.written(Worker.handle_info({:broker_message, success}, state))
+
+      assert state.phase == :ready
+      assert state.sequence_id == 0
+    end
+
+    test "applies omitted defaults to the registration response", ctx do
+      response = %Binary.CommandProducerSuccess{request_id: 9, producer_name: "registered"}
+      broker = serving(ctx.test, requests: %{Binary.CommandProducer => {:ok, response}})
+      state = ProducerState.new(broker, client: ctx.test, connection_slot: 0, phase: :starting)
+
+      assert {:noreply, state, {:continue, {:registered, true}}} =
+               Worker.handle_continue(:register_producer, state)
+
+      assert state.producer_name == "registered"
+      assert state.sequence_id == 0
+      assert state.persisted_sequence_id == -1
+    end
+
     test "numbers the sends it took meanwhile after what another producer of its name stored", ctx do
       {_from, state} = send_message(ctx.state, "before")
       published()
@@ -546,6 +570,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       producer_id = state.producer_id
       assert_receive {:serving, {:broker_call, {:register_producer, ^producer_id}}}
+      assert_receive {:serving, {:broker_request, %Binary.CommandProducer{producer_access_mode: :Shared}}}
       assert_receive {:serving, {:broker_cast, {:forget_producer, ^producer_id}}}
     end
 

@@ -41,7 +41,8 @@ defmodule Pulsar.Producer.Chunk do
 
   defp chunk_size(metadata, total_size, max_size, broker_limit) when is_integer(broker_limit) and broker_limit > 0 do
     placeholder = %{uuid: @uuid_placeholder, chunk_id: 0, num_chunks: 1, total_chunk_msg_size: total_size}
-    overhead = byte_size(Binary.MessageMetadata.encode(stamp(metadata, placeholder))) + @framing_overhead
+    {_encoded, metadata_size} = Binary.MessageMetadata.encode!(stamp(metadata, placeholder))
+    overhead = metadata_size + @framing_overhead
     min(max_size, broker_limit - overhead)
   end
 

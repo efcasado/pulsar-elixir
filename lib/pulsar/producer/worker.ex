@@ -679,10 +679,10 @@ defmodule Pulsar.Producer.Worker do
         state
         | topic_epoch: command.topic_epoch,
           schema_version: command.schema_version,
-          sequence_id: max(state.sequence_id, command.last_sequence_id)
+          sequence_id: max(state.sequence_id, command.last_sequence_id || -1)
       }
 
-      {:noreply, if(command.producer_ready, do: become_ready(state), else: state)}
+      {:noreply, if(command.producer_ready == false, do: state, else: become_ready(state))}
     else
       {:noreply, state}
     end
@@ -1260,9 +1260,9 @@ defmodule Pulsar.Producer.Worker do
                  topic_epoch: response.topic_epoch || state.topic_epoch,
                  schema_version: response.schema_version,
                  broker_max_message_size: Pulsar.Broker.get_max_message_size(broker_pid),
-                 sequence_id: max(state.sequence_id, response.last_sequence_id),
-                 persisted_sequence_id: response.last_sequence_id
-             }, response.producer_ready}
+                 sequence_id: max(state.sequence_id, response.last_sequence_id || -1),
+                 persisted_sequence_id: response.last_sequence_id || -1
+             }, response.producer_ready != false}
           else
             {:error, _reason} = failed ->
               leave_refusing_connection(state, broker_pid)

@@ -107,10 +107,10 @@ defmodule Pulsar.MessageTest do
       assert Message.producer_name(message) == "orders-api"
     end
 
-    # proto2 renders an unset event time as 0, which has to fall through to the message that
-    # carried the batch. The keys and properties do not: the carrying message has the batch's
-    # first message's, as the Java client and this producer write it, and the Java client reads
-    # a batch entry that sets none as having none.
+    # An unset event time falls through to the message that carried the batch. The keys and
+    # properties do not: the carrying message has the batch's first message's, as the Java client
+    # and this producer write it, and the Java client reads a batch entry that sets none as having
+    # none.
     test "falls back to the carrying message for the event time only" do
       message = %Message{
         raw: %{
@@ -152,13 +152,14 @@ defmodule Pulsar.MessageTest do
 
   describe "message_id_string/1" do
     defp message_id(overrides \\ []) do
-      struct(%MessageIdData{ledgerId: 7, entryId: 42, partition: -1, batch_index: -1}, overrides)
+      struct(%MessageIdData{ledgerId: 7, entryId: 42}, overrides)
     end
 
     defp id_string(message_id), do: Message.message_id_string(%Message{message_id: message_id})
 
-    test "prints an unbatched id on a non-partitioned topic" do
+    test "prints an unbatched id on a non-partitioned topic with absent or explicit defaults" do
       assert id_string(message_id()) == "7:42:-1"
+      assert id_string(message_id(partition: -1, batch_index: -1)) == "7:42:-1"
     end
 
     test "carries the partition of a partitioned topic" do

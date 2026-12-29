@@ -34,7 +34,7 @@ defmodule Pulsar.Producer.CompressionTest do
 
         if unquote(batched) do
           <<metadata_size::32, encoded_metadata::binary-size(metadata_size), actual::binary>> = plain
-          metadata = Binary.SingleMessageMetadata.decode(encoded_metadata)
+          metadata = Binary.decode(Binary.SingleMessageMetadata, encoded_metadata)
           assert entry.metadata.num_messages_in_batch == 1
           assert metadata.payload_size == byte_size(payload)
           assert actual == payload

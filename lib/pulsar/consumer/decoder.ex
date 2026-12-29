@@ -135,12 +135,13 @@ defmodule Pulsar.Consumer.Decoder do
     end
   end
 
-  defp maybe_uncompress(%Binary.MessageMetadata{compression: :NONE}, payload), do: {:ok, payload}
+  defp maybe_uncompress(%Binary.MessageMetadata{compression: compression}, payload) when compression in [nil, :NONE],
+    do: {:ok, payload}
 
   # The declared size is the ceiling every codec decodes against, as in the Java client.
   defp maybe_uncompress(%Binary.MessageMetadata{} = metadata, compressed_payload) do
     case uncompress(metadata, compressed_payload) do
-      {:ok, payload} -> verify_uncompressed_size(payload, metadata.uncompressed_size)
+      {:ok, payload} -> verify_uncompressed_size(payload, metadata.uncompressed_size || 0)
       error -> error
     end
   end
@@ -150,7 +151,7 @@ defmodule Pulsar.Consumer.Decoder do
 
     try do
       :zlib.inflateInit(stream)
-      inflate_bounded(stream, compressed_payload, metadata.uncompressed_size, [], 0)
+      inflate_bounded(stream, compressed_payload, metadata.uncompressed_size || 0, [], 0)
     catch
       :error, :data_error -> {:error, :data_error}
     after
@@ -159,14 +160,14 @@ defmodule Pulsar.Consumer.Decoder do
   end
 
   defp uncompress(%Binary.MessageMetadata{compression: :LZ4} = metadata, compressed_payload) do
-    NimbleLZ4.decompress(compressed_payload, metadata.uncompressed_size)
+    NimbleLZ4.decompress(compressed_payload, metadata.uncompressed_size || 0)
   end
 
   defp uncompress(%Binary.MessageMetadata{compression: :ZSTD} = metadata, compressed_payload) do
     {:ok, context} = :zstd.context(:decompress)
 
     try do
-      decompress_bounded(context, compressed_payload, metadata.uncompressed_size, [], 0)
+      decompress_bounded(context, compressed_payload, metadata.uncompressed_size || 0, [], 0)
     catch
       :error, {:zstd_error, _} = reason -> {:error, reason}
     after
@@ -175,7 +176,7 @@ defmodule Pulsar.Consumer.Decoder do
   end
 
   defp uncompress(%Binary.MessageMetadata{compression: :SNAPPY} = metadata, compressed_payload) do
-    limit = metadata.uncompressed_size
+    limit = metadata.uncompressed_size || 0
 
     case :snappyer.uncompressed_length(compressed_payload) do
       {:ok, size} when size > limit -> {:error, {:uncompressed_size_over_limit, limit}}
@@ -250,7 +251,8 @@ defmodule Pulsar.Consumer.Decoder do
       total not in [0, nil] and byte_size(payload) != total ->
         {:error, {:total_chunk_msg_size_mismatch, expected: total, actual: byte_size(payload)}}
 
-      first.compression != :NONE and ctx.num_chunks_from_msg > 1 and independently_compressed_chunks?(ctx, metadatas) ->
+      first.compression not in [nil, :NONE] and ctx.num_chunks_from_msg > 1 and
+          independently_compressed_chunks?(ctx, metadatas) ->
         {:error, :unsupported_chunk_framing}
 
       true ->
@@ -414,7 +416,7 @@ defmodule Pulsar.Consumer.Decoder do
          <<payload::bytes-size(^payload_size), rest::binary>> <- data do
       id = %{batch.id | batch_index: index}
 
-      if single.compacted_out or not Ack.deliverable?(batch.outstanding, index) do
+      if single.compacted_out == true or not Ack.deliverable?(batch.outstanding, index) do
         parse_batch_messages(rest, batch, index + 1, messages, [id | skipped])
       else
         message = %Pulsar.Message{payload: payload, message_id: id, raw: %{batch.raw | single_metadata: single}}

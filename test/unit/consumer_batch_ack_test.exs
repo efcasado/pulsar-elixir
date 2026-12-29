@@ -198,7 +198,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       state = deliver_unbatched(state, "one", entry: 1)
       command = %Binary.CommandMessage{consumer_id: 1, message_id: message_id(2)}
       {_, rest} = Delivery.message(command, %Binary.MessageMetadata{num_messages_in_batch: 0}, "two")
-      id = %{message_id(2) | first_chunk_message_id: Binary.MessageIdData.decode(<<>>)}
+      id = %{message_id(2) | first_chunk_message_id: Binary.decode(Binary.MessageIdData, <<>>)}
 
       assert {:noreply, _} = Worker.handle_info({:broker_message, {%{command | message_id: id}, rest}}, state)
       assert [ack] = acks()
@@ -562,7 +562,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       after_b = %{"c" => {:stop, :normal}}
       after_a = %{"b" => {:ack, after_b}}
       state = deliver(worker_state(%{"a" => {:ack, after_a}}), ["a", "b"])
-      assert [%{message_id: [%{batch_index: -1}]}] = acks()
+      assert [%{message_id: [%{batch_index: nil}]}] = acks()
 
       assert {:stop, :normal, _state} = deliver_result(state, ["c", "d"])
       assert delivered_payloads() == ["a", "b", "c"]
@@ -577,7 +577,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
 
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
-      assert [%{message_id: [%{batch_index: -1}]}] = acks()
+      assert [%{message_id: [%{batch_index: nil}]}] = acks()
       assert {:stop, :normal, _state} = deliver_result(state, ["d", "e"])
       assert delivered_payloads() == ["a", "b", "c", "d"]
     end
@@ -620,7 +620,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert {:noreply, state} = Worker.handle_info(delivery, state)
       assert_received {:delivered, "invalid"}
       assert acks() == []
-      assert [%{batch_index: -1} = id] = MapSet.to_list(state.acks.nacked)
+      assert [%{batch_index: nil} = id] = MapSet.to_list(state.acks.nacked)
       assert {id.ledgerId, id.entryId} == {@ledger, @entry}
     end
 
@@ -635,7 +635,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [message_id] = ack.message_id
       assert {@ledger, @entry} == {message_id.ledgerId, message_id.entryId}
 
-      assert message_id.batch_index == -1
+      assert message_id.batch_index == nil
     end
 
     test "leaves the entry unacknowledged while any message in it is still outstanding" do
@@ -657,7 +657,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       {:reply, :ok, _state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
 
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
     end
 
     test "counts a redelivered entry from scratch, having dropped what a nack invalidated" do
@@ -667,7 +667,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       state = deliver(%{state | callback_state: %{"c" => :ack}}, ["a", "b", "c"])
 
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
 
@@ -693,7 +693,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       assert_raise RuntimeError, fn -> deliver(state, ["a", "b", "c"]) end
 
-      assert [%{message_id: [%{entryId: @entry, batch_index: -1}]}] = acks()
+      assert [%{message_id: [%{entryId: @entry, batch_index: nil}]}] = acks()
     end
   end
 
@@ -720,7 +720,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     test "collapses ids to the entry the broker would redeliver" do
       state = deliver(worker_state(%{"a" => :nack, "c" => :nack}, redelivery_interval: 1000), ["a", "b", "c"])
 
-      assert [%{batch_index: -1} = id] = MapSet.to_list(state.acks.nacked)
+      assert [%{batch_index: nil} = id] = MapSet.to_list(state.acks.nacked)
       assert {@ledger, @entry} == {id.ledgerId, id.entryId}
     end
 
@@ -729,7 +729,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       {:reply, :ok, state} = Worker.handle_call({:nack, [batch_id(0), batch_id(2)]}, self(), state)
 
-      assert [%{batch_index: -1} = id] = MapSet.to_list(state.acks.nacked)
+      assert [%{batch_index: nil} = id] = MapSet.to_list(state.acks.nacked)
       assert {@ledger, @entry} == {id.ledgerId, id.entryId}
     end
 
@@ -743,7 +743,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       {:reply, :ok, state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
 
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
   end
@@ -753,7 +753,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       deliver_unbatched(worker_state(%{}), "solo")
 
       assert [ack] = acks()
-      assert [%{ledgerId: @ledger, entryId: @entry, batch_index: -1}] = ack.message_id
+      assert [%{ledgerId: @ledger, entryId: @entry, batch_index: nil}] = ack.message_id
     end
 
     test "is unaffected by an entry still being counted off" do
@@ -784,20 +784,20 @@ defmodule Pulsar.Consumer.BatchAckTest do
       # Acking the entry would take "b" and "c" with it, which nothing has processed. The entry
       # before is as far as the cursor can go, and it moves the rest of the way once "c" is acked.
       assert [ack] = acks()
-      assert [%{ledgerId: @ledger, entryId: 41, batch_index: -1}] = ack.message_id
+      assert [%{ledgerId: @ledger, entryId: 41, batch_index: nil}] = ack.message_id
     end
 
     test "moves to the entry before a batch until the whole batch is handled" do
       deliver(cumulative(%{}), ["a", "b", "c"])
 
-      assert [%{message_id: [%{entryId: 41}]}, %{message_id: [%{entryId: @entry, batch_index: -1}]}] = acks()
+      assert [%{message_id: [%{entryId: 41}]}, %{message_id: [%{entryId: @entry, batch_index: nil}]}] = acks()
     end
 
     test "acknowledges the entry once its last message is acked" do
       deliver(cumulative(%{"a" => :defer, "b" => :defer}), ["a", "b", "c"])
 
       assert [ack] = acks()
-      assert [%{ledgerId: @ledger, entryId: @entry, batch_index: -1}] = ack.message_id
+      assert [%{ledgerId: @ledger, entryId: @entry, batch_index: nil}] = ack.message_id
     end
 
     test "moves through a batch with ack sets when batch index acking is on" do
@@ -964,7 +964,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert delivered_payloads() == tl(payloads)
 
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
 
@@ -984,7 +984,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       # Acking what arrived has to finish the entry: nothing will ever deliver "a" again.
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
 
@@ -995,7 +995,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [] == acks()
 
       assert {:reply, :ok, _state} = Worker.handle_call({:ack, [batch_id(1)]}, self(), state)
-      assert [%{message_id: [%{batch_index: -1}]}] = acks()
+      assert [%{message_id: [%{batch_index: nil}]}] = acks()
     end
 
     test "keeps its full width under batch index acking, so it can still complete" do
@@ -1011,7 +1011,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert [first, second, third] = Enum.map(acks(), fn ack -> hd(ack.message_id) end)
       assert {first.ack_set, first.batch_size} == {[0b110], 3}
       assert {second.ack_set, second.batch_size} == {[0b100], 3}
-      assert third.batch_index == -1
+      assert third.batch_index == nil
       assert state.acks.acked == %{}
     end
 
@@ -1030,7 +1030,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
       assert delivered_payloads() == ["a", "c"]
 
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
 
@@ -1041,7 +1041,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       # No callback runs, so nothing else could ever acknowledge this entry.
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
 
@@ -1085,7 +1085,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
       assert diverted_payloads() == ["a", "b", "c"]
       assert [ack] = acks()
-      assert [%{batch_index: -1}] = ack.message_id
+      assert [%{batch_index: nil}] = ack.message_id
       assert state.acks.acked == %{}
     end
   end
@@ -1299,7 +1299,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   end
 
   defp message_id(entry \\ @entry) do
-    %Binary.MessageIdData{ledgerId: @ledger, entryId: entry, partition: -1, batch_index: -1}
+    %Binary.MessageIdData{ledgerId: @ledger, entryId: entry, partition: -1, batch_index: nil}
   end
 
   defp batch_id(index) do
@@ -1308,7 +1308,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
   defp encode_single_message(payload, compacted_out) do
     metadata =
-      Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
+      Binary.encode(Binary.SingleMessageMetadata, %Binary.SingleMessageMetadata{
         payload_size: byte_size(payload),
         compacted_out: compacted_out
       })
