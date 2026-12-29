@@ -108,6 +108,14 @@ defmodule Pulsar.Protocol do
     |> Enum.at(-1)
   end
 
+  @max_retained_ratio 16
+
+  @spec large_parent?(binary()) :: boolean()
+  def large_parent?(bytes), do: :binary.referenced_byte_size(bytes) > @max_retained_ratio * byte_size(bytes)
+
+  @spec detach(binary()) :: binary()
+  def detach(bytes), do: if(large_parent?(bytes), do: :binary.copy(bytes), else: bytes)
+
   @doc """
   Frames a command for the wire.
 
@@ -115,17 +123,31 @@ defmodule Pulsar.Protocol do
   after the command and covered by a CRC32C checksum.
   """
   @spec encode(struct()) :: binary()
-  def encode(command), do: frame(encode_base_command(command), [])
+  def encode(command) do
+    command = encode_base_command(command)
+    <<4 + byte_size(command)::32, byte_size(command)::32, command::binary>>
+  end
 
-  @spec encode(struct(), struct(), iodata()) :: binary()
+  @spec encode(struct(), struct(), iodata()) :: iodata()
   def encode(command_send, message_metadata, payload), do: encode_message(command_send, message_metadata, payload, false)
 
-  @spec encode_batch(struct(), struct(), iodata()) :: binary()
+  @spec encode_batch(struct(), struct(), iodata()) :: iodata()
   def encode_batch(command_send, message_metadata, payload),
     do: encode_message(command_send, message_metadata, payload, true)
 
   defp encode_message(command_send, message_metadata, payload, batch?) do
-    frame(encode_base_command(command_send), message_part(message_metadata, payload, batch?))
+    command = encode_base_command(command_send)
+    metadata = encode_message_metadata(message_metadata, batch?)
+    metadata_size = byte_size(metadata)
+    checksummed = [<<metadata_size::32>>, metadata, payload]
+    checksum = :crc32cer.nif_iolist(checksummed)
+    total_size = 4 + byte_size(command) + 6 + IO.iodata_length(checksummed)
+
+    header =
+      <<total_size::32, byte_size(command)::32, command::binary, @magic_crc32c::16, checksum::32, metadata_size::32,
+        metadata::binary>>
+
+    [header, payload]
   end
 
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
@@ -207,13 +229,6 @@ defmodule Pulsar.Protocol do
   defp varint(n) when n < 2_097_152, do: <<1::1, n::7, 1::1, n >>> 7::7, n >>> 14>>
   defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
 
-  defp message_part(message_metadata, payload, batch?) do
-    metadata = encode_message_metadata(message_metadata, batch?)
-    checksummed = [<<byte_size(metadata)::32>>, metadata, payload]
-
-    [<<@magic_crc32c::16, :crc32cer.nif_iolist(checksummed)::32>>, checksummed]
-  end
-
   # With no event time the worker sets nil, and a broker with no schema returns empty bytes.
   # Unlike the default event time, those bytes still need a field on the wire.
   @plain_metadata %Binary.MessageMetadata{event_time: nil, schema_version: ""}
@@ -274,13 +289,6 @@ defmodule Pulsar.Protocol do
   end
 
   defp encode_message_metadata(metadata, _batch?), do: Binary.MessageMetadata.encode(metadata)
-
-  defp frame(command, rest) do
-    command_size = byte_size(command)
-    total_size = 4 + command_size + IO.iodata_length(rest)
-
-    IO.iodata_to_binary([<<total_size::32, command_size::32>>, command, rest])
-  end
 
   @doc """
   Splits a stream of bytes into complete frames and decodes them.

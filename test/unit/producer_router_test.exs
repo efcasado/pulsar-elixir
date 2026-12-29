@@ -70,6 +70,26 @@ defmodule Pulsar.Producer.RouterTest do
       assert_receive {:sent, ^upper_worker, %{payload: "upper"}}
     end
 
+    test "held and forwarded sends release the large binary behind a payload and key" do
+      router = start_router()
+      {parent, parent_worker} = start_segment()
+      push_layout(router, %{{0, 1} => {@whole_range, parent}})
+      {child, child_worker} = start_segment()
+      push_layout(router, %{{1, 2} => {@whole_range, child}}, %{{0, 1} => parent})
+      payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
+      send_message(router, payload, partition_key: payload)
+      assert %{held: [held]} = :sys.get_state(router)
+
+      send(router, {:handed_back, parent_worker})
+      assert_receive {:sent, ^child_worker, %{payload: ^payload}}
+      assert [relay] = Map.values(:sys.get_state(router).relays)
+
+      for entry <- [held, relay], part <- [entry.payload, entry.key, entry.opts[:partition_key]] do
+        assert part == payload
+        assert :binary.referenced_byte_size(part) == byte_size(payload)
+      end
+    end
+
     test "sends a message without a key to an active segment" do
       router = start_router()
       {segment, worker} = start_segment()

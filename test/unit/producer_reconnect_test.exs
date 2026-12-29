@@ -239,6 +239,48 @@ defmodule Pulsar.Producer.ReconnectTest do
   end
 
   describe "while registering again" do
+    test "replays the original iodata for singles, batches, compressed sends and chunks", ctx do
+      payload = :binary.copy("x", 1024)
+
+      for {opts, count} <- [
+            {[], 1},
+            {[batch_enabled: true, batch_size: 1], 1},
+            {[compression: :zlib], 1},
+            {[batch_enabled: true, batch_size: 1, compression: :zlib], 1},
+            {[chunking_enabled: true, max_message_size: 512], 2}
+          ] do
+        {_from, state} = send_message(struct!(ctx.state, opts), payload)
+        assert_received {:published, frames}
+        assert length(frames) == count
+        for frame <- frames, do: assert(match?([header, _payload] when is_binary(header), frame))
+
+        state |> disconnect(ctx.broker) |> registered(ctx.broker)
+        assert_received {:published, ^frames}
+      end
+    end
+
+    test "a partial batch and a waiting send release large parent binaries on disconnect", ctx do
+      payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
+      opts = [partition_key: payload, properties: %{payload => [payload, [payload]]}]
+      send = {:send_message, payload, opts, {self(), make_ref()}}
+      state = %{ctx.state | batch_enabled: true, send_timeout: false}
+      {:noreply, state} = Worker.handle_cast(send, state)
+      state = disconnect(state, ctx.broker)
+      {:noreply, state} = Worker.handle_cast(send, state)
+
+      assert [{message, _from}] = state.batch.messages
+      assert [{waiting, waiting_opts, _from, _taken_at}] = state.waiting
+
+      for {body, fields} <- [{message.payload, message}, {waiting, waiting_opts}] do
+        assert [{key, [value, [nested]]}] = Map.to_list(fields[:properties])
+
+        for part <- [body, fields[:partition_key], key, value, nested] do
+          assert part == payload
+          assert :binary.referenced_byte_size(part) == byte_size(payload)
+        end
+      end
+    end
+
     test "keeps a pending send when the connection is killed during topic lookup", ctx do
       {from, state} = send_message(ctx.state, "pending")
       [%{metadata: %{sequence_id: id}}] = published()

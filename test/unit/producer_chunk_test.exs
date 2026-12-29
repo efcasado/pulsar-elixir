@@ -53,6 +53,6 @@ defmodule Pulsar.Producer.ChunkTest do
     command = %Binary.CommandSend{producer_id: 1_000_000, sequence_id: 1_000_000_000, is_chunk: true}
     metadata = Chunk.stamp(%{metadata | sequence_id: 1_000_000_000}, chunk)
 
-    command |> Protocol.encode(metadata, slice) |> byte_size()
+    command |> Protocol.encode(metadata, slice) |> IO.iodata_length()
   end
 end

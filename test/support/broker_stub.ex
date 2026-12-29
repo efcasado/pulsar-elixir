@@ -60,7 +60,7 @@ defmodule Pulsar.Test.Support.BrokerStub do
   end
 
   defp decode(frame) do
-    {:ok, {command, metadata, payload, _broker_metadata}} = Protocol.decode(frame)
+    {:ok, {command, metadata, payload, _broker_metadata}} = Protocol.decode(IO.iodata_to_binary(frame))
     %{command: command, metadata: metadata, payload: payload}
   end
 

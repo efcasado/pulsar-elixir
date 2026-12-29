@@ -73,6 +73,12 @@ defmodule Pulsar.Producer.Batch do
 
     payload = encode_messages(entry, sequence_id)
 
+    # A pending batch can outlive every caller. Copy the entry once if a slice would pin a large binary.
+    payload =
+      if Enum.any?(entry, fn {message, _from} -> Protocol.large_parent?(message.payload) end),
+        do: IO.iodata_to_binary(payload),
+        else: payload
+
     metadata = %{
       metadata
       | sequence_id: sequence_id,
