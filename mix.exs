@@ -25,6 +25,9 @@ defmodule Pulsar.MixProject do
       source_url: "https://github.com/efcasado/pulsar-elixir",
       docs: [
         main: "Pulsar",
+        logo: "brand/svg/symbol.svg",
+        favicon: "brand/favicon/favicon.svg",
+        assets: %{"brand/svg" => "brand/svg"},
         extras: [
           "README.md",
           "CHANGELOG.md",
@@ -141,7 +144,7 @@ defmodule Pulsar.MixProject do
   defp package do
     [
       name: "pulsar_elixir",
-      files: ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md),
+      files: ~w(lib brand/svg brand/favicon/favicon.svg .formatter.exs mix.exs README.md LICENSE CHANGELOG.md),
       licenses: ~w(MIT),
       links: %{
         "GitHub" => "https://github.com/efcasado/pulsar-elixir",
