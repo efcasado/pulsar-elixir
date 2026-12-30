@@ -200,8 +200,9 @@ defmodule Pulsar.Producer do
 
   - `:partition_key` - decides the partition of a partitioned topic, hashed under the
     producer's `:hashing_scheme`, and is carried with the message so a `:key_shared`
-    subscription can use it. Must be a binary; before 3.0 any term was accepted here
-  - `:properties` - a map of user properties carried with the message
+    subscription can use it. Must be valid UTF-8, or the call raises
+  - `:properties` - a map of user properties carried with the message. Keys and values are converted
+    with `to_string/1`, and must be valid UTF-8, or the call raises
   - `:event_time` - the message's event time, in milliseconds
   - `:deliver_at_time` / `:deliver_after` - delayed delivery. `:deliver_after` counts from this
     call. The broker delays whole entries, so a delayed message is published on its own rather
@@ -232,7 +233,7 @@ defmodule Pulsar.Producer do
         deadline = Topology.deadline(timeout)
 
         with {:ok, producer} <- resolve(producer, opts),
-             do: send_by(deadline, producer, message, fix_delivery(opts))
+             do: send_by(deadline, producer, message, prepare(opts))
 
       timeout ->
         with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
@@ -284,7 +285,7 @@ defmodule Pulsar.Producer do
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
     with {:ok, producer} <- resolve(producer, opts),
-         do: publish_async(producer, message, fix_delivery(opts))
+         do: publish_async(producer, message, prepare(opts))
   end
 
   # A producer found by name comes with its routes, once it has them.
@@ -377,6 +378,32 @@ defmodule Pulsar.Producer do
     {:ok, ref}
   end
 
+  defp prepare(opts) do
+    opts = fix_delivery(opts)
+    check_partition_key(Keyword.get(opts, :partition_key))
+    check_properties(Keyword.get(opts, :properties))
+    opts
+  end
+
+  # A bad string fails its caller here, rather than the worker and every send it holds.
+  defp check_partition_key(nil), do: :ok
+  defp check_partition_key(key) when is_binary(key), do: check_utf8(key, :partition_key)
+  defp check_partition_key(_key), do: raise(ArgumentError, ":partition_key must be a binary")
+
+  defp check_properties(nil), do: :ok
+
+  defp check_properties(properties) when is_map(properties) do
+    Enum.each(properties, fn {key, value} ->
+      key |> to_string() |> check_utf8(:properties)
+      value |> to_string() |> check_utf8(:properties)
+    end)
+  end
+
+  defp check_utf8(string, option) do
+    if not String.valid?(string, :fast_ascii),
+      do: raise(ArgumentError, "#{inspect(option)} must be valid UTF-8, got: #{inspect(string)}")
+  end
+
   # A delay counts from this call, however long the send then waits for a producer, or moves
   # between the segments of a scalable topic.
   defp fix_delivery(opts) do
@@ -398,7 +425,7 @@ defmodule Pulsar.Producer do
   # Reading another process is most of the cost of finding a worker, so what kind of process it is
   # gets read only for one without routes.
   defp resolve_worker({producer, nil}, opts) do
-    with :error <- Routes.find(producer, partition_key(opts)) do
+    with :error <- Routes.find(producer, Keyword.get(opts, :partition_key)) do
       case Topology.kind(producer) do
         # Its name is registered before its init/1 runs.
         :root -> {:error, :not_ready}
@@ -408,15 +435,7 @@ defmodule Pulsar.Producer do
     end
   end
 
-  defp resolve_worker({_producer, routes}, opts), do: Routes.route(routes, partition_key(opts))
-
-  # A bad key fails its caller here, rather than the router.
-  defp partition_key(opts) do
-    case Keyword.get(opts, :partition_key) do
-      key when is_binary(key) or is_nil(key) -> key
-      _key -> raise ArgumentError, ":partition_key must be a binary"
-    end
-  end
+  defp resolve_worker({_producer, routes}, opts), do: Routes.route(routes, Keyword.get(opts, :partition_key))
 
   @doc false
   def id(opts), do: Keyword.get_lazy(opts, :name, fn -> "#{Keyword.get(opts, :topic)}-producer" end)

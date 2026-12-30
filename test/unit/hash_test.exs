@@ -150,8 +150,7 @@ defmodule Pulsar.HashTest do
       end
     end
 
-    # murmur3 and phash2 hash bytes, so checking UTF-8 would cost a scan per send to reject
-    # what partition_key's string field rejects anyway.
+    # murmur3 and phash2 hash bytes. `Pulsar.Producer` has already checked that the key is valid UTF-8.
     test "routes a key that is not valid UTF-8 under the byte-oriented schemes" do
       for scheme <- [:murmur3_32, :phash2_legacy] do
         assert Hash.partition(scheme, <<0xFF, 0xFE>>, 8) in 0..7

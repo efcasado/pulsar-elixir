@@ -14,6 +14,10 @@ defmodule Pulsar.Broker do
 
   require Logger
 
+  # In words, about 370 kB. Every message a connection passes on leaves garbage behind, which the
+  # default heap has to collect more often.
+  @min_heap_size 46_422
+
   defstruct [
     :name,
     :connection_slot,
@@ -100,7 +104,7 @@ defmodule Pulsar.Broker do
   """
   @spec start_link(String.t(), keyword()) :: {:ok, pid()} | :ignore | {:error, term()}
   def start_link(broker_url, opts) do
-    :gen_statem.start_link(__MODULE__, Keyword.put(opts, :url, broker_url), [])
+    :gen_statem.start_link(__MODULE__, Keyword.put(opts, :url, broker_url), spawn_opt: [min_heap_size: @min_heap_size])
   end
 
   @doc """

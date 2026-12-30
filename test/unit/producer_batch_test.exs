@@ -121,14 +121,8 @@ defmodule Pulsar.Producer.BatchTest do
     end
 
     test "names the option that cannot be encoded", %{state: state} do
-      for {option, value} <- [
-            partition_key: <<255>>,
-            properties: %{<<255>> => "value"},
-            properties: %{"key" => <<255>>},
-            event_time: -1,
-            event_time: 2 ** 64
-          ] do
-        assert_raise ArgumentError, ~r/:#{option}/, fn -> flush(state, [[{option, value}]]) end
+      for time <- [-1, 2 ** 64] do
+        assert_raise ArgumentError, ~r/:event_time/, fn -> flush(state, [[event_time: time]]) end
       end
 
       assert_raise FunctionClauseError, fn -> flush(state, [[properties: [a: 1]]]) end
