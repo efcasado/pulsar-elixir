@@ -1,0 +1,538 @@
+/* Inter and JetBrains Mono, Latin subsets. SIL Open Font License, see fonts/. */
+@font-face {
+  font-family: "Inter";
+  src: url("fonts/Inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("fonts/JetBrainsMono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+/* Violet, blue, and ink come from brand/README.md. */
+:root {
+  color-scheme: only light;
+  --bg: #fff;
+  --ink: #221a35;
+  --muted: #625a73;
+  --line: #e6e1ee;
+  --wire: #9d8fba;
+  --control: #c6bbd8;
+  --tint: #eae0f9;
+  --lane: #f7f4fc;
+  --violet: #6532b5;
+  --blue: #087fdc;
+  --red: #cb2a4c;
+  --red-soft: #fbdbe2;
+  --button-hover: #4f248f;
+  --on-violet: #fff;
+  --card: #fff;
+  --proc: #f5effe;
+  --proc-line: #d8c8f2;
+  --card-line: #ddd6e9;
+  --shade: #2a1a5012;
+  --grid: #dcd4ea;
+  --rule: #efeaf7;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --header: 4rem;
+  --pills: 5.5rem;
+  --dots: radial-gradient(var(--grid) 1px, transparent 1.5px) 0 0 / 1.25rem 1.25rem round;
+
+  font-family: var(--sans);
+  color: var(--ink);
+  background: var(--bg);
+  line-height: 1.55;
+  letter-spacing: -0.011em;
+  -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body, h1, h2, h3, p, ol, ul, pre { margin: 0; }
+ol, ul { padding: 0; list-style: none; }
+body { overflow-x: clip; }
+[hidden] { display: none !important; }
+
+html { scroll-padding-top: calc(var(--header) + 1rem); }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+::selection { background: var(--violet); color: var(--on-violet); }
+h1, h2, h3 { font-weight: 500; text-wrap: balance; }
+h2 { font-size: clamp(1.5rem, 1.25rem + 1.1vw, 2.125rem); letter-spacing: -0.03em; line-height: 1.15; }
+h3 { font-size: 1.125rem; letter-spacing: -0.015em; line-height: 1.35; }
+p { text-wrap: pretty; }
+code, pre, .output, .editor-bar { font-family: var(--mono); font-variant-ligatures: none; letter-spacing: 0; }
+/* The dark panels. */
+:is(.install, .editor, .learn) { --ink: #fff; --muted: #b5adc8; --line: #352d4d; --lane: #221b38; --wire: #7464a2; --violet: #b99aff; }
+:is(.install, .editor) { border: 1px solid var(--line); background: #120e20; color: #e8e3f3; }
+code i { font-style: normal; }
+code .s { color: #8fdcc0; }
+code .a { color: #f0c38a; }
+p code { font-size: 0.9em; }
+
+a { color: inherit; text-decoration-color: var(--wire); text-decoration-thickness: 1px; text-underline-offset: 0.25em; }
+a:hover { color: var(--violet); text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--violet); outline-offset: 3px; border-radius: 4px; }
+
+.container { width: min(100% - 2 * clamp(1.25rem, 4vw, 2.5rem), 68rem); margin-inline: auto; }
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  z-index: 3;
+  top: 0.5rem;
+  left: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--violet);
+  color: var(--on-violet);
+}
+.skip-link:not(:focus) { transform: translateY(-200%); }
+
+.icon { width: 1.125rem; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Header */
+
+.site-header .container { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: var(--header); }
+.home { display: block; border-radius: 4px; }
+.logo { display: block; width: 10rem; height: auto; }
+.lettering { fill: var(--ink); }
+.drop { fill: var(--violet); }
+.site-header nav { display: flex; gap: clamp(0.25rem, 1.5vw, 0.75rem); margin-right: -0.625rem; }
+.site-header nav a { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.625rem; color: var(--ink); font-size: 0.875rem; font-weight: 500; text-decoration: none; transition: color 150ms; }
+.site-header nav a:hover { color: var(--violet); }
+.site-header nav svg { width: 1.125rem; fill: currentColor; }
+.site-header nav .chart { fill: none; stroke: currentColor; stroke-linecap: round; stroke-width: 2.25; }
+
+.site-header { position: sticky; z-index: 2; top: 0; border-bottom: 1px solid var(--line); background: var(--bg); }
+/* The line under the header appears once the page scrolls. */
+@supports (animation-timeline: scroll()) {
+  .site-header { animation: header-line linear both; animation-timeline: scroll(); animation-range: 0 3rem; }
+  @keyframes header-line { from { border-color: transparent; } }
+}
+
+/* Hero */
+
+.hero { display: grid; justify-items: center; gap: 2rem; padding-top: clamp(2.5rem, 9vh, 5.5rem); text-align: center; }
+h1 { font-size: clamp(2.25rem, 1.4rem + 3.4vw, 4rem); letter-spacing: -0.04em; line-height: 1.05; }
+.lede { margin-top: clamp(0.625rem, 1.5vw, 1.125rem); color: var(--muted); font-size: clamp(1rem, 0.9rem + 0.4vw, 1.1875rem); letter-spacing: -0.015em; line-height: 1.5; text-wrap: balance; }
+.hero-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.75rem; }
+
+.button {
+  display: grid;
+  place-items: center;
+  min-height: 2.75rem;
+  padding: 0.5rem 1.25rem;
+  border: 1px solid var(--violet);
+  border-radius: 0.625rem;
+  background: var(--violet);
+  color: var(--on-violet);
+  font-weight: 500;
+  font-size: 0.9375rem;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 150ms, border-color 150ms;
+}
+.button:hover { border-color: var(--button-hover); background: var(--button-hover); color: var(--on-violet); }
+.button.is-quiet { border-color: var(--control); background: var(--bg); color: var(--ink); }
+.button.is-quiet:hover { border-color: currentColor; color: var(--violet); }
+
+.install {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding-left: 1rem;
+  border-radius: 0.625rem;
+  text-align: left;
+  font-size: 0.8125rem;
+}
+.install:has([hidden]) { padding-right: 1rem; }
+.nowrap { white-space: nowrap; }
+
+.copy {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+  transition: color 150ms;
+}
+.copy:hover { color: var(--ink); }
+.copy:focus-visible { outline-offset: -5px; border-radius: 0.625rem; }
+.icon-done, .is-copied .icon-copy { display: none; }
+.is-copied .icon-done { display: inline; stroke: var(--violet); }
+
+/* Drawings. White boxes with a track are logs, and tinted ones are processes. Messages are blue on the move, violet once stored, and red once failed. */
+
+.drawing { display: block; width: 100%; height: auto; overflow: visible; }
+.on-narrow { display: none; }
+.drawing text { fill: var(--muted); font: 500 11px var(--sans); }
+.drawing .name { fill: var(--ink); font-size: 12px; font-weight: 600; letter-spacing: -0.01em; }
+.drawing .mono { font-family: var(--mono); letter-spacing: 0; }
+.drawing .on-fill { fill: var(--on-violet); font-weight: 600; }
+
+.cell.violet { fill: var(--violet); }
+.cell.blue { fill: var(--blue); }
+.cell.mid { fill: #835acf; }
+.cell.deep { fill: #40228a; }
+.cell.tint { fill: #d9ccf0; }
+.cell.slot { fill: #e6dff2; }
+.cell.well { fill: #e3d8f6; }
+.cell.red { fill: var(--red); }
+
+.card { fill: var(--card); stroke: var(--card-line); filter: drop-shadow(0 1px 1px var(--shade)) drop-shadow(0 4px 8px var(--shade)); }
+.card.proc { fill: var(--proc); stroke: var(--proc-line); filter: none; }
+.card.is-client { fill: #3f1d80; stroke: none; }
+.card.is-root { fill: #6532b5; stroke: none; }
+.card.is-broker { fill: #dccbf8; stroke: #bfa3ec; }
+.drawing .on-solid { fill: #fff; }
+.track { fill: #f6f3fb; }
+.card.sealed { fill: var(--lane); filter: none; }
+.card.off { fill: var(--bg); stroke: var(--red); stroke-dasharray: 3 3; }
+.dot { fill: var(--blue); }
+
+.line { fill: none; stroke: var(--wire); stroke-width: 1.25; }
+.line.monitor { stroke-width: 2; stroke-linecap: round; stroke-dasharray: 0 4.4; }
+.line.off { stroke: var(--red); stroke-dasharray: 3 3; }
+.beam { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 22 200; stroke-dashoffset: 23; opacity: 0; }
+
+.trail { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 16 200; opacity: 0; }
+.trail.red { stroke: var(--red); }
+.ring { fill: none; stroke: var(--blue); stroke-width: 1.5; }
+
+.badge circle { fill: #e4d7f9; }
+.badge path { fill: none; stroke: var(--violet); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.badge.cross circle { fill: var(--red-soft); }
+.badge.cross path { stroke: var(--red); }
+
+.head { stroke: var(--ink); stroke-width: 1.5; }
+.tag { fill: var(--ink); }
+.drawing .tag-text { fill: var(--bg); font-family: var(--mono); }
+.read-head { stroke: var(--blue); stroke-width: 2; stroke-linecap: round; }
+.pack-bar { fill: var(--on-violet); opacity: 0.7; }
+.cut { fill: none; stroke: var(--proc); stroke-width: 2; stroke-dasharray: 3 2.75; }
+.bundle { fill: none; stroke: var(--violet); stroke-width: 1.5; }
+.halo-ring { fill: none; stroke: var(--blue); stroke-width: 2; }
+.drawing .live { fill: var(--violet); }
+.drawing .fail { fill: var(--red); }
+
+/* These rules hold each drawing's finished state. The animations below only say where it starts. */
+.fly { offset-distance: 100%; offset-rotate: 0deg; }
+.fly, .leave, .blip, .halo, .moving { opacity: 0; }
+.halo { transform-box: fill-box; transform-origin: center; }
+
+/* The stream: the logo's dot leaves the drop, joins the topic, and is acknowledged. */
+
+.stream { max-width: 55rem; margin-top: clamp(4rem, 14vh, 7.5rem); }
+:is(.stream, .canvas) { position: relative; }
+:is(.stream, .canvas)::before { position: absolute; z-index: -1; inset: -1.5rem -1rem; background: var(--dots); mask-image: radial-gradient(closest-side, #000, transparent); content: ""; }
+.stream-drawing .name { font-size: 14px; }
+.stream-drawing .mono { font-size: 11.5px; }
+.stream-drawing.on-narrow .name { font-size: 10.5px; }
+.stream .dot { offset-rotate: 0deg; }
+.stream .dot.deliver, .glow, .received { opacity: 0; }
+.received { fill: var(--blue); }
+.glow { fill: none; stroke: var(--blue); stroke-width: 1.5; }
+
+/* Motion: site.js marks a drawing as running once it comes into focus. It plays once and stays finished. */
+
+.has-motion :is(.stream, .feature) :is(.dot, .beam, .advance, .glow, .received, .acked, .fly, .queue, .enter, .leave, .blip, .scan, .halo, .trail, .moving) {
+  animation: var(--dur, 0.8s) cubic-bezier(0.4, 0.1, 0.2, 1) var(--t, 0s) both paused;
+}
+.has-motion .is-running * { animation-play-state: running !important; }
+
+.has-motion .stream { --tick: 1.3s; }
+.has-motion .stream :is(.send, .advance) { animation-duration: var(--tick); animation-iteration-count: 3; }
+.has-motion .stream :is(.deliver, .glow, .received, .acked) { animation-duration: var(--tick); animation-delay: calc(var(--tick) * (var(--k) + 0.55)); }
+.has-motion .stream .dot.send { animation-name: send; }
+.has-motion .stream .beam.send { animation-name: send-trail; }
+.has-motion .stream .advance { animation-name: advance; }
+.has-motion .stream .dot.deliver { animation-name: deliver; }
+.has-motion .stream .beam.deliver { animation-name: deliver-trail; }
+.has-motion .stream .glow { animation-name: glow; }
+.has-motion .stream .received { animation-name: received; }
+.has-motion .stream .acked { animation-name: acked; }
+
+.has-motion .feature .fly { animation-name: fly; }
+.has-motion .feature .fly.pausing { animation-name: fly-pausing; animation-timing-function: linear; }
+.has-motion .feature :is(.queue, .scan) { animation-name: shift; animation-timing-function: linear; }
+.has-motion .feature .enter { --dur: 0.35s; animation-name: enter; }
+.has-motion .feature .leave { --dur: 0.35s; animation-name: leave; }
+.has-motion .feature .blip { animation-name: blip; }
+.has-motion .feature .halo { animation-name: halo; }
+.has-motion .feature .trail { animation-name: trail; }
+.has-motion .feature .trail.back { animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1); }
+.has-motion .feature .moving { animation-name: moving; animation-timing-function: linear; }
+.has-motion .feature :is(.enter > .badge, .pop) { transform-box: fill-box; transform-origin: center; animation: pop 0.45s cubic-bezier(0.2, 1.5, 0.4, 1) var(--t) both paused; }
+
+@keyframes send {
+  0% { offset-distance: 0%; animation-timing-function: cubic-bezier(0.6, 0, 0.5, 1); }
+  38% { offset-distance: 100%; transform: scale(0.45); opacity: 1; }
+  42% { offset-distance: 100%; transform: scale(0.3); opacity: 0; }
+  43%, 55% { offset-distance: 0%; transform: scale(0); opacity: 1; animation-timing-function: cubic-bezier(0.2, 1.3, 0.4, 1); }
+  80%, 100% { offset-distance: 0%; transform: scale(1); }
+}
+@keyframes send-trail {
+  0% { stroke-dashoffset: 22; opacity: 0; animation-timing-function: cubic-bezier(0.6, 0, 0.5, 1); }
+  38% { stroke-dashoffset: -78; opacity: 1; }
+  48% { stroke-dashoffset: -101; opacity: 1; }
+  49%, 100% { stroke-dashoffset: -101; opacity: 0; }
+}
+@keyframes advance {
+  0%, 34% { transform: none; animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1); }
+  72%, 100% { transform: translateX(var(--pitch)); }
+}
+@keyframes deliver {
+  0% { offset-distance: 0%; opacity: 0; animation-timing-function: ease-in-out; }
+  8% { opacity: 1; }
+  45% { offset-distance: 100%; opacity: 1; }
+  50%, 100% { offset-distance: 100%; opacity: 0; }
+}
+@keyframes deliver-trail {
+  0% { stroke-dashoffset: 22; opacity: 0; animation-timing-function: ease-in-out; }
+  1% { opacity: 1; }
+  45% { stroke-dashoffset: -78; opacity: 1; }
+  55% { stroke-dashoffset: -101; opacity: 1; }
+  56%, 100% { stroke-dashoffset: -101; opacity: 0; }
+}
+@keyframes glow { 0%, 45% { opacity: 0; } 52%, 75% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes received { 0%, 45% { opacity: 0; } 52%, 75% { opacity: 1; } 85%, 100% { opacity: 0; } }
+@keyframes acked { 0%, 75% { opacity: 0; } }
+
+/* A message travels under the cards, and is gone once a cell has appeared in its place. */
+@keyframes fly { from { offset-distance: 0%; opacity: 1; } 99.9% { opacity: 1; } }
+@keyframes fly-pausing {
+  99.9% { opacity: 1; }
+  0% { offset-distance: 0%; opacity: 1; animation-timing-function: cubic-bezier(0.4, 0.1, 0.2, 1); }
+  30% { offset-distance: var(--stop); }
+  70% { offset-distance: var(--stop); animation-timing-function: cubic-bezier(0.5, 0, 0.2, 1); }
+}
+@keyframes shift { from { transform: translateX(var(--x)); } }
+/* The light follows its message, and both end under a card. */
+@keyframes trail { from { stroke-dashoffset: 16; opacity: 1; } 99.9% { opacity: 1; } to { stroke-dashoffset: -84; } }
+@keyframes moving { 0%, 100% { opacity: 0; } 12%, 80% { opacity: 1; } }
+@keyframes pop { from { transform: scale(0.4); } }
+@keyframes enter { from { opacity: 0; } }
+@keyframes leave { from { opacity: 1; } }
+@keyframes blip { 0% { opacity: 0; } 15%, 85% { opacity: 1; } }
+@keyframes halo { 0% { opacity: 0; } 1% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(1.1, 1.25); } }
+
+/* Sits above the top right corner of its drawing. */
+.replay { position: absolute; right: 0; bottom: calc(100% + 0.5rem); display: none; place-items: center; width: 1.875rem; height: 1.875rem; padding: 0; border: 1px solid var(--control); border-radius: 50%; background: var(--bg); color: var(--muted); cursor: pointer; transition: color 150ms, border-color 150ms; }
+.has-motion .replay { display: grid; }
+.replay:hover { border-color: currentColor; color: var(--violet); }
+.replay:focus-visible { border-radius: 50%; }
+.replay svg { width: 0.875rem; height: 0.875rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2; }
+
+/* Features */
+
+.features { padding-top: clamp(4.5rem, 13vh, 8rem); }
+.features h2 { text-align: center; }
+
+/* The pills stay in view under the header for as long as the features do. */
+.pills { position: sticky; z-index: 1; top: var(--header); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.375rem 1rem; height: var(--pills); margin: 1rem -1rem 0; padding-inline: 1rem; background: var(--bg); }
+.pills::after { position: absolute; top: 100%; right: 0; left: 0; height: 1rem; background: linear-gradient(var(--bg), transparent); pointer-events: none; content: ""; }
+.pills ul { display: flex; gap: 0.375rem; }
+.pills a { display: block; padding: 0.25rem 0.75rem; border: 1px solid transparent; border-radius: 2rem; color: var(--muted); font-size: 0.8125rem; font-weight: 500; line-height: 1.375rem; text-decoration: none; white-space: nowrap; transition: color 150ms, background-color 150ms, border-color 150ms; }
+.pills a:hover { color: var(--ink); }
+.pill-groups a { background: var(--lane); }
+.pill-items a { border-color: var(--control); }
+.pills a[aria-current] { color: var(--violet); }
+.pill-groups a[aria-current] { background: var(--tint); }
+.pill-items a.is-beside { color: var(--violet); }
+.pill-items a[aria-current] { border-color: currentColor; background: var(--tint); }
+.pill-items ul:not(.is-open) { display: none; }
+@media (scripting: none) {
+  .copy, .pill-items { display: none; }
+  .install { padding-right: 1rem; }
+  .pill-groups a[aria-current] { background: var(--lane); color: var(--muted); }
+}
+
+.feature-list { margin-top: 0.5rem; }
+/* Padding rather than a gap, so that there is always a feature on the line that site.js watches. A link puts its feature just above that line. */
+.feature { --space: clamp(3.5rem, 8vh, 4.5rem); --canvas: 27.25rem; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, var(--canvas)); gap: 2rem clamp(1.5rem, 5vw, 4rem); align-items: center; padding-block: var(--space); scroll-margin-top: max(calc(var(--pills) - 1rem), 45svh - var(--header) - 16rem); }
+.feature + .feature { border-top: 1px solid var(--line); }
+.feature h3 { font-size: 1.5rem; letter-spacing: -0.03em; line-height: 1.2; }
+.feature p { max-width: 23rem; margin-top: 0.625rem; color: var(--muted); }
+.feature-links { display: flex; gap: 1.25rem; margin-top: 0.875rem; font-size: 0.875rem; font-weight: 500; }
+.feature-links a { padding-block: 0.25rem; }
+.canvas .drawing text { font-size: 10px; }
+.canvas .drawing .name { font-size: 11px; }
+
+.also { margin-top: 1.5rem; text-align: center; color: var(--muted); font-size: 0.875rem; }
+
+/* Get started */
+
+.start {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2rem clamp(2rem, 6vw, 5rem);
+  align-items: start;
+  padding-block: clamp(4rem, 12vh, 7.5rem);
+}
+.start-copy { position: sticky; top: calc(var(--header) + 2rem); padding-top: 0.5rem; }
+.start-copy > p { margin-top: 0.875rem; color: var(--muted); }
+.steps { margin-top: 1.75rem; counter-reset: step; }
+.steps li { display: flex; align-items: baseline; gap: 1rem; padding-block: 0.75rem; border-top: 1px solid var(--line); font-size: 0.9375rem; font-weight: 500; }
+.steps li:last-child { border-bottom: 1px solid var(--line); }
+.steps li::before { counter-increment: step; content: counter(step); color: var(--violet); font: 500 0.8125rem var(--mono); }
+.start-copy .start-links { margin-top: 1.25rem; color: var(--ink); font-size: 0.875rem; font-weight: 500; }
+
+.editor { overflow: hidden; border-radius: 1rem; font-size: 0.8125rem; container-type: inline-size; }
+.editor-bar { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; padding-left: 1.5rem; border-bottom: 1px solid #2c2543; color: var(--muted); font-size: 0.75rem; }
+/* The longest line has 44 characters of 0.6em each, and shrinks to fit. */
+.editor pre { padding: 1.5rem; font-size: min(1em, (100cqi - 2rem) / 26.6); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.editor .m { color: #8fd3ff; }
+.editor .k { color: #c9b0ff; }
+.output { padding: 0.875rem 1.5rem; border-top: 1px solid #2c2543; color: #59c5ff; }
+
+/* Learn more */
+
+.learn { background: #120e20; color: var(--ink); padding-top: clamp(4rem, 10vh, 6rem); }
+.destinations { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 1.75rem; overflow: hidden; border: 1px solid var(--line); border-radius: 1rem; }
+.destinations li + li { border-left: 1px solid var(--line); }
+.destinations a { display: block; height: 100%; padding: 1.5rem; text-decoration: none; transition: background-color 150ms; }
+.destinations a:hover { background: var(--lane); color: inherit; }
+.destinations a:focus-visible { outline-offset: -4px; border-radius: 1rem; }
+.destinations h3 { display: flex; align-items: center; justify-content: space-between; font-size: 1.0625rem; }
+.destinations .icon { color: var(--muted); transition: color 150ms, transform 150ms; }
+.destinations a:hover .icon { color: var(--violet); transform: translate(2px, -2px); }
+.destinations p { max-width: 19rem; margin-top: 0.375rem; color: var(--muted); font-size: 0.9375rem; }
+
+.site-footer { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0.75rem 2rem; padding-block: clamp(3rem, 8vh, 4.5rem) 2rem; color: var(--muted); font-size: 0.875rem; }
+.site-footer a:hover { color: var(--ink); }
+.heart { width: 0.875rem; margin-inline: 0.0625rem; fill: var(--violet); vertical-align: -0.125em; }
+
+/* The pills spread out with the width of the window. */
+
+@media (width > 40rem) and (height > 30rem) {
+  .pills { row-gap: clamp(0.375rem, 1vw - 0.125rem, 0.75rem); }
+  .pills ul { gap: clamp(0.375rem, 1.5vw - 0.3rem, 1rem); }
+  .pills a { padding-inline: clamp(0.75rem, 1.3vw, 1.125rem); }
+}
+
+/* Desktops show the features as a grid of pairs in one light frame, so that each drawing sits right below its text. The last of three takes a row of its own. */
+
+@media (width > 60rem) {
+  :root { --pills: 6.5rem; }
+  .stream::after { position: absolute; z-index: -2; inset: -7rem -4rem -5rem; background: radial-gradient(closest-side, #eee4fd, transparent); content: ""; }
+  /* The title and its pills sit halfway between the drawing and the grid. */
+  .features { --gap: clamp(3.5rem, 9vh, 5rem); padding-top: var(--gap); }
+  .pills a { font-size: 0.875rem; }
+  .feature-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: var(--gap); border: 1px solid var(--line); border-radius: 1.25rem; }
+  .feature { grid-row: span 2; grid-template: subgrid / minmax(0, 1fr); gap: 1.75rem; align-items: stretch; padding: clamp(1.75rem, 3vw, 2.75rem); scroll-margin-top: max(var(--pills), 45svh - var(--header) - 16rem); }
+  .feature + .feature { border-color: var(--rule); }
+  .feature:nth-child(2) { border-top: 0; }
+  .feature.is-right { border-left: 1px solid var(--rule); }
+  .feature.is-wide { grid-column: span 2; grid-row: auto; grid-template: auto / repeat(2, minmax(0, 1fr)); gap: 0 5.5rem; align-items: center; }
+  .feature-copy { display: flex; flex-direction: column; }
+  .feature:not(.is-wide) .feature-links { margin-top: auto; padding-top: 0.875rem; }
+  .canvas { display: grid; align-items: center; }
+  .feature:not(.is-wide) .replay { bottom: calc(100% + 1.75rem); }
+  .is-wide .canvas { padding-top: 2.375rem; }
+  .is-wide .replay { top: 0; bottom: auto; }
+  .also { margin-top: 2.5rem; }
+}
+
+/* Narrow screens */
+
+@media (max-width: 60rem) {
+  .start { grid-template-columns: minmax(0, 1fr); }
+  .start-copy { position: static; }
+}
+
+/* Phones get a smaller base size, so that type, spacing, and controls shrink together. */
+
+@media (max-width: 40rem), (max-height: 30rem) {
+  :root { --header: 3.25rem; --pills: 5rem; font-size: 87.5%; }
+}
+
+@media (max-width: 40rem) {
+  .site-header nav a { font-size: 0.9375rem; }
+  .logo { width: 9rem; }
+  .hero { gap: 1.75rem; padding-top: 3.25rem; }
+  .hero-actions { display: grid; grid-template-columns: 1fr 1fr; justify-self: stretch; }
+  .install { grid-column: span 2; gap: 0; padding-left: 0.875rem; font-size: 0.7875rem; }
+  .install .copy { width: 2.25rem; }
+  .stream { max-width: 26rem; margin-top: 5.75rem; }
+  .on-wide { display: none; }
+  .on-narrow { display: block; }
+  .features { padding-top: 6.5rem; }
+  .also { margin-top: 0.5rem; }
+  .start { gap: 2.75rem; padding-block: 7rem; }
+  .learn { padding-top: 6rem; }
+  .pills { margin-top: 1.25rem; }
+  .pills ul { gap: 0.25rem; }
+  .pills a { padding: 0.1875rem 0.5625rem; }
+  .feature h3 { font-size: 1.25rem; }
+  .canvas .drawing text { font-size: 12px; }
+  .canvas .drawing .name { font-size: 13px; }
+  .editor pre { padding: 1.25rem 1rem; }
+  .editor-bar, .output { padding-left: 1rem; }
+  .destinations { grid-template-columns: minmax(0, 1fr); }
+  .destinations li + li { border-top: 1px solid var(--line); border-left: 0; }
+  .destinations a { padding: 1.125rem 1.25rem; }
+}
+
+@media (max-width: 30rem) {
+  .site-header nav span { position: absolute; width: 1px; overflow: hidden; clip-path: inset(50%); }
+  .site-header nav { margin-right: -0.75rem; }
+  .site-header nav a { padding: 0.75rem; }
+  .site-header nav svg { width: 1.375rem; }
+}
+
+@media (max-width: 22rem) {
+  .pills ul { gap: 0.1875rem; }
+  .pills a { padding-inline: 0.375rem; font-size: 0.75rem; }
+}
+
+/* Upright phones put the drawing below its text. */
+
+@media (max-width: 40rem) and (orientation: portrait) {
+  .feature { --space: 4rem; grid-template-columns: minmax(0, 1fr); gap: 2rem; }
+  .feature p { margin-top: 0.75rem; }
+  .feature-links { margin-top: 1.125rem; }
+  /* A new group of features starts further away than the next feature of the same group. */
+  .feature.is-first { padding-top: 6rem; }
+  .feature:has(+ .is-first) { padding-bottom: 6rem; }
+  .canvas { width: 100%; max-width: var(--canvas); margin-inline: auto; }
+  /* On the row of the links. */
+  .canvas .replay { bottom: calc(100% + 2rem); }
+}
+
+/* Phones on their side: fit the hero and each drawing to the height of the screen. */
+
+@media (max-height: 30rem) and (orientation: landscape) {
+  .hero { gap: 0.875rem; padding-top: 0.75rem; }
+  h1 { font-size: 2.25rem; }
+  .lede { margin-top: 0.375rem; font-size: 1rem; }
+  .stream { margin-top: 2.5rem; }
+  .features { padding-top: 4rem; }
+  .feature { --space: 2.25rem; --canvas: min(54%, (100svh - var(--header) - var(--pills) - var(--space) - 0.5rem) * 376 / 240); }
+  .replay { bottom: calc(100% + 0.25rem); }
+  .feature h3 { font-size: 1.125rem; }
+}
+
+@media (min-width: 48rem) and (max-height: 30rem) and (orientation: landscape) {
+  :root { --pills: 3rem; }
+  .pills { flex-direction: row; justify-content: space-between; }
+}
