@@ -33,7 +33,7 @@ jobs:
 
       # Set the repository's Pages publishing source to GitHub Actions before the first deploy.
       - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Upload site files
         uses: actions/upload-pages-artifact@v4
