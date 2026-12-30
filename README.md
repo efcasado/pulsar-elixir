@@ -4,6 +4,7 @@
 [![Coverage Status](https://coveralls.io/repos/github/efcasado/pulsar-elixir/badge.svg?branch=main)](https://coveralls.io/github/efcasado/pulsar-elixir?branch=main)
 [![Package Version](https://img.shields.io/hexpm/v/pulsar_elixir.svg)](https://hex.pm/packages/pulsar_elixir)
 [![hexdocs.pm](https://img.shields.io/badge/hex-docs-purple.svg)](https://hexdocs.pm/pulsar_elixir/)
+[![Benchmarks](https://img.shields.io/badge/benchmarks-results-2f6f8f.svg)](https://efcasado.github.io/pulsar-clients-benchmarks/)
 
 An Elixir client for [Apache Pulsar](https://pulsar.apache.org/).
 
