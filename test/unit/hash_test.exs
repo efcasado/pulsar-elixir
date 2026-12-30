@@ -138,6 +138,10 @@ defmodule Pulsar.HashTest do
       end
     end
 
+    test "does not hash a key when there is one partition" do
+      for scheme <- [nil | Hash.schemes()], do: assert(Hash.partition(scheme, <<255>>, 1) == 0)
+    end
+
     # :erlang.phash2/2 accepts any term, so without this :phash2_legacy would keep routing atom
     # keys that stop working on the switch to :murmur3_32 it exists to migrate towards.
     test "rejects a non-binary key under every scheme" do

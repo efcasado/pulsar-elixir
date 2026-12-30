@@ -375,13 +375,11 @@ defmodule Pulsar.ProducerTest do
     end
 
     test "raises on a key that its hashing scheme cannot read" do
-      for partitions <- [1, 8] do
-        root = start_routing_topology(hashing_scheme: :java_string_hash)
-        start_partitions(root, partitions)
+      root = start_routing_topology(hashing_scheme: :java_string_hash)
+      start_partitions(root, 8)
 
-        assert_raise ArgumentError, ~r/must be valid UTF-8/, fn ->
-          Producer.send(root, "payload", partition_key: <<255>>)
-        end
+      assert_raise ArgumentError, ~r/must be valid UTF-8/, fn ->
+        Producer.send(root, "payload", partition_key: <<255>>)
       end
     end
 
