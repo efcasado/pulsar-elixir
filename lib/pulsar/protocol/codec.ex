@@ -89,6 +89,10 @@ defmodule Pulsar.Protocol.Codec do
     [varint(byte_size(encoded)), encoded]
   end
 
+  defp encode_value(:string, string) when is_binary(string) do
+    if String.valid?(string, :fast_ascii), do: [varint(byte_size(string)), string], else: Wire.encode(:string, string)
+  end
+
   defp encode_value(type, value), do: Wire.encode(type, value)
 
   @spec varint(non_neg_integer()) :: binary()
@@ -200,6 +204,12 @@ defmodule Pulsar.Protocol.Codec do
 
   defp decode_value(:uint32, n) when n <= 0xFFFFFFFF, do: n
   defp decode_value(:uint64, n), do: n
+
+  # protobuf checks UTF-8 without `:fast_ascii`, which takes longer for most strings.
+  defp decode_value(:string, string) do
+    if String.valid?(string, :fast_ascii), do: string, else: Wire.decode(:string, string)
+  end
+
   defp decode_value(type, value), do: Wire.decode(type, value)
 
   defp decode_packed(<<>>, _type, values), do: values

@@ -94,6 +94,27 @@ defmodule Pulsar.Producer.SendAsyncTest do
     refute_received {:sent_opts, _opts}
   end
 
+  test "raises in the caller for a key or property that is not valid UTF-8" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+
+    for {option, value} <- [
+          partition_key: <<255>>,
+          partition_key: String.duplicate("a", 20) <> <<255>>,
+          properties: %{<<255>> => "value"},
+          properties: %{"key" => <<255>>}
+        ],
+        send <- [&Producer.send_async/3, &Producer.send(&1, &2, [timeout: 1_000] ++ &3)] do
+      assert_raise ArgumentError, ~r/:#{option} must be valid UTF-8/, fn ->
+        send.(worker, "payload", [{option, value}])
+      end
+    end
+
+    valid = [partition_key: "clé 🔑", properties: %{"größe" => "∞", atom: 1}]
+    assert :ok = Producer.send(worker, "payload", valid)
+    assert_received {:sent_opts, ^valid}
+    refute_received {:sent_opts, _opts}
+  end
+
   test "preserves linked exit semantics", ctx do
     assert {:noreply, state} = Worker.handle_info({:EXIT, self(), :normal}, ctx.state)
     assert state == ctx.state
