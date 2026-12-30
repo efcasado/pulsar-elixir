@@ -9,7 +9,7 @@ defmodule Pulsar.Producer.Batch do
   @type message :: %{
           payload: binary(),
           partition_key: String.t() | nil,
-          ordering_key: String.t() | nil,
+          ordering_key: binary() | nil,
           properties: map() | nil,
           event_time: integer() | nil,
           taken_at: integer(),
@@ -104,18 +104,52 @@ defmodule Pulsar.Producer.Batch do
     [<<byte_size(metadata)::32, metadata::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
   end
 
-  # Most messages have only a size and a sequence id, which the codec takes twice as long to encode.
+  # A SingleMessageMetadata, in the bytes `Codec.encode/1` would give, with its fields appended to one binary.
   defp encode_metadata(%{partition_key: nil, ordering_key: nil, properties: nil, event_time: nil, size: size}, id),
     do: <<3::5, 0::3, Codec.varint(size)::binary, 8::5, 0::3, Codec.varint(id)::binary>>
 
   defp encode_metadata(message, sequence_id) do
-    Codec.encode(%Binary.SingleMessageMetadata{
-      payload_size: message.size,
-      partition_key: message.partition_key,
-      ordering_key: message.ordering_key,
-      properties: Protocol.to_key_value_list(message.properties),
-      event_time: message.event_time,
-      sequence_id: sequence_id
-    })
+    <<>>
+    |> put_properties(message.properties)
+    |> put_partition_key(message.partition_key)
+    |> put_integer(3, message.size)
+    |> put_event_time(message.event_time)
+    |> put_ordering_key(message.ordering_key)
+    |> put_integer(8, sequence_id)
+  end
+
+  defp put_properties(encoded, nil), do: encoded
+
+  defp put_properties(encoded, properties) when is_map(properties) do
+    Enum.reduce(properties, encoded, fn {key, value}, encoded ->
+      key = key |> to_string() |> check_utf8(:properties)
+      value = value |> to_string() |> check_utf8(:properties)
+      size = 2 + prefixed_size(key) + prefixed_size(value)
+
+      <<encoded::binary, 1::5, 2::3, Codec.varint(size)::binary>> |> put_binary(1, key) |> put_binary(2, value)
+    end)
+  end
+
+  defp prefixed_size(binary), do: byte_size(Codec.varint(byte_size(binary))) + byte_size(binary)
+
+  defp put_partition_key(encoded, nil), do: encoded
+  defp put_partition_key(encoded, key), do: put_binary(encoded, 2, check_utf8(key, :partition_key))
+
+  defp put_event_time(encoded, time) when time in [nil, 0], do: encoded
+  defp put_event_time(encoded, time) when time in 1..0xFFFFFFFFFFFFFFFF, do: put_integer(encoded, 5, time)
+  defp put_event_time(_encoded, time), do: raise(ArgumentError, "invalid :event_time: #{inspect(time)}")
+
+  defp put_ordering_key(encoded, nil), do: encoded
+  defp put_ordering_key(encoded, key) when is_binary(key), do: put_binary(encoded, 7, key)
+
+  defp put_binary(encoded, field, binary),
+    do: <<encoded::binary, field::5, 2::3, Codec.varint(byte_size(binary))::binary, binary::binary>>
+
+  defp put_integer(encoded, field, integer), do: <<encoded::binary, field::5, 0::3, Codec.varint(integer)::binary>>
+
+  defp check_utf8(string, option) do
+    if String.valid?(string),
+      do: string,
+      else: raise(ArgumentError, "expected #{inspect(option)} to be valid UTF-8, got: #{inspect(string)}")
   end
 end

@@ -5,6 +5,7 @@ defmodule Pulsar.Producer.BatchTest do
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
   alias Pulsar.Producer.Worker
+  alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.ProducerState
@@ -78,6 +79,59 @@ defmodule Pulsar.Producer.BatchTest do
       assert {first.sequence_id, first.event_time} == {7, 1_893_456_000_000}
       assert first.properties == [%Binary.KeyValue{key: "a", value: "1"}]
       assert {second.sequence_id, second.event_time, second.properties} == {8, 5, []}
+    end
+
+    test "encodes each message's metadata as protobuf does", %{state: state} do
+      long = String.duplicate("é", 100)
+
+      sends =
+        for partition_key <- [nil, "", "tenant-1", long],
+            ordering_key <- [nil, "", <<255>>],
+            properties <- [nil, %{}, %{"a" => "", :b => 1, long => long}],
+            event_time <- [nil, 0, 1_893_456_000_000, 2 ** 64 - 1],
+            do: [
+              partition_key: partition_key,
+              ordering_key: ordering_key,
+              properties: properties,
+              event_time: event_time
+            ]
+
+      flush(state, sends)
+
+      assert [entry] = published()
+
+      expected =
+        for {opts, index} <- Enum.with_index(sends), into: <<>> do
+          payload = "msg-#{index}"
+
+          metadata =
+            Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
+              payload_size: byte_size(payload),
+              partition_key: opts[:partition_key],
+              ordering_key: opts[:ordering_key],
+              properties: Protocol.to_key_value_list(opts[:properties]),
+              event_time: opts[:event_time],
+              sequence_id: index + 1
+            })
+
+          <<byte_size(metadata)::32, metadata::binary, payload::binary>>
+        end
+
+      assert entry.payload == expected
+    end
+
+    test "names the option that cannot be encoded", %{state: state} do
+      for {option, value} <- [
+            partition_key: <<255>>,
+            properties: %{<<255>> => "value"},
+            properties: %{"key" => <<255>>},
+            event_time: -1,
+            event_time: 2 ** 64
+          ] do
+        assert_raise ArgumentError, ~r/:#{option}/, fn -> flush(state, [[{option, value}]]) end
+      end
+
+      assert_raise FunctionClauseError, fn -> flush(state, [[properties: [a: 1]]]) end
     end
 
     test "carries no entry hashes for a partition", %{state: state} do

@@ -69,6 +69,7 @@ defmodule Pulsar.Hash do
     raise ArgumentError, ":partition_key must be a binary"
   end
 
+  defp reduce(_scheme, _key, 1), do: 0
   defp reduce(nil, key, partitions), do: reduce(@default_scheme, key, partitions)
   defp reduce(:murmur3_32, key, partitions), do: rem(murmur3_32(key), partitions)
   defp reduce(:java_string_hash, key, partitions), do: rem(java_string_hash(key), partitions)
