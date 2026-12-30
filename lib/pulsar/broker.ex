@@ -14,9 +14,9 @@ defmodule Pulsar.Broker do
 
   require Logger
 
-  # In words, about 370 kB. Every message a connection passes on leaves garbage behind, which the
+  # In words, about 88 kB. Every message a connection passes on leaves garbage behind, which the
   # default heap has to collect more often.
-  @min_heap_size 46_422
+  @min_heap_size 10_958
 
   defstruct [
     :name,
