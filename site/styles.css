@@ -358,7 +358,6 @@ h1 { font-size: clamp(2.25rem, 1.4rem + 3.4vw, 4rem); letter-spacing: -0.04em; l
 .pill-items a { border-color: var(--control); }
 .pills a[aria-current] { color: var(--violet); }
 .pill-groups a[aria-current] { background: var(--tint); }
-.pill-items a.is-beside { color: var(--violet); }
 .pill-items a[aria-current] { border-color: currentColor; background: var(--tint); }
 .pill-items ul:not(.is-open) { display: none; }
 @media (scripting: none) {
@@ -436,11 +435,13 @@ h1 { font-size: clamp(2.25rem, 1.4rem + 3.4vw, 4rem); letter-spacing: -0.04em; l
 /* Desktops show the features as a grid of pairs in one light frame, so that each drawing sits right below its text. The last of three takes a row of its own. */
 
 @media (width > 60rem) {
-  :root { --pills: 6.5rem; }
+  :root { --pills: 3.75rem; }
   .stream::after { position: absolute; z-index: -2; inset: -7rem -4rem -5rem; background: radial-gradient(closest-side, #eee4fd, transparent); content: ""; }
   /* The title and its pills sit halfway between the drawing and the grid. */
   .features { --gap: clamp(3.5rem, 9vh, 5rem); padding-top: var(--gap); }
   .pills a { font-size: 0.875rem; }
+  /* The pairs scroll by together, so only the groups can follow along. */
+  .pill-items { display: none; }
   .feature-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: var(--gap); border: 1px solid var(--line); border-radius: 1.25rem; }
   .feature { grid-row: span 2; grid-template: subgrid / minmax(0, 1fr); gap: 1.75rem; align-items: stretch; padding: clamp(1.75rem, 3vw, 2.75rem); scroll-margin-top: max(var(--pills), 45svh - var(--header) - 16rem); }
   .feature + .feature { border-color: var(--rule); }
@@ -535,7 +536,7 @@ h1 { font-size: clamp(2.25rem, 1.4rem + 3.4vw, 4rem); letter-spacing: -0.04em; l
   .feature h3 { font-size: 1.125rem; }
 }
 
-@media (min-width: 48rem) and (max-height: 30rem) and (orientation: landscape) {
+@media (48rem <= width <= 60rem) and (max-height: 30rem) and (orientation: landscape) {
   :root { --pills: 3rem; }
   .pills { flex-direction: row; justify-content: space-between; }
 }
