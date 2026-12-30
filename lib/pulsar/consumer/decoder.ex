@@ -410,7 +410,7 @@ defmodule Pulsar.Consumer.Decoder do
   # count towards the entry, so keep their ids and the original indexes of the messages we deliver.
   defp parse_batch_messages(<<size::32, metadata::bytes-size(size), data::binary>>, batch, index, messages, skipped)
        when index < batch.id.batch_size do
-    with %{payload_size: payload_size} = single <- decode_single_metadata(metadata),
+    with {:ok, %{payload_size: payload_size} = single} <- Protocol.decode_single_metadata(metadata),
          <<payload::bytes-size(^payload_size), rest::binary>> <- data do
       id = %{batch.id | batch_index: index}
 
@@ -426,12 +426,6 @@ defmodule Pulsar.Consumer.Decoder do
   end
 
   defp parse_batch_messages(_payload, _batch, _index, _messages, _skipped), do: :error
-
-  defp decode_single_metadata(metadata) do
-    Binary.SingleMessageMetadata.decode(metadata)
-  rescue
-    _ -> :error
-  end
 
   defp complete_chunked_message(decoder, ctx, num_chunks) do
     {assembled, metadata} = ChunkedMessageContext.assemble(ctx)

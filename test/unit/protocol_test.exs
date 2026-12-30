@@ -191,6 +191,12 @@ defmodule Pulsar.ProtocolTest do
       end
     end
 
+    test "rejects a send receipt whose message id lacks a required field" do
+      encoded = BaseCommand.encode(%BaseCommand{type: :SEND_RECEIPT}) <> <<58, 8, 8, 1, 16, 2, 26, 2, 16, 5>>
+
+      assert Protocol.decode(command_only_frame(encoded)) == {:error, :malformed_command}
+    end
+
     test "decodes a broker-sent command frame" do
       success = %Binary.CommandSuccess{request_id: 42}
       frame = frame_base_command(%BaseCommand{type: :SUCCESS, success: success})
@@ -695,6 +701,22 @@ defmodule Pulsar.ProtocolTest do
 
       frame = raw_message_frame(command, <<>>, "payload")
 
+      assert {:invalid, _command, _bytes, :malformed_message_metadata} = Protocol.decode(frame)
+    end
+
+    test "flags a message frame with a property that lacks its value" do
+      command =
+        BaseCommand.encode(%BaseCommand{
+          type: :MESSAGE,
+          message: %Binary.CommandMessage{consumer_id: 1, message_id: %Binary.MessageIdData{ledgerId: 1, entryId: 1}}
+        })
+
+      metadata =
+        Binary.MessageMetadata.encode(%Binary.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1})
+
+      assert {:ok, _message} = Protocol.decode(raw_message_frame(command, metadata, "payload"))
+
+      frame = raw_message_frame(command, metadata <> <<34, 3, 10, 1, "k">>, "payload")
       assert {:invalid, _command, _bytes, :malformed_message_metadata} = Protocol.decode(frame)
     end
 

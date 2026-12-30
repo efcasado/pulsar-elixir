@@ -52,42 +52,51 @@ defmodule Pulsar.Protocol do
   # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
   # batch still needs field 11 on the wire so consumers can distinguish it from a plain message.
   @one_message_batch_marker <<11::5, 0::3, 1>>
+  @no_batch_count <<11::5, 0::3, 0>>
 
   # Protobuf does not enforce proto2 required fields when decoding, so an absent
   # one arrives as nil rather than an error. The structs it decodes from a frame, and
-  # every type reachable from them through required message fields, are checked
-  # against this. Walking the schema keeps the check complete as the protocol grows.
-  @required_fields (
-                     required_props = fn module ->
-                       for {_tag, props} <- module.__message_props__().field_props,
-                           props.required?,
-                           do: props
-                     end
+  # every type nested in them, are checked against this, which holds their required
+  # fields and the fields that nest a message. Walking the schema keeps the check
+  # complete as the protocol grows.
+  @checked_fields (
+                    collect = fn
+                      _collect, [], acc ->
+                        acc
 
-                     collect = fn
-                       _collect, [], acc ->
-                         acc
+                      collect, [module | rest], acc when is_map_key(acc, module) ->
+                        collect.(collect, rest, acc)
 
-                       collect, [module | rest], acc when is_map_key(acc, module) ->
-                         collect.(collect, rest, acc)
+                      collect, [module | rest], acc ->
+                        %{field_props: field_props, oneof: oneofs} = module.__message_props__()
+                        props = Map.values(field_props)
+                        oneof_names = Map.new(oneofs, fn {name, index} -> {index, name} end)
+                        required = for %{required?: true, name_atom: name} <- props, do: name
+                        nested = for %{embedded?: true} = prop <- props, do: oneof_names[prop.oneof] || prop.name_atom
+                        types = for %{embedded?: true, type: type} <- props, do: type
 
-                       collect, [module | rest], acc ->
-                         props = required_props.(module)
-                         nested = for %{embedded?: true, type: type} <- props, do: type
+                        collect.(collect, types ++ rest, Map.put(acc, module, {required, Enum.uniq(nested)}))
+                    end
 
-                         collect.(collect, nested ++ rest, Map.put(acc, module, Enum.map(props, & &1.name_atom)))
-                     end
+                    collect.(
+                      collect,
+                      [
+                        Binary.BaseCommand,
+                        Binary.BrokerEntryMetadata,
+                        Binary.MessageMetadata,
+                        Binary.SingleMessageMetadata
+                      ],
+                      %{}
+                    )
+                  )
 
-                     collect.(
-                       collect,
-                       [
-                         Binary.BaseCommand,
-                         Binary.BrokerEntryMetadata,
-                         Binary.MessageMetadata | Map.keys(@envelope_by_module)
-                       ],
-                       %{}
-                     )
-                   )
+  @doc """
+  Decodes the metadata of one message in a batch.
+  """
+  @spec decode_single_metadata(binary()) ::
+          {:ok, Binary.SingleMessageMetadata.t()} | {:error, :malformed_single_message_metadata}
+  def decode_single_metadata(binary),
+    do: decode_protobuf(Binary.SingleMessageMetadata, binary, :malformed_single_message_metadata)
 
   @doc """
   The highest protocol version the vendored schema declares.
@@ -348,49 +357,40 @@ defmodule Pulsar.Protocol do
   defp decode_broker_entry_metadata(binary),
     do: decode_protobuf(Binary.BrokerEntryMetadata, binary, :malformed_broker_entry_metadata)
 
-  # What decode/1 does, except that a plain message, which has no batch count, does not get the
-  # field's default of 1.
-  defp decode_message_metadata(binary) do
-    binary
-    |> Binary.MessageMetadata.__decode_fields__(%Binary.MessageMetadata{num_messages_in_batch: 0}, {0, 100})
-    |> check_required(:malformed_message_metadata)
-  rescue
-    _exception -> {:error, :malformed_message_metadata}
-  end
+  # A plain message has no batch count, which protobuf would decode to the field's default of 1.
+  # The last value of a field wins, so a count of 0 before the others stands in for a missing one.
+  defp decode_message_metadata(binary),
+    do: decode_protobuf(Binary.MessageMetadata, @no_batch_count <> binary, :malformed_message_metadata)
 
   defp decode_protobuf(module, binary, reason) do
-    binary |> module.decode() |> check_required(reason)
+    decoded = module.decode(binary)
+
+    if missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded}
   rescue
     _exception -> {:error, reason}
   end
 
-  defp check_required(decoded, reason), do: if(missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded})
+  defp missing_required?(%module{} = message) do
+    {required, nested} = Map.fetch!(@checked_fields, module)
 
-  defp missing_required?(%module{} = decoded) do
-    @required_fields
-    |> Map.get(module, [])
-    |> Enum.any?(fn field ->
-      case Map.fetch!(decoded, field) do
-        nil -> true
-        %_{} = nested -> missing_required?(nested)
-        _value -> false
-      end
-    end)
+    Enum.any?(required, &is_nil(Map.fetch!(message, &1))) or
+      Enum.any?(nested, &missing_required?(Map.fetch!(message, &1)))
   end
+
+  defp missing_required?(messages) when is_list(messages), do: Enum.any?(messages, &missing_required?/1)
+  defp missing_required?({_oneof_field, value}), do: missing_required?(value)
+  defp missing_required?(_value), do: false
 
   # An unknown type is not an error to protobuf: it keeps the raw integer.
   defp command_from_type(%Binary.BaseCommand{type: type} = base_command) do
     case Map.fetch(@field_by_type, type) do
-      {:ok, field_name} -> validate_command(Map.fetch!(base_command, field_name))
+      {:ok, field_name} -> command_from_field(Map.fetch!(base_command, field_name))
       :error -> {:error, {:unsupported_command_type, type}}
     end
   end
 
-  defp validate_command(nil), do: {:error, :malformed_command}
-
-  defp validate_command(command) do
-    if missing_required?(command), do: {:error, :malformed_command}, else: {:ok, command}
-  end
+  defp command_from_field(nil), do: {:error, :malformed_command}
+  defp command_from_field(command), do: {:ok, command}
 
   @doc """
   The metadata that marks a segment worker's producer or subscription on `topic` as V5-managed.
