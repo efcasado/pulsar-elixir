@@ -6,6 +6,9 @@
 [![hexdocs.pm](https://img.shields.io/badge/hex-docs-purple.svg)](https://hexdocs.pm/pulsar_elixir/)
 [![Benchmarks](https://img.shields.io/badge/benchmarks-results-2f6f8f.svg)](https://efcasado.github.io/pulsar-clients-benchmarks/)
 
+<img src="brand/svg/horizontal.svg#gh-light-mode-only" alt="pulsar-elixir" width="356" />
+<img src="brand/svg/horizontal-dark.svg#gh-dark-mode-only" alt="pulsar-elixir" width="356" />
+
 An Elixir client for [Apache Pulsar](https://pulsar.apache.org/).
 
 
