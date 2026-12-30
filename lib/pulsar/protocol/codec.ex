@@ -13,6 +13,7 @@ defmodule Pulsar.Protocol.Codec do
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
   @messages [
+    Binary.CommandAck,
     Binary.CommandMessage,
     Binary.CommandSend,
     Binary.CommandSendReceipt,
