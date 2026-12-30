@@ -2,10 +2,8 @@ defmodule Pulsar.Protocol do
   # https://pulsar.apache.org/docs/next/developing-binary-protocol/#framing
   @moduledoc false
 
-  import Bitwise
-
-  alias Google.Protobuf.Empty
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Codec
 
   # A command's field in the BaseCommand oneof carries the same protobuf tag as
   # its entry in the BaseCommand.Type enum, so both directions of the mapping
@@ -51,14 +49,12 @@ defmodule Pulsar.Protocol do
   @magic_crc32c 0x0E01
   @magic_broker_entry_metadata 0x0E02
 
-  @num_messages_in_batch_field 11
-  @num_messages_in_batch_tag <<@num_messages_in_batch_field::5, 0::3>>
   # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
   # batch still needs field 11 on the wire so consumers can distinguish it from a plain message.
-  @one_message_batch_marker @num_messages_in_batch_tag <> <<1>>
+  @one_message_batch_marker <<11::5, 0::3, 1>>
 
   # Protobuf does not enforce proto2 required fields when decoding, so an absent
-  # one arrives as nil rather than an error. The structs decoded from a frame, and
+  # one arrives as nil rather than an error. The structs it decodes from a frame, and
   # every type reachable from them through required message fields, are checked
   # against this. Walking the schema keeps the check complete as the protocol grows.
   @required_fields (
@@ -84,11 +80,7 @@ defmodule Pulsar.Protocol do
 
                      collect.(
                        collect,
-                       [
-                         Binary.BaseCommand,
-                         Binary.BrokerEntryMetadata,
-                         Binary.MessageMetadata | Map.keys(@envelope_by_module)
-                       ],
+                       [Binary.BaseCommand, Binary.BrokerEntryMetadata | Map.keys(@envelope_by_module)],
                        %{}
                      )
                    )
@@ -154,142 +146,15 @@ defmodule Pulsar.Protocol do
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
   # protocol, until elixir-protobuf/protobuf#449 is released.
   defp encode_base_command(%module{} = command) do
-    encoded = encode_command(command)
+    encoded = Codec.encode(command)
 
-    <<Map.fetch!(@envelope_by_module, module)::binary, varint(byte_size(encoded))::binary, encoded::binary>>
+    <<Map.fetch!(@envelope_by_module, module)::binary, Codec.varint(byte_size(encoded))::binary, encoded::binary>>
   end
 
-  @max_uint64 0xFFFFFFFFFFFFFFFF
+  defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true),
+    do: Codec.encode(metadata) <> @one_message_batch_marker
 
-  defp encode_command(
-         %Binary.CommandSend{producer_id: producer, sequence_id: id, num_messages: count, highest_sequence_id: last} =
-           command
-       )
-       when producer in 0..@max_uint64 and id in 0..@max_uint64 do
-    plain = %Binary.CommandSend{producer_id: producer, sequence_id: id}
-
-    cond do
-      command === plain ->
-        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary>>
-
-      count in 2..0x7FFFFFFF and last in 1..@max_uint64 and
-          command === %{plain | num_messages: count, highest_sequence_id: last} ->
-        <<1::5, 0::3, varint(producer)::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3, varint(count)::binary, 6::5,
-          0::3, varint(last)::binary>>
-
-      true ->
-        Binary.CommandSend.encode(command)
-    end
-  end
-
-  defp encode_command(%module{} = command), do: module.encode(command)
-
-  # SingleMessageMetadata.encode/1 produces the same bytes, but checks every field, until
-  # elixir-protobuf/protobuf#449 is released.
-  @spec encode_single_message_metadata(Binary.SingleMessageMetadata.t()) :: binary()
-  def encode_single_message_metadata(%Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} = metadata) do
-    if metadata === %Binary.SingleMessageMetadata{payload_size: size, sequence_id: id} do
-      encode_single_message_metadata(size, id)
-    else
-      Binary.SingleMessageMetadata.encode(metadata)
-    end
-  end
-
-  # Each field's number, then 0 for a varint.
-  @spec encode_single_message_metadata(non_neg_integer(), non_neg_integer()) :: binary()
-  def encode_single_message_metadata(size, id), do: <<3::5, 0::3, varint(size)::binary, 8::5, 0::3, varint(id)::binary>>
-
-  # Decode a payload size followed by a sequence id in one pass. Leave extra fields and
-  # sizes that wrap to a negative int32 to the generated decoder.
-  @spec decode_single_message_metadata(binary()) :: Binary.SingleMessageMetadata.t()
-  def decode_single_message_metadata(<<3::5, 0::3, rest::binary>> = encoded),
-    do: decode_single_fields(rest, 0, 0, nil, encoded)
-
-  def decode_single_message_metadata(encoded), do: Binary.SingleMessageMetadata.decode(encoded)
-
-  defp decode_single_fields(<<1::1, bits::7, rest::binary>>, shift, n, size, encoded) when shift < 56,
-    do: decode_single_fields(rest, shift + 7, n + (bits <<< shift), size, encoded)
-
-  defp decode_single_fields(<<0::1, bits::7, 8::5, 0::3, rest::binary>>, shift, n, nil, encoded)
-       when n + (bits <<< shift) < 0x80000000, do: decode_single_fields(rest, 0, 0, n + (bits <<< shift), encoded)
-
-  defp decode_single_fields(<<0::1, bits::7>>, shift, n, size, _encoded) when is_integer(size),
-    do: %Binary.SingleMessageMetadata{payload_size: size, sequence_id: n + (bits <<< shift)}
-
-  defp decode_single_fields(_bytes, _shift, _n, _size, encoded), do: Binary.SingleMessageMetadata.decode(encoded)
-
-  defp read_varint(<<0::1, bits::7, rest::binary>>, shift, n), do: {n + (bits <<< shift), rest}
-
-  defp read_varint(<<1::1, bits::7, rest::binary>>, shift, n) when shift < 56,
-    do: read_varint(rest, shift + 7, n + (bits <<< shift))
-
-  defp read_varint(_encoded, _shift, _n), do: :error
-
-  defp varint(n) when n < 128, do: <<n>>
-  defp varint(n) when n < 16_384, do: <<1::1, n::7, n >>> 7>>
-  defp varint(n) when n < 2_097_152, do: <<1::1, n::7, 1::1, n >>> 7::7, n >>> 14>>
-  defp varint(n), do: <<1::1, n::7, varint(div(n, 128))::binary>>
-
-  # With no event time the worker sets nil, and a broker with no schema returns empty bytes.
-  # Unlike the default event time, those bytes still need a field on the wire.
-  @plain_metadata %Binary.MessageMetadata{event_time: nil, schema_version: ""}
-  @batch_metadata %Binary.MessageMetadata{schema_version: ""}
-  @empty_version <<0x82, 1, 0>>
-  @highest_sequence_id_tag <<0xC0, 1>>
-
-  defp encode_message_metadata(
-         %Binary.MessageMetadata{producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size} =
-           metadata,
-         false
-       )
-       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF do
-    plain = %{@plain_metadata | producer_name: name, sequence_id: id, publish_time: time, uncompressed_size: size}
-
-    if metadata === plain and String.valid?(name) do
-      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
-        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @empty_version>>
-    else
-      Binary.MessageMetadata.encode(metadata)
-    end
-  end
-
-  defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true) do
-    Binary.MessageMetadata.encode(metadata) <> @one_message_batch_marker
-  end
-
-  defp encode_message_metadata(
-         %Binary.MessageMetadata{
-           producer_name: name,
-           sequence_id: id,
-           publish_time: time,
-           uncompressed_size: size,
-           num_messages_in_batch: count,
-           highest_sequence_id: last
-         } = metadata,
-         true
-       )
-       when is_binary(name) and id in 0..@max_uint64 and time in 0..@max_uint64 and size in 1..0xFFFFFFFF and
-              count in 2..0x7FFFFFFF and last in 1..@max_uint64 do
-    plain = %{
-      @batch_metadata
-      | producer_name: name,
-        sequence_id: id,
-        publish_time: time,
-        uncompressed_size: size,
-        num_messages_in_batch: count,
-        highest_sequence_id: last
-    }
-
-    if metadata === plain and String.valid?(name) do
-      <<1::5, 2::3, varint(byte_size(name))::binary, name::binary, 2::5, 0::3, varint(id)::binary, 3::5, 0::3,
-        varint(time)::binary, 9::5, 0::3, varint(size)::binary, @num_messages_in_batch_field::5, 0::3,
-        varint(count)::binary, @empty_version, @highest_sequence_id_tag, varint(last)::binary>>
-    else
-      Binary.MessageMetadata.encode(metadata)
-    end
-  end
-
-  defp encode_message_metadata(metadata, _batch?), do: Binary.MessageMetadata.encode(metadata)
+  defp encode_message_metadata(metadata, _batch?), do: Codec.encode(metadata)
 
   @doc """
   Splits a stream of bytes into complete frames and decodes them.
@@ -461,92 +326,37 @@ defmodule Pulsar.Protocol do
   defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  @message_header Map.fetch!(@envelope_by_module, Binary.CommandMessage)
-  @receipt_header Map.fetch!(@envelope_by_module, Binary.CommandSendReceipt)
-  # The broker writes -1 for an unset highest_sequence_id and for a non-partitioned topic.
-  @unset :binary.copy(<<0xFF>>, 9) <> <<1>>
-  @unset_partition <<3::5, 0::3, @unset::binary>>
+  # BaseCommand.decode/1 would do, but takes longer to find the command.
+  for {module, envelope} <- @envelope_by_module, module in Codec.messages() do
+    defp decode_command(<<unquote(envelope), rest::binary>> = binary) do
+      case Codec.read_varint(rest) do
+        {size, command} when size == byte_size(command) ->
+          decode_protobuf(command, %unquote(module){}, :malformed_command)
 
-  defp decode_command(<<@receipt_header, size, body::binary-size(size)>> = binary) when size < 128 do
-    with <<1::5, 0::3, rest::binary>> <- body,
-         {producer, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
-         {sequence, <<3::5, 2::3, len, id::binary-size(len), 4::5, 0::3, highest::binary>>} <- read_varint(rest, 0, 0),
-         {last, <<>>} <- highest_sequence_id(highest),
-         %Binary.MessageIdData{} = message_id <- plain_message_id(id) do
-      {:ok,
-       %Binary.CommandSendReceipt{
-         producer_id: producer,
-         sequence_id: sequence,
-         message_id: message_id,
-         highest_sequence_id: last
-       }}
-    else
-      _other -> decode_base_command(binary)
-    end
-  end
-
-  defp decode_command(<<@message_header, size, body::binary-size(size)>> = binary) when size < 128 do
-    with <<1::5, 0::3, rest::binary>> <- body,
-         {consumer, <<2::5, 2::3, len, id::binary-size(len)>>} <- read_varint(rest, 0, 0),
-         %Binary.MessageIdData{} = message_id <- plain_message_id(id) do
-      {:ok, %Binary.CommandMessage{consumer_id: consumer, message_id: message_id}}
-    else
-      _other -> decode_base_command(binary)
+        _other ->
+          decode_base_command(binary)
+      end
     end
   end
 
   defp decode_command(binary), do: decode_base_command(binary)
 
-  defp highest_sequence_id(@unset), do: {@max_uint64, <<>>}
-  defp highest_sequence_id(bytes), do: read_varint(bytes, 0, 0)
-
-  defp plain_message_id(<<1::5, 0::3, rest::binary>>) do
-    with {ledger, <<2::5, 0::3, rest::binary>>} <- read_varint(rest, 0, 0),
-         {entry, partition} when partition in [<<>>, @unset_partition] <- read_varint(rest, 0, 0) do
-      %Binary.MessageIdData{ledgerId: ledger, entryId: entry}
-    else
-      _other -> :error
-    end
-  end
-
-  defp plain_message_id(_id), do: :error
-
   defp decode_base_command(binary) do
-    with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
+    with {:ok, base_command} <- decode_protobuf(binary, %Binary.BaseCommand{}, :malformed_command),
          do: command_from_type(base_command)
   end
 
   defp decode_broker_entry_metadata(nil), do: {:ok, nil}
 
   defp decode_broker_entry_metadata(binary),
-    do: decode_protobuf(Binary.BrokerEntryMetadata, binary, :malformed_broker_entry_metadata)
+    do: decode_protobuf(binary, %Binary.BrokerEntryMetadata{}, :malformed_broker_entry_metadata)
 
-  defp decode_message_metadata(binary) do
-    with {:ok, metadata} <- decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata) do
-      # Only the proto2 default leaves it ambiguous whether the field was on the wire.
-      if metadata.num_messages_in_batch == 1 and not batch_count_present?(binary) do
-        {:ok, %{metadata | num_messages_in_batch: 0}}
-      else
-        {:ok, metadata}
-      end
-    end
-  end
+  # A plain message has no batch count, which protobuf would decode to the field's default of 1.
+  defp decode_message_metadata(binary),
+    do: decode_protobuf(binary, %Binary.MessageMetadata{num_messages_in_batch: 0}, :malformed_message_metadata)
 
-  defp batch_count_present?(binary) do
-    # The tag byte can also occur inside another field, so confirm a match by decoding against
-    # an empty schema, which keeps every field as unknown.
-    :binary.match(binary, @num_messages_in_batch_tag) != :nomatch and
-      binary
-      |> Empty.decode()
-      |> Protobuf.get_unknown_fields()
-      |> Enum.any?(fn
-        {@num_messages_in_batch_field, _wire_type, _value} -> true
-        _other -> false
-      end)
-  end
-
-  defp decode_protobuf(module, binary, reason) do
-    decoded = module.decode(binary)
+  defp decode_protobuf(binary, message, reason) do
+    decoded = Codec.decode(binary, message)
 
     if missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded}
   rescue
