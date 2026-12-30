@@ -1,0 +1,809 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>pulsar-elixir · Apache Pulsar for Elixir</title>
+    <meta name="description" content="Publish and consume Apache Pulsar messages from your Elixir applications.">
+    <meta name="color-scheme" content="only light">
+    <meta name="theme-color" content="#ffffff">
+    <link rel="canonical" href="https://efcasado.github.io/pulsar-elixir/">
+    <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" sizes="any">
+    <link rel="apple-touch-icon" href="apple-touch-icon.png">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="pulsar-elixir">
+    <meta property="og:title" content="Pulsar for Elixir">
+    <meta property="og:description" content="Publish and consume Apache Pulsar messages from your Elixir applications.">
+    <meta property="og:url" content="https://efcasado.github.io/pulsar-elixir/">
+    <meta property="og:image" content="https://efcasado.github.io/pulsar-elixir/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="pulsar-elixir: messages flow from a producer into a topic and out to consumers.">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="fonts/JetBrainsMono.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="styles.css">
+    <script src="site.js" defer></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="site-header">
+      <div class="container">
+        <a class="home" href="./"><svg class="logo" viewBox="12 0 522 96" width="190" height="35" role="img" aria-label="pulsar-elixir"><path class="drop" d="M54 1C41 21 12 36 12 58A36 36 0 0 0 84 58Q84 53 82 48C65 48 65 76 42 76A18 18 0 1 1 50 41.88C56 44.86 58 30 71 29C63 19 57 12 54 1Z"/><circle class="dot" cx="42" cy="58" r="9"/><g class="lettering" transform="translate(108 32) scale(.9)"><path transform="translate(0 0)" d="M0 61V0H9V5.8C12 1.6 17 -1 23.5 -1C35.2 -1 44 8.6 44 22C44 35.4 35.2 45 23.5 45C17 45 12.2 42.4 9.5 38.6V61ZM9 22C9 30.6 14.4 36.5 21.7 36.5C29.1 36.5 34.4 30.6 34.4 22C34.4 13.4 29.1 7.5 21.7 7.5C14.4 7.5 9 13.4 9 22Z"/><path transform="translate(51 0)" d="M0 0H9.5V24.4C9.5 32.5 13.2 36.3 20 36.3C26.8 36.3 30.5 32.5 30.5 24.4V0H40V24.9C40 37.6 32 45 20 45S0 37.6 0 24.9Z"/><path transform="translate(101 0)" d="M0 -17H9.5V44H0Z"/><path transform="translate(118 0)" d="M0 37L6.1 30.9C9.2 34.8 13.6 37.1 19 37.1C23.8 37.1 26.6 35.2 26.6 32C26.6 23.6 1.8 29 1.8 12.5C1.8 4.8 8.4 -1 18.4 -1C25 -1 31 1.2 35.1 5.7L29.3 11.8C26.2 8.6 22.7 6.9 18.1 6.9C13.7 6.9 11 8.8 11 11.9C11 19.9 36 14.5 36 31.3C36 39.5 29 45 18.6 45C10.8 45 4.2 42.3 0 37Z"/><path transform="translate(159.5 0)" d="M44 0V44H35V38.2C32 42.4 27 45 20.5 45C8.8 45 0 35.4 0 22C0 8.6 8.8 -1 20.5 -1C27 -1 32 1.6 35 5.8V0ZM35 22C35 13.4 29.6 7.5 22.3 7.5C14.9 7.5 9.6 13.4 9.6 22C9.6 30.6 14.9 36.5 22.3 36.5C29.6 36.5 35 30.6 35 22Z"/><path transform="translate(213.5 0)" d="M0 44V0H9V7.5C12.2 2 17.4 -1 24.7 -1H26V8.6H23.3C14.8 8.6 9.5 13.5 9.5 23V44Z"/><path class="drop" transform="translate(243.5 0)" d="M4.25 17H21.75A4.25 4.25 0 0 1 21.75 25.5H4.25A4.25 4.25 0 0 1 4.25 17Z"/><path transform="translate(275.5 0)" d="M42.5 25.3H9.6C10.9 32.7 15.8 36.8 23.3 36.8C28.4 36.8 32.5 34.7 35.5 31.2L41.4 36.8C37.1 42.3 30.6 45 23 45C9.5 45 0 35.5 0 22C0 9 9.3 -1 22 -1C34.5 -1 43 8.4 43 21.2Q43 23.5 42.5 25.3ZM9.7 18H33.6C32.5 11 28.1 7 21.9 7C15.6 7 11 11.4 9.7 18Z"/><path transform="translate(327 0)" d="M0 -17H9.5V44H0Z"/><path transform="translate(348 0)" d="M0 0H9.5V44H0ZM-1.3 -12.7A6.05 6.05 0 1 1 10.8 -12.7A6.05 6.05 0 1 1 -1.3 -12.7Z"/><path transform="translate(364.5 0)" d="M0 44L15.7 21.4L.8 0H12L21.7 14.5L31.5 0H42.3L27.5 21.2L43.4 44H32L21.5 28.2L10.8 44Z"/><path transform="translate(414 0)" d="M0 0H9.5V44H0ZM-1.3 -12.7A6.05 6.05 0 1 1 10.8 -12.7A6.05 6.05 0 1 1 -1.3 -12.7Z"/><path transform="translate(435 0)" d="M0 44V0H9V7.5C12.2 2 17.4 -1 24.7 -1H26V8.6H23.3C14.8 8.6 9.5 13.5 9.5 23V44Z"/></g></svg></a>
+        <nav aria-label="Main">
+          <a href="https://efcasado.github.io/pulsar-clients-benchmarks/"><svg class="chart" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v16a2 2 0 0 0 2 2h16M18 17V9M13 17V5M8 17v-3"/></svg><span>Benchmarks</span></a>
+          <a href="https://github.com/efcasado/pulsar-elixir"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.550-.17.550-.38v-1.49c-2.23.480-2.7-.95-2.7-.95-.36-.92-.89-1.17-.89-1.17-.73-.5.050-.49.050-.49.810.06 1.23.830 1.23.830.72 1.23 1.88.880 2.34.670.07-.52.280-.88.510-1.08-1.78-.2-3.64-.89-3.64-3.95 0-.87.310-1.59.820-2.15-.08-.2-.36-1.02.080-2.12 0 0 .67-.21 2.2.820a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.440 1.1.160 1.92.080 2.12.510.56.820 1.27.820 2.15 0 3.07-1.87 3.75-3.65 3.95.290.25.540.73.540 1.48v2.19c0 .21.150.46.550.38A8 8 0 0 0 8 0Z"/></svg><span>GitHub</span></a>
+        </nav>
+      </div>
+    </header>
+
+    <p class="visually-hidden" role="status" id="copy-status"></p>
+
+    <main id="main">
+      <section class="hero container" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <h1 id="hero-title">Pulsar for Elixir</h1>
+          <p class="lede">Publish and consume Apache Pulsar messages from your Elixir applications.</p>
+        </div>
+        <div class="hero-actions">
+          <a class="button" href="#start">Get started</a>
+          <a class="button is-quiet" href="https://pulsar-elixir.hexdocs.pm/">Read the docs</a>
+          <div class="install">
+            <code id="install-dep">{<i class="a">:pulsar</i>, <i class="s">"~&gt; 4.1.0"</i>, <span class="nowrap"><i class="a">hex:</i> <i class="a">:pulsar_elixir</i>}</span></code> <!-- x-release-please-version -->
+            <button class="copy" type="button" data-copy="install-dep" aria-label="Copy the dependency">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="icon-copy"><rect width="13" height="13" x="8" y="8" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2"/></g><path class="icon-done" d="M20 6 9 17l-5-5"/></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div class="stream container" id="stream">
+        <svg class="drawing stream-drawing on-wide" viewBox="0 0 880 220" role="img" aria-label="A message leaves the pulsar-elixir drop, joins a topic, and reaches one of three consumers, which acknowledges it.">
+          <defs><linearGradient id="log-out-g"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.006" stop-color="#fff" stop-opacity="1"/><stop offset="0.7267" stop-color="#fff" stop-opacity="1"/><stop offset="0.74" stop-color="#fff" stop-opacity="0.7"/><stop offset="0.7933" stop-color="#fff" stop-opacity="0.7"/><stop offset="0.8067" stop-color="#fff" stop-opacity="0.45"/><stop offset="0.86" stop-color="#fff" stop-opacity="0.45"/><stop offset="0.8733" stop-color="#fff" stop-opacity="0.25"/><stop offset="0.9267" stop-color="#fff" stop-opacity="0.25"/><stop offset="0.94" stop-color="#fff" stop-opacity="0.12"/></linearGradient><mask id="log-out" maskUnits="userSpaceOnUse" x="167.65" y="83.5" width="434.69" height="88"><rect x="167.65" y="83.5" width="434.69" height="88" fill="url(#log-out-g)"/></mask><linearGradient id="log-in-g"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.006" stop-color="#fff" stop-opacity="1"/><stop offset="0.06" stop-color="#fff" stop-opacity="1"/><stop offset="0.0733" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="log-in" maskUnits="userSpaceOnUse" x="167.65" y="83.5" width="434.69" height="88"><rect x="167.65" y="83.5" width="434.69" height="88" fill="url(#log-in-g)"/></mask></defs>
+          <path class="line" d="M620 110C655 110 655 36 690 36"/>
+          <path class="line" d="M620 110H690"/>
+          <path class="line" d="M620 110C655 110 655 184 690 184"/>
+          <path class="line" d="M82 110H150"/>
+          <path class="drop" transform="translate(-13.8 65.7) scale(1.15)" d="M54 1C41 21 12 36 12 58A36 36 0 0 0 84 58Q84 53 82 48C65 48 65 76 42 76A18 18 0 1 1 50 41.88C56 44.86 58 30 71 29C63 19 57 12 54 1Z"/>
+          <path class="beam send" pathLength="100" d="M34.5 132.4C57.4 134.7 55.2 111.2 75.9 110H150" style="--k:0"/><circle class="dot send" r="10.35" style="--k:0;offset-path:path('M34.5 132.4C57.4 134.7 55.2 111.2 75.9 110H150')"/>
+          <text class="name" x="41.4" y="196" text-anchor="middle">Producer</text>
+          <text class="mono" x="41.4" y="213" text-anchor="middle">send/3</text>
+          <rect class="card" x="150" y="52" width="470" height="116" rx="10"/><path class="track" d="M150.6 87H619.4V158Q619.4 167.4 610 167.4H160Q150.6 167.4 150.6 158Z"/>
+          <text class="name" x="172" y="74.5">Topic</text>
+          <text class="mono" x="598" y="74.5" text-anchor="end">persistent://shop/checkout/orders</text>
+          <g mask="url(#log-out)"><g class="advance" style="--pitch:28.98px"><rect class="cell violet" x="143.02" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="172" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="200.98" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="229.96" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="258.94" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="287.92" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="316.9" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="345.88" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="374.86" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="403.84" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="432.82" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="461.8" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="490.78" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="519.76" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="548.73" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="577.71" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell violet" x="606.69" y="105.5" width="20.29" height="44" rx="4.06"/></g></g><g mask="url(#log-in)"><g class="advance" style="--pitch:28.98px"><rect class="cell blue" x="143.02" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="172" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="200.98" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="229.96" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="258.94" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="287.92" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="316.9" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="345.88" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="374.86" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="403.84" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="432.82" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="461.8" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="490.78" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="519.76" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="548.73" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="577.71" y="105.5" width="20.29" height="44" rx="4.06"/><rect class="cell blue" x="606.69" y="105.5" width="20.29" height="44" rx="4.06"/></g></g>
+          <rect class="card proc" x="690" y="7" width="190" height="58" rx="20"/><rect class="glow" x="690" y="7" width="190" height="58" rx="20" style="--k:0"/><text class="name" x="708" y="32">Consumer 1</text><text class="mono" x="708" y="51">handle_message/2</text><circle class="received" cx="854" cy="36" r="7" style="--k:0"/><g class="acked" style="--k:0"><g class="badge check"><circle cx="854" cy="36" r="8"/><path transform="translate(854 36)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+          <rect class="card proc" x="690" y="81" width="190" height="58" rx="20"/><rect class="glow" x="690" y="81" width="190" height="58" rx="20" style="--k:1"/><text class="name" x="708" y="106">Consumer 2</text><text class="mono" x="708" y="125">handle_message/2</text><circle class="received" cx="854" cy="110" r="7" style="--k:1"/><g class="acked" style="--k:1"><g class="badge check"><circle cx="854" cy="110" r="8"/><path transform="translate(854 110)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+          <rect class="card proc" x="690" y="155" width="190" height="58" rx="20"/><rect class="glow" x="690" y="155" width="190" height="58" rx="20" style="--k:2"/><text class="name" x="708" y="180">Consumer 3</text><text class="mono" x="708" y="199">handle_message/2</text><circle class="received" cx="854" cy="184" r="7" style="--k:2"/><g class="acked" style="--k:2"><g class="badge check"><circle cx="854" cy="184" r="8"/><path transform="translate(854 184)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+          <path class="beam deliver" pathLength="100" d="M620 110C655 110 655 36 690 36" style="--k:0"/><circle class="dot deliver" r="6" style="--k:0;offset-path:path('M620 110C655 110 655 36 690 36')"/>
+          <path class="beam deliver" pathLength="100" d="M620 110H690" style="--k:1"/><circle class="dot deliver" r="6" style="--k:1;offset-path:path('M620 110H690')"/>
+          <path class="beam deliver" pathLength="100" d="M620 110C655 110 655 184 690 184" style="--k:2"/><circle class="dot deliver" r="6" style="--k:2;offset-path:path('M620 110C655 110 655 184 690 184')"/>
+        </svg>
+        <svg class="drawing stream-drawing on-narrow" viewBox="0 0 324 108" role="img" aria-label="A message leaves the pulsar-elixir drop, joins a topic, and reaches one of three consumers, which acknowledges it.">
+          <defs><linearGradient id="tall-out-g"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.006" stop-color="#fff" stop-opacity="1"/><stop offset="0.6125" stop-color="#fff" stop-opacity="1"/><stop offset="0.6375" stop-color="#fff" stop-opacity="0.6"/><stop offset="0.7375" stop-color="#fff" stop-opacity="0.6"/><stop offset="0.7625" stop-color="#fff" stop-opacity="0.3"/><stop offset="0.8625" stop-color="#fff" stop-opacity="0.3"/><stop offset="0.8875" stop-color="#fff" stop-opacity="0.12"/></linearGradient><mask id="tall-out" maskUnits="userSpaceOnUse" x="79.97" y="42" width="108.05" height="48"><rect x="79.97" y="42" width="108.05" height="48" fill="url(#tall-out-g)"/></mask><linearGradient id="tall-in-g"><stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.006" stop-color="#fff" stop-opacity="1"/><stop offset="0.1125" stop-color="#fff" stop-opacity="1"/><stop offset="0.1375" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="tall-in" maskUnits="userSpaceOnUse" x="79.97" y="42" width="108.05" height="48"><rect x="79.97" y="42" width="108.05" height="48" fill="url(#tall-in-g)"/></mask></defs>
+          <path class="line" d="M198 54C212 54 212 18 226 18"/>
+          <path class="line" d="M198 54H226"/>
+          <path class="line" d="M198 54C212 54 212 90 226 90"/>
+          <path class="line" d="M45 54H70"/>
+          <path class="drop" transform="translate(-5.2 30.9) scale(0.6)" d="M54 1C41 21 12 36 12 58A36 36 0 0 0 84 58Q84 53 82 48C65 48 65 76 42 76A18 18 0 1 1 50 41.88C56 44.86 58 30 71 29C63 19 57 12 54 1Z"/>
+          <path class="beam send" pathLength="100" d="M20 65.7C31.9 66.9 30.8 54.7 41.6 54H70" style="--k:0"/><circle class="dot send" r="5.4" style="--k:0;offset-path:path('M20 65.7C31.9 66.9 30.8 54.7 41.6 54H70')"/>
+          <text class="name" x="23.6" y="101" text-anchor="middle">Producer</text>
+          <rect class="card" x="70" y="22" width="128" height="64" rx="7"/><path class="track" d="M70.6 46H197.4V79Q197.4 85.4 191 85.4H77Q70.6 85.4 70.6 79Z"/>
+          <text class="name" x="82" y="38">Topic</text>
+          <g mask="url(#tall-out)"><g class="advance" style="--pitch:13.51px"><rect class="cell violet" x="68.49" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="82" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="95.51" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="109.01" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="122.52" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="136.03" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="149.53" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="163.04" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="176.55" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell violet" x="190.05" y="54" width="9.45" height="24" rx="1.89"/></g></g><g mask="url(#tall-in)"><g class="advance" style="--pitch:13.51px"><rect class="cell blue" x="68.49" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="82" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="95.51" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="109.01" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="122.52" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="136.03" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="149.53" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="163.04" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="176.55" y="54" width="9.45" height="24" rx="1.89"/><rect class="cell blue" x="190.05" y="54" width="9.45" height="24" rx="1.89"/></g></g>
+          <rect class="card proc" x="226" y="4" width="98" height="28" rx="14"/><rect class="glow" x="226" y="4" width="98" height="28" rx="14" style="--k:0"/><text class="name" x="236" y="21.8">Consumer 1</text><circle class="received" cx="309" cy="18" r="5" style="--k:0"/><g class="acked" style="--k:0"><g transform="translate(309 18) scale(.75)"><g class="badge check"><circle cx="0" cy="0" r="8"/><path transform="translate(0 0)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g></g>
+          <rect class="card proc" x="226" y="40" width="98" height="28" rx="14"/><rect class="glow" x="226" y="40" width="98" height="28" rx="14" style="--k:1"/><text class="name" x="236" y="57.8">Consumer 2</text><circle class="received" cx="309" cy="54" r="5" style="--k:1"/><g class="acked" style="--k:1"><g transform="translate(309 54) scale(.75)"><g class="badge check"><circle cx="0" cy="0" r="8"/><path transform="translate(0 0)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g></g>
+          <rect class="card proc" x="226" y="76" width="98" height="28" rx="14"/><rect class="glow" x="226" y="76" width="98" height="28" rx="14" style="--k:2"/><text class="name" x="236" y="93.8">Consumer 3</text><circle class="received" cx="309" cy="90" r="5" style="--k:2"/><g class="acked" style="--k:2"><g transform="translate(309 90) scale(.75)"><g class="badge check"><circle cx="0" cy="0" r="8"/><path transform="translate(0 0)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g></g>
+          <path class="beam deliver" pathLength="100" d="M198 54C212 54 212 18 226 18" style="--k:0"/><circle class="dot deliver" r="4" style="--k:0;offset-path:path('M198 54C212 54 212 18 226 18')"/>
+          <path class="beam deliver" pathLength="100" d="M198 54H226" style="--k:1"/><circle class="dot deliver" r="4" style="--k:1;offset-path:path('M198 54H226')"/>
+          <path class="beam deliver" pathLength="100" d="M198 54C212 54 212 90 226 90" style="--k:2"/><circle class="dot deliver" r="4" style="--k:2;offset-path:path('M198 54C212 54 212 90 226 90')"/>
+        </svg>
+        <button class="replay" type="button" aria-label="Replay the animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+      </div>
+
+      <section class="features container" id="features" aria-labelledby="features-title">
+        <h2 id="features-title">What you can do with it</h2>
+        <div class="tour">
+          <nav class="pills" aria-label="Features">
+            <ul class="pill-groups" role="list">
+              <li><a href="#exclusive" aria-current="true">Subscribe</a></li>
+              <li><a href="#acknowledgements">Consume</a></li>
+              <li><a href="#batching">Produce</a></li>
+              <li><a href="#partitioned-topics">Scale</a></li>
+              <li><a href="#broadway">Elixir</a></li>
+            </ul>
+            <div class="pill-items">
+              <ul class="is-open" role="list">
+                <li><a href="#exclusive" aria-current="true">Exclusive</a></li>
+                <li><a href="#failover">Failover</a></li>
+                <li><a href="#shared">Shared</a></li>
+                <li><a href="#key-shared">Key Shared</a></li>
+              </ul>
+              <ul role="list">
+                <li><a href="#acknowledgements">Acknowledgements</a></li>
+                <li><a href="#dead-letter-topics">Dead-letter topics</a></li>
+                <li><a href="#readers">Readers</a></li>
+              </ul>
+              <ul role="list">
+                <li><a href="#batching">Batching</a></li>
+                <li><a href="#chunking">Chunking</a></li>
+                <li><a href="#schemas">Schemas</a></li>
+              </ul>
+              <ul role="list">
+                <li><a href="#partitioned-topics">Partitioned topics</a></li>
+                <li><a href="#scalable-topics">Scalable topics</a></li>
+              </ul>
+              <ul role="list">
+                <li><a href="#broadway">Broadway</a></li>
+                <li><a href="#supervision">Supervision</a></li>
+              </ul>
+            </div>
+          </nav>
+          <ul class="feature-list" role="list">
+            <li class="feature" id="exclusive">
+              <div class="feature-copy">
+                <h3>Exclusive</h3>
+                <p>One consumer gets every message. A second one is refused.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Consumer.html#module-options">Options<span class="visually-hidden"> on Exclusive</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#subscription-types">Pulsar docs<span class="visually-hidden"> on Exclusive</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <path class="line" d="M115 141C157.5 141 157.5 97 200 97"/>
+                  <g class="leave" style="--t:0.7s"><path class="line" d="M115 141C157.5 141 157.5 185 200 185"/></g><g class="enter" style="--t:0.7s"><path class="line off" d="M115 141C157.5 141 157.5 185 200 185"/></g>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:1.4s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:1.85s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:2.3s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:2.75s"/>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:1.4s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.4s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:1.85s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.85s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:2.3s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:2.3s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:2.75s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:2.75s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card" x="12" y="103" width="103" height="76" rx="8"/><path class="track" d="M12.6 139H114.4V171Q114.4 178.4 107 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="86" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:1.4s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g><g class="queue" style="--t:1.4s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.85s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="queue" style="--t:1.4s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.85s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:2.3s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g><g class="queue" style="--t:1.4s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.85s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:2.3s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:2.75s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g></g>
+                  <rect class="card proc" x="200" y="69" width="188" height="56" rx="20"/><text class="name" x="214" y="101">Consumer A</text>
+                  <g class="leave" style="--t:0.7s"><rect class="card proc" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="182">Consumer B</text><text class="state" x="214" y="199">Joining</text></g><g class="enter" style="--t:0.7s"><rect class="card proc off" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="182">Consumer B</text><text class="state fail" x="214" y="199">Refused</text></g>
+                  <g class="enter" style="--t:2s;--dur:0.2s"><g transform="translate(366.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.95s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.45s;--dur:0.2s"><g transform="translate(346.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.4s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.9s;--dur:0.2s"><g transform="translate(326.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.85s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:3.35s;--dur:0.2s"><g transform="translate(306.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:3.3s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:0.7s"><g class="badge cross"><circle cx="200" cy="185" r="8"/><path transform="translate(200 185)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Exclusive animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="failover">
+              <div class="feature-copy">
+                <h3>Failover</h3>
+                <p>One consumer is active. When it drops, a standby takes over where it left off.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Consumer.html#module-options">Options<span class="visually-hidden"> on Failover</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#subscription-types">Pulsar docs<span class="visually-hidden"> on Failover</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <g class="leave" style="--t:2.1s"><path class="line" d="M115 141C157.5 141 157.5 97 200 97"/></g><g class="enter" style="--t:2.1s"><path class="line off" d="M115 141C157.5 141 157.5 97 200 97"/></g>
+                  <path class="line" d="M115 141C157.5 141 157.5 185 200 185"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:1.05s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:3s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:3.45s"/>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:1.05s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.05s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:3s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:3s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:3.45s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:3.45s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card" x="12" y="103" width="103" height="76" rx="8"/><path class="track" d="M12.6 139H114.4V171Q114.4 178.4 107 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="86" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.05s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:3s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:3s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:3.45s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g></g>
+                  <g class="leave" style="--t:2.1s"><rect class="card proc" x="200" y="69" width="188" height="56" rx="20"/><text class="name" x="214" y="94">Consumer A</text><text class="state" x="214" y="111">Active</text></g><g class="enter" style="--t:2.1s"><rect class="card proc off" x="200" y="69" width="188" height="56" rx="20"/><text class="name" x="214" y="94">Consumer A</text><text class="state fail" x="214" y="111">Dropped</text></g>
+                  <g class="leave" style="--t:2.4s"><rect class="card proc" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="182">Consumer B</text><text class="state" x="214" y="199">Standby</text></g><g class="enter" style="--t:2.4s"><rect class="card proc" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="182">Consumer B</text><text class="state live" x="214" y="199">Active</text></g>
+                  <g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(366.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.15s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:1.65s;--dur:0.2s"><g transform="translate(346.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.6s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:3.6s;--dur:0.2s"><g transform="translate(366.5 185)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:3.55s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:4.05s;--dur:0.2s"><g transform="translate(346.5 185)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:4s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.1s"><g class="badge cross"><circle cx="200" cy="97" r="8"/><path transform="translate(200 97)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Failover animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature" id="shared">
+              <div class="feature-copy">
+                <h3>Shared</h3>
+                <p>Messages are spread across every consumer.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Consumer.html#module-options">Options<span class="visually-hidden"> on Shared</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#subscription-types">Pulsar docs<span class="visually-hidden"> on Shared</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <path class="line" d="M115 141C157.5 141 157.5 97 200 97"/>
+                  <path class="line" d="M115 141C157.5 141 157.5 185 200 185"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:1.05s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:1.5s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:1.95s"/>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:1.05s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.05s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:1.5s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.5s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:1.95s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.95s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card" x="12" y="103" width="103" height="76" rx="8"/><path class="track" d="M12.6 139H114.4V171Q114.4 178.4 107 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="86" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.05s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.5s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.5s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.95s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g></g>
+                  <rect class="card proc" x="200" y="69" width="188" height="56" rx="20"/><text class="name" x="214" y="101">Consumer A</text>
+                  <rect class="card proc" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="189">Consumer B</text>
+                  <g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(366.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.15s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:1.65s;--dur:0.2s"><g transform="translate(366.5 185)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.6s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.1s;--dur:0.2s"><g transform="translate(346.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.05s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.55s;--dur:0.2s"><g transform="translate(346.5 185)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.5s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Shared animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="key-shared">
+              <div class="feature-copy">
+                <h3>Key Shared</h3>
+                <p>Messages with the same key go to the same consumer.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Consumer.html#module-options">Options<span class="visually-hidden"> on Key Shared</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#subscription-types">Pulsar docs<span class="visually-hidden"> on Key Shared</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <path class="line" d="M115 141C157.5 141 157.5 97 200 97"/>
+                  <path class="line" d="M115 141C157.5 141 157.5 185 200 185"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:1.05s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 185 200 185H224" style="--t:1.5s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115C157.5 141 157.5 97 200 97H224" style="--t:1.95s"/>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:1.05s"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 185 200 185H224');--t:1.5s"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g>
+                  <g class="fly" style="offset-path:path('M93 141H115C157.5 141 157.5 97 200 97H224');--t:1.95s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g>
+                  <rect class="card" x="12" y="103" width="103" height="76" rx="8"/><path class="track" d="M12.6 139H114.4V171Q114.4 178.4 107 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="86" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.05s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.5s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.5s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.95s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g></g></g></g>
+                  <rect class="card proc" x="200" y="69" width="188" height="56" rx="20"/><text class="name" x="214" y="101">Consumer A</text>
+                  <rect class="card proc" x="200" y="157" width="188" height="56" rx="20"/><text class="name" x="214" y="189">Consumer B</text>
+                  <g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(366.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g></g>
+                  <g class="blip" style="--t:1.15s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:1.65s;--dur:0.2s"><g transform="translate(366.5 185)"><g class="pop"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g>
+                  <g class="blip" style="--t:1.6s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.1s;--dur:0.2s"><g transform="translate(346.5 185)"><g class="pop"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g>
+                  <g class="blip" style="--t:2.05s;--dur:0.5s"><rect class="ring" x="200" y="157" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.55s;--dur:0.2s"><g transform="translate(346.5 97)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g></g>
+                  <g class="blip" style="--t:2.5s;--dur:0.5s"><rect class="ring" x="200" y="69" width="188" height="56" rx="20"/></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Key Shared animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-first" id="acknowledgements">
+              <div class="feature-copy">
+                <h3>Acknowledgements</h3>
+                <p>Confirm finished work and have failed messages delivered again.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/acknowledgements.html">Guide<span class="visually-hidden"> on Acknowledgements</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#acknowledgment">Pulsar docs<span class="visually-hidden"> on Acknowledgements</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <path class="line" d="M115 141H200"/>
+                  <path class="trail" pathLength="100" d="M93 141H115H200H224" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115H200H224" style="--t:1.05s"/>
+                  <path class="trail" pathLength="100" d="M93 141H115H200H224" style="--t:1.5s"/>
+                  <path class="trail red" pathLength="100" d="M93 141H115H200H224" style="--t:1.95s;--dur:0.66s"/>
+                  <path class="trail back red" pathLength="100" d="M224 141H93" style="--t:3.49s;--dur:0.66s"/>
+                  <g class="fly" style="offset-path:path('M93 141H115H200H224');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115H200H224');--t:1.05s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.05s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M93 141H115H200H224');--t:1.5s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.5s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly pausing" style="offset-path:path('M93 141H115H200H224H93');--t:1.95s;--dur:2.2s;--stop:50%"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <rect class="card" x="12" y="103" width="103" height="76" rx="8"/><path class="track" d="M12.6 139H114.4V171Q114.4 178.4 107 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="86" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.05s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.5s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.05s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:1.5s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.95s;--dur:0.15s"><g transform="translate(93.5 159)"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g></g>
+                  <g class="leave" style="--t:2.2s"><rect class="card proc" x="200" y="113" width="188" height="56" rx="20"/><text class="name" x="214" y="138">Consumer</text><text class="state" x="214" y="155">Processing</text></g><g class="enter" style="--t:2.2s"><rect class="card proc" x="200" y="113" width="188" height="56" rx="20"/><text class="name" x="214" y="138">Consumer</text><text class="state" x="214" y="155">Acknowledged</text></g>
+                  <g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(366.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.15s;--dur:0.5s"><rect class="ring" x="200" y="113" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:1.65s;--dur:0.2s"><g transform="translate(346.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:1.6s;--dur:0.5s"><rect class="ring" x="200" y="113" width="188" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:2.1s;--dur:0.2s"><g transform="translate(326.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.05s;--dur:0.5s"><rect class="ring" x="200" y="113" width="188" height="56" rx="20"/></g>
+                  <g class="blip" style="--t:2.57s;--dur:0.95s"><g class="badge cross"><circle cx="200" cy="141" r="8"/><path transform="translate(200 141)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                  <g class="enter" style="--t:4s;--dur:0.2s"><g transform="translate(93.5 159)"><g class="pop"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:4s"><text class="state fail" x="63.5" y="199" text-anchor="middle">Will be redelivered</text></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Acknowledgements animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="dead-letter-topics">
+              <div class="feature-copy">
+                <h3>Dead-letter topics</h3>
+                <p>Redeliver a failed message, then set it aside once it runs out of attempts.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/dead_letter_policies.html">Guide<span class="visually-hidden"> on Dead-letter topics</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#dead-letter-topic">Pulsar docs<span class="visually-hidden"> on Dead-letter topics</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 50 376 182" aria-hidden="true" focusable="false">
+                  <path class="line" d="M155 94C193.5 94 193.5 141 232 141"/>
+                  <path class="line" d="M155 188C193.5 188 193.5 141 232 141"/>
+                  <path class="trail red" pathLength="100" d="M133 94H155C193.5 94 193.5 141 232 141H256" style="--t:0.6s;--dur:0.75s"/>
+                  <path class="trail red" pathLength="100" d="M256 141H232C193.5 141 193.5 94 155 94H133" style="--t:1.55s;--dur:0.7s"/>
+                  <path class="trail red" pathLength="100" d="M133 94H155C193.5 94 193.5 141 232 141H256" style="--t:3.05s;--dur:0.75s"/>
+                  <path class="trail red" pathLength="100" d="M256 141H232C193.5 141 193.5 94 155 94H133" style="--t:4s;--dur:0.7s"/>
+                  <path class="trail red" pathLength="100" d="M133 94H155C193.5 94 193.5 141 232 141H256" style="--t:4.75s;--dur:0.75s"/>
+                  <path class="trail red" pathLength="100" d="M256 141H232C193.5 141 193.5 188 155 188H133" style="--t:5.7s;--dur:0.7s"/>
+                  <path class="trail" pathLength="100" d="M133 94H155C193.5 94 193.5 141 232 141H256" style="--t:2.1s;--dur:0.75s"/>
+                  <path class="trail" pathLength="100" d="M133 94H155C193.5 94 193.5 141 232 141H256" style="--t:2.55s;--dur:0.75s"/>
+                  <g class="fly" style="offset-path:path('M133 94H155C193.5 94 193.5 141 232 141H256');--t:0.6s;--dur:0.75s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M256 141H232C193.5 141 193.5 94 155 94H133');--t:1.55s;--dur:0.7s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M133 94H155C193.5 94 193.5 141 232 141H256');--t:3.05s;--dur:0.75s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M256 141H232C193.5 141 193.5 94 155 94H133');--t:4s;--dur:0.7s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M133 94H155C193.5 94 193.5 141 232 141H256');--t:4.75s;--dur:0.75s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M256 141H232C193.5 141 193.5 188 155 188H133');--t:5.7s;--dur:0.7s"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <g class="fly" style="offset-path:path('M133 94H155C193.5 94 193.5 141 232 141H256');--t:2.1s;--dur:0.75s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:2.1s;--dur:0.75s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M133 94H155C193.5 94 193.5 141 232 141H256');--t:2.55s;--dur:0.75s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:2.55s;--dur:0.75s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card" x="12" y="56" width="143" height="76" rx="8"/><path class="track" d="M12.6 92H154.4V124Q154.4 131.4 147 131.4H20Q12.6 131.4 12.6 124Z"/><text class="name" x="26" y="79">Topic</text><rect class="cell slot" x="126" y="99" width="15" height="26" rx="4.5"/><rect class="cell slot" x="106" y="99" width="15" height="26" rx="4.5"/><rect class="cell slot" x="86" y="99" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="99" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="99" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="99" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(133.5 112)"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:2.1s;--dur:0.15s"><g transform="translate(133.5 112)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="queue" style="--t:2.1s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:2.55s;--dur:0.15s"><g transform="translate(133.5 112)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g>
+                  <g class="enter" style="--t:1.95s;--dur:0.2s"><g class="queue" style="--t:2.55s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:2.1s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:3.05s;--dur:0.15s"><g transform="translate(133.5 112)"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g></g>
+                  <g class="enter" style="--t:4.4s;--dur:0.2s"><g class="leave" style="--t:4.75s;--dur:0.15s"><g transform="translate(133.5 112)"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <rect class="card proc" x="232" y="113" width="156" height="56" rx="20"/>
+                  <text class="name" x="246" y="138">Consumer</text>
+                  <g class="leave" style="--t:1.15s;--dur:0.15s"><text class="state" x="246" y="155">Processing</text></g>
+                  <rect class="card" x="12" y="150" width="143" height="76" rx="8"/><path class="track" d="M12.6 186H154.4V218Q154.4 225.4 147 225.4H20Q12.6 225.4 12.6 218Z"/><text class="name" x="26" y="173">Dead-letter topic</text><rect class="cell slot" x="126" y="193" width="15" height="26" rx="4.5"/><rect class="cell slot" x="106" y="193" width="15" height="26" rx="4.5"/><rect class="cell slot" x="86" y="193" width="15" height="26" rx="4.5"/><rect class="cell slot" x="66" y="193" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="193" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="193" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:3.6s;--dur:0.15s"><g class="enter" style="--t:1.15s;--dur:0.15s"><text class="state fail" x="246" y="155">Attempt 1</text></g></g>
+                  <g class="blip" style="--t:1.15s;--dur:0.6s"><g class="badge cross"><circle cx="232" cy="141" r="8"/><path transform="translate(232 141)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                  <g class="leave" style="--t:5.3s;--dur:0.15s"><g class="enter" style="--t:3.6s;--dur:0.15s"><text class="state fail" x="246" y="155">Attempt 2</text></g></g>
+                  <g class="blip" style="--t:3.6s;--dur:0.6s"><g class="badge cross"><circle cx="232" cy="141" r="8"/><path transform="translate(232 141)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                  <g class="enter" style="--t:5.3s;--dur:0.15s"><text class="state fail" x="246" y="155">Attempt 3</text></g>
+                  <g class="blip" style="--t:5.3s;--dur:0.6s"><g class="badge cross"><circle cx="232" cy="141" r="8"/><path transform="translate(232 141)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                  <g class="enter" style="--t:2.7s;--dur:0.2s"><g transform="translate(366.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:2.65s;--dur:0.5s"><rect class="ring" x="232" y="113" width="156" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:3.15s;--dur:0.2s"><g transform="translate(346.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="blip" style="--t:3.1s;--dur:0.5s"><rect class="ring" x="232" y="113" width="156" height="56" rx="20"/></g>
+                  <g class="enter" style="--t:6.3s;--dur:0.2s"><g transform="translate(133.5 206)"><g class="pop"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Dead-letter topics animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-wide" id="readers">
+              <div class="feature-copy">
+                <h3>Readers</h3>
+                <p>Stream a topic from any position with <code>Enum</code> and <code>Stream</code>.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/reader.html">Guide<span class="visually-hidden"> on Readers</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-clients/#reader">Pulsar docs<span class="visually-hidden"> on Readers</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 120" aria-hidden="true" focusable="false">
+                  <rect class="card" x="12" y="115" width="376" height="52" rx="8"/><path class="track" d="M12.6 123Q12.6 115.6 20 115.6H380Q387.4 115.6 387.4 123V159Q387.4 166.4 380 166.4H20Q12.6 166.4 12.6 159Z"/>
+                  <rect class="cell slot" x="26" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="45.59" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="65.18" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="84.76" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="104.35" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="123.94" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="143.53" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="163.12" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="182.71" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="202.29" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="221.88" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="241.47" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="261.06" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="280.65" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="300.24" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="319.82" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="339.41" y="128" width="15" height="26" rx="4.5"/>
+                  <rect class="cell slot" x="359" y="128" width="15" height="26" rx="4.5"/>
+                  <g class="enter" style="--t:0.7s;--dur:0.2s"><rect class="cell violet" x="123.94" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:0.82s;--dur:0.2s"><rect class="cell violet" x="143.53" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:0.94s;--dur:0.2s"><rect class="cell violet" x="163.12" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.06s;--dur:0.2s"><rect class="cell violet" x="182.71" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.18s;--dur:0.2s"><rect class="cell violet" x="202.29" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.3s;--dur:0.2s"><rect class="cell violet" x="221.88" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.42s;--dur:0.2s"><rect class="cell violet" x="241.47" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.54s;--dur:0.2s"><rect class="cell violet" x="261.06" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.66s;--dur:0.2s"><rect class="cell violet" x="280.65" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.78s;--dur:0.2s"><rect class="cell violet" x="300.24" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.9s;--dur:0.2s"><rect class="cell violet" x="319.82" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:2.02s;--dur:0.2s"><rect class="cell violet" x="339.41" y="128" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:2.14s;--dur:0.2s"><rect class="cell violet" x="359" y="128" width="15" height="26" rx="4.5"/></g>
+                  <path class="head" d="M131.44 96V115"/>
+                  <rect class="tag" x="63.44" y="68" width="136" height="30" rx="8"/>
+                  <text class="tag-text" x="131.44" y="87" text-anchor="middle">start_message_id</text>
+                  <g class="scan" style="--t:0.7s;--dur:1.56s;--x:-254.65px"><path class="read-head" d="M381 107V175"/></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Readers animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-first" id="batching">
+              <div class="feature-copy">
+                <h3>Batching</h3>
+                <p>Group messages into fewer, larger writes.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/batching.html">Guide<span class="visually-hidden"> on Batching</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#batching">Pulsar docs<span class="visually-hidden"> on Batching</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 74 376 134" aria-hidden="true" focusable="false">
+                  <path class="line" d="M192 141H245"/>
+                  <path class="trail" pathLength="100" d="M170 141H266" style="--t:2.3s"/>
+                  <g class="fly" style="offset-path:path('M170 141H266');--t:2.3s"><rect class="cell violet" x="-18" y="-13" width="36" height="26" rx="6"/><rect class="pack-bar" x="-12.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="-5.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="1.25" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="8.25" y="-6" width="3.5" height="12" rx="1.2"/><g class="moving" style="--t:2.3s"><rect class="cell blue" x="-18" y="-13" width="36" height="26" rx="6"/><rect class="pack-bar" x="-12.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="-5.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="1.25" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="8.25" y="-6" width="3.5" height="12" rx="1.2"/></g></g>
+                  <rect class="card proc" x="12" y="113" width="180" height="56" rx="20"/><text class="name" x="26" y="145">Producer</text>
+                  <g class="enter" style="--t:0.5s;--dur:0.2s"><g transform="translate(170.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:0.8s;--dur:0.2s"><g transform="translate(150.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:1.1s;--dur:0.2s"><g transform="translate(130.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:1.4s;--dur:0.2s"><g transform="translate(110.5 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:1.9s"><rect class="bundle" x="97" y="122" width="87" height="38" rx="9"/></g>
+                  <rect class="card" x="245" y="103" width="143" height="76" rx="8"/><path class="track" d="M245.6 139H387.4V171Q387.4 178.4 380 178.4H253Q245.6 178.4 245.6 171Z"/><text class="name" x="259" y="126">Topic</text>
+                  <g transform="translate(316.5 159)"><rect class="cell violet" x="-18" y="-13" width="36" height="26" rx="6"/><rect class="pack-bar" x="-12.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="-5.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="1.25" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="8.25" y="-6" width="3.5" height="12" rx="1.2"/></g>
+                  <g transform="translate(356 159)"><rect class="cell violet" x="-18" y="-13" width="36" height="26" rx="6"/><rect class="pack-bar" x="-12.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="-5.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="1.25" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="8.25" y="-6" width="3.5" height="12" rx="1.2"/></g>
+                  <g class="enter" style="--t:2.9s;--dur:0.2s"><g transform="translate(277 159)"><g class="pop"><rect class="cell violet" x="-18" y="-13" width="36" height="26" rx="6"/><rect class="pack-bar" x="-12.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="-5.75" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="1.25" y="-6" width="3.5" height="12" rx="1.2"/><rect class="pack-bar" x="8.25" y="-6" width="3.5" height="12" rx="1.2"/></g></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Batching animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="chunking">
+              <div class="feature-copy">
+                <h3>Chunking</h3>
+                <p>A message too large to send whole is split, then joined again on arrival.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/chunking.html">Guide<span class="visually-hidden"> on Chunking</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#chunking">Pulsar docs<span class="visually-hidden"> on Chunking</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 74 376 134" aria-hidden="true" focusable="false">
+                  <path class="line" d="M120 141H146M254 141H280"/>
+                  <path class="trail" pathLength="100" d="M90 141H170" style="--t:1s"/>
+                  <path class="trail" pathLength="100" d="M230 141H310" style="--t:2.5s"/>
+                  <path class="trail" pathLength="100" d="M90 141H170" style="--t:1.4s"/>
+                  <path class="trail" pathLength="100" d="M230 141H310" style="--t:2.9s"/>
+                  <path class="trail" pathLength="100" d="M90 141H170" style="--t:1.8s"/>
+                  <path class="trail" pathLength="100" d="M230 141H310" style="--t:3.3s"/>
+                  <g class="fly" style="offset-path:path('M90 141H170');--t:1s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:1s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <g class="fly" style="offset-path:path('M230 141H310');--t:2.5s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:2.5s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H170');--t:1.4s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:1.4s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <g class="fly" style="offset-path:path('M230 141H310');--t:2.9s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:2.9s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H170');--t:1.8s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:1.8s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <g class="fly" style="offset-path:path('M230 141H310');--t:3.3s"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/><g class="moving" style="--t:3.3s"><rect class="cell blue" x="-12" y="-13" width="24" height="26" rx="5"/></g></g>
+                  <rect class="card proc" x="12" y="103" width="108" height="76" rx="20"/><text class="name" x="26" y="126">Producer</text><text class="state" x="66" y="199" text-anchor="middle">Large message</text>
+                  <g transform="translate(66 159)"><rect class="cell violet" x="-40" y="-13" width="80" height="26" rx="6"/></g>
+                  <g class="enter" style="--t:0.5s"><path class="cut" d="M52.5 146V172M79.5 146V172"/></g>
+                  <rect class="card" x="146" y="103" width="108" height="76" rx="8"/><path class="track" d="M146.6 139H253.4V171Q253.4 178.4 246 178.4H154Q146.6 178.4 146.6 171Z"/><text class="name" x="160" y="126">Topic</text><text class="state" x="200" y="199" text-anchor="middle">Three chunks</text>
+                  <rect class="card proc" x="280" y="103" width="108" height="76" rx="20"/><text class="name" x="294" y="126">Consumer</text><text class="state" x="334" y="199" text-anchor="middle">Large message</text>
+                  <g transform="translate(334 159)"><rect class="cell well" x="-40" y="-13" width="80" height="26" rx="6"/></g>
+                  <g transform="translate(228 159)"><rect class="cell slot" x="-12" y="-13" width="24" height="26" rx="5"/></g>
+                  <g class="enter" style="--t:1.55s;--dur:0.2s"><g transform="translate(228 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g>
+                  <g transform="translate(200 159)"><rect class="cell slot" x="-12" y="-13" width="24" height="26" rx="5"/></g>
+                  <g class="enter" style="--t:1.95s;--dur:0.2s"><g transform="translate(200 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g>
+                  <g transform="translate(172 159)"><rect class="cell slot" x="-12" y="-13" width="24" height="26" rx="5"/></g>
+                  <g class="enter" style="--t:2.35s;--dur:0.2s"><g transform="translate(172 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g>
+                  <g class="leave" style="--t:4.2s;--dur:0.3s"><g class="enter" style="--t:3.05s;--dur:0.2s"><g transform="translate(362 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g><g class="enter" style="--t:3.45s;--dur:0.2s"><g transform="translate(334 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g><g class="enter" style="--t:3.85s;--dur:0.2s"><g transform="translate(306 159)"><g class="pop"><rect class="cell violet" x="-12" y="-13" width="24" height="26" rx="5"/></g></g></g></g>
+                  <g class="enter" style="--t:4.1s;--dur:0.2s"><g transform="translate(334 159)"><rect class="cell violet" x="-40" y="-13" width="80" height="26" rx="6"/></g></g>
+                  <g class="blip" style="--t:4.1s;--dur:0.8s"><rect class="ring" x="280" y="103" width="108" height="76" rx="20"/></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Chunking animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-wide" id="schemas">
+              <div class="feature-copy">
+                <h3>Schemas</h3>
+                <p>Let the broker reject producers and consumers with an incompatible schema.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/schemas.html">Guide<span class="visually-hidden"> on Schemas</span></a>
+                  <a href="https://pulsar.apache.org/docs/schema-overview/">Pulsar docs<span class="visually-hidden"> on Schemas</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 62 376 158" aria-hidden="true" focusable="false">
+                  <path class="line" d="M162 97C203.5 97 203.5 141 245 141"/>
+                  <g class="leave" style="--t:1.7s"><path class="line" d="M162 185C203.5 185 203.5 141 245 141"/></g><g class="enter" style="--t:1.7s"><path class="line off" d="M162 185C203.5 185 203.5 141 245 141"/></g>
+                  <path class="trail" pathLength="100" d="M140 97H162C203 97 203 141 244 141H270" style="--t:0.6s"/>
+                  <path class="trail red" pathLength="100" d="M140 185H162C182.5 185 192.75 174 203 163" style="--t:1s;--dur:0.69s"/>
+                  <path class="trail back red" pathLength="100" d="M203 163C192.75 174 182.5 185 162 185H140" style="--t:2.61s;--dur:0.69s"/>
+                  <g class="fly" style="offset-path:path('M140 97H162C203 97 203 141 244 141H270');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly pausing" style="offset-path:path('M140 185H162C182.5 185 192.75 174 203 163C192.75 174 182.5 185 162 185H140');--t:1s;--dur:2.3s;--stop:50%"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g>
+                  <rect class="card proc" x="12" y="69" width="150" height="56" rx="20"/><text class="name" x="26" y="101">Producer A</text>
+                  <rect class="card" x="245" y="103" width="143" height="76" rx="8"/><path class="track" d="M245.6 139H387.4V171Q387.4 178.4 380 178.4H253Q245.6 178.4 245.6 171Z"/><text class="name" x="259" y="126">Topic</text><text class="state" x="374" y="126" text-anchor="end">Schema</text><rect class="cell slot" x="359" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="339" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="319" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="299" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="279" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="259" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="cell violet" x="359" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="cell violet" x="339" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="cell violet" x="319" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:1.7s"><rect class="card proc" x="12" y="157" width="150" height="56" rx="20"/><text class="name" x="26" y="189">Producer B</text></g><g class="enter" style="--t:1.7s"><rect class="card proc off" x="12" y="157" width="150" height="56" rx="20"/><text class="name" x="26" y="182">Producer B</text><text class="state fail" x="26" y="199">Rejected</text></g>
+                  <rect class="cell well" x="132.5" y="84" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><rect class="cell violet" x="132.5" y="84" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:1.25s;--dur:0.2s"><g transform="translate(306.5 159)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="leave" style="--t:1s;--dur:0.15s"><rect class="cell red" x="132.5" y="172" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:3.1s;--dur:0.2s"><g transform="translate(140 185)"><g class="pop"><rect class="cell red" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:1.7s"><g class="badge cross"><circle cx="203" cy="163" r="8"/><path transform="translate(203 163)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Schemas animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-first" id="partitioned-topics">
+              <div class="feature-copy">
+                <h3>Partitioned topics</h3>
+                <p>Spread a topic over partitions, with each key kept in one place.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/architecture.html#partitioned-and-non-partitioned-resources">Guide<span class="visually-hidden"> on Partitioned topics</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-messaging/#partitioned-topics">Pulsar docs<span class="visually-hidden"> on Partitioned topics</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 56 376 170" aria-hidden="true" focusable="false">
+                  <path class="line" d="M112 141C150 141 150 85 188 85"/>
+                  <path class="line" d="M112 141H188"/>
+                  <path class="line" d="M112 141C150 141 150 197 188 197"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 85 188 85H212" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 197 188 197H212" style="--t:1.1s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112H188H212" style="--t:1.6s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 85 188 85H212" style="--t:2.1s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112H188H212" style="--t:2.6s"/>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 85 188 85H212');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 197 188 197H212');--t:1.1s"><rect class="cell deep" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">c</text></g>
+                  <g class="fly" style="offset-path:path('M90 141H112H188H212');--t:1.6s"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 85 188 85H212');--t:2.1s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g>
+                  <g class="fly" style="offset-path:path('M90 141H112H188H212');--t:2.6s"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g>
+                  <rect class="card proc" x="12" y="113" width="100" height="56" rx="20"/><text class="name" x="26" y="145">Producer</text>
+                  <rect class="card" x="188" y="63" width="200" height="44" rx="8"/><path class="track" d="M188.6 71Q188.6 63.6 196 63.6H380Q387.4 63.6 387.4 71V99Q387.4 106.4 380 106.4H196Q188.6 106.4 188.6 99Z"/><text class="name" x="202" y="89">Partition 0</text>
+                  <g transform="translate(367 85)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g>
+                  <rect class="card" x="188" y="119" width="200" height="44" rx="8"/><path class="track" d="M188.6 127Q188.6 119.6 196 119.6H380Q387.4 119.6 387.4 127V155Q387.4 162.4 380 162.4H196Q188.6 162.4 188.6 155Z"/><text class="name" x="202" y="145">Partition 1</text>
+                  <g transform="translate(367 141)"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g>
+                  <rect class="card" x="188" y="175" width="200" height="44" rx="8"/><path class="track" d="M188.6 183Q188.6 175.6 196 175.6H380Q387.4 175.6 387.4 183V211Q387.4 218.4 380 218.4H196Q188.6 218.4 188.6 211Z"/><text class="name" x="202" y="201">Partition 2</text>
+                  <g transform="translate(367 197)"><rect class="cell deep" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">c</text></g>
+                  <g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(347 85)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g></g>
+                  <g class="enter" style="--t:1.7s;--dur:0.2s"><g transform="translate(347 197)"><g class="pop"><rect class="cell deep" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">c</text></g></g></g>
+                  <g class="enter" style="--t:2.2s;--dur:0.2s"><g transform="translate(347 141)"><g class="pop"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g>
+                  <g class="enter" style="--t:2.7s;--dur:0.2s"><g transform="translate(327 85)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">a</text></g></g></g>
+                  <g class="enter" style="--t:3.2s;--dur:0.2s"><g transform="translate(327 141)"><g class="pop"><rect class="cell mid" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><text class="on-fill" y="4" text-anchor="middle">b</text></g></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Partitioned topics animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="scalable-topics">
+              <div class="feature-copy">
+                <h3>Scalable topics</h3>
+                <p>A busy segment splits in two while your producers and consumers keep running.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/scalable_topics.html">Guide<span class="visually-hidden"> on Scalable topics</span></a>
+                  <a href="https://pulsar.apache.org/docs/concepts-scalable-topics/">Pulsar docs<span class="visually-hidden"> on Scalable topics</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 56 376 170" aria-hidden="true" focusable="false">
+                  <g class="leave" style="--t:2.3s"><path class="line" d="M112 141C150 141 150 85 188 85"/></g>
+                  <g class="enter" style="--t:2.5s"><path class="line" d="M112 141H188"/><path class="line" d="M112 141C150 141 150 197 188 197"/></g>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 85 188 85H212" style="--t:0.6s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 85 188 85H212" style="--t:1.05s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 85 188 85H212" style="--t:1.5s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112H188H212" style="--t:3s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 197 188 197H212" style="--t:3.45s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112H188H212" style="--t:3.9s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112C150 141 150 197 188 197H212" style="--t:4.35s"/>
+                  <path class="trail" pathLength="100" d="M90 141H112H188H212" style="--t:4.8s"/>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 85 188 85H212');--t:0.6s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 85 188 85H212');--t:1.05s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.05s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 85 188 85H212');--t:1.5s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.5s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112H188H212');--t:3s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:3s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 197 188 197H212');--t:3.45s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:3.45s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112H188H212');--t:3.9s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:3.9s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112C150 141 150 197 188 197H212');--t:4.35s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:4.35s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly" style="offset-path:path('M90 141H112H188H212');--t:4.8s"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:4.8s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card proc" x="12" y="113" width="100" height="56" rx="20"/><text class="name" x="26" y="145">Producer</text>
+                  <g class="leave" style="--t:2.3s"><rect class="card" x="188" y="63" width="200" height="44" rx="8"/><path class="track" d="M188.6 71Q188.6 63.6 196 63.6H380Q387.4 63.6 387.4 71V99Q387.4 106.4 380 106.4H196Q188.6 106.4 188.6 99Z"/><text class="name" x="202" y="89">Segment 0</text><rect class="cell violet" x="359.5" y="72" width="15" height="26" rx="4.5"/><g class="enter" style="--t:1.2s;--dur:0.2s"><g transform="translate(347 85)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="enter" style="--t:1.65s;--dur:0.2s"><g transform="translate(327 85)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="enter" style="--t:2.1s;--dur:0.2s"><g transform="translate(307 85)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g><g class="enter" style="--t:2.3s"><rect class="card sealed" x="188" y="63" width="200" height="44" rx="8"/><text class="name" x="202" y="82">Segment 0</text><text class="state" x="202" y="99">Sealed</text><rect class="cell tint" x="359.5" y="72" width="15" height="26" rx="4.5"/><rect class="cell tint" x="339.5" y="72" width="15" height="26" rx="4.5"/><rect class="cell tint" x="319.5" y="72" width="15" height="26" rx="4.5"/><rect class="cell tint" x="299.5" y="72" width="15" height="26" rx="4.5"/></g>
+                  <g class="enter" style="--t:2.5s"><rect class="card" x="188" y="119" width="200" height="44" rx="8"/><path class="track" d="M188.6 127Q188.6 119.6 196 119.6H380Q387.4 119.6 387.4 127V155Q387.4 162.4 380 162.4H196Q188.6 162.4 188.6 155Z"/><text class="name" x="202" y="145">Segment 1</text><rect class="card" x="188" y="175" width="200" height="44" rx="8"/><path class="track" d="M188.6 183Q188.6 175.6 196 175.6H380Q387.4 175.6 387.4 183V211Q387.4 218.4 380 218.4H196Q188.6 218.4 188.6 211Z"/><text class="name" x="202" y="201">Segment 2</text></g>
+                  <g class="enter" style="--t:3.6s;--dur:0.2s"><g transform="translate(367 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:4.05s;--dur:0.2s"><g transform="translate(367 197)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:4.5s;--dur:0.2s"><g transform="translate(347 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:4.95s;--dur:0.2s"><g transform="translate(347 197)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <g class="enter" style="--t:5.4s;--dur:0.2s"><g transform="translate(327 141)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Scalable topics animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-first" id="broadway">
+              <div class="feature-copy">
+                <h3>Broadway</h3>
+                <p>Build concurrent, batched pipelines that read from Pulsar.</p>
+                <div class="feature-links">
+                  <a href="https://elixir-broadway.org/">Broadway<span class="visually-hidden"> on Broadway</span></a>
+                  <a href="https://hexdocs.pm/off_broadway_pulsar/">Guide<span class="visually-hidden"> on Broadway</span></a>
+                  <a href="https://github.com/efcasado/off_broadway_pulsar">GitHub<span class="visually-hidden"> on Broadway</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 56 376 170" aria-hidden="true" focusable="false">
+                  <path class="line" d="M95 141C118.5 141 118.5 85 142 85"/>
+                  <path class="line" d="M258 85C281.5 85 281.5 141 305 141"/>
+                  <path class="line" d="M95 141H142"/>
+                  <path class="line" d="M258 141H305"/>
+                  <path class="line" d="M95 141C118.5 141 118.5 197 142 197"/>
+                  <path class="line" d="M258 197C281.5 197 281.5 141 305 141"/>
+                  <path class="trail" pathLength="100" d="M73 141H95C118.5 141 118.5 85 142 85H200" style="--t:0.6s;--dur:0.72s"/>
+                  <path class="trail back" pathLength="100" d="M200 85H258C281.5 85 281.5 141 305 141H330" style="--t:2.28s;--dur:0.72s"/>
+                  <path class="trail" pathLength="100" d="M73 141H95H142H200" style="--t:0.95s;--dur:0.72s"/>
+                  <path class="trail back" pathLength="100" d="M200 141H258H305H330" style="--t:2.63s;--dur:0.72s"/>
+                  <path class="trail" pathLength="100" d="M73 141H95C118.5 141 118.5 197 142 197H200" style="--t:1.3s;--dur:0.72s"/>
+                  <path class="trail back" pathLength="100" d="M200 197H258C281.5 197 281.5 141 305 141H330" style="--t:2.98s;--dur:0.72s"/>
+                  <g class="fly pausing" style="offset-path:path('M73 141H95C118.5 141 118.5 85 142 85H200H258C281.5 85 281.5 141 305 141H330');--t:0.6s;--dur:2.4s;--stop:49.53%"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.6s;--dur:2.4s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly pausing" style="offset-path:path('M73 141H95H142H200H258H305H330');--t:0.95s;--dur:2.4s;--stop:49.42%"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:0.95s;--dur:2.4s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <g class="fly pausing" style="offset-path:path('M73 141H95C118.5 141 118.5 197 142 197H200H258C281.5 197 281.5 141 305 141H330');--t:1.3s;--dur:2.4s;--stop:49.53%"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/><g class="moving" style="--t:1.3s;--dur:2.4s"><rect class="cell blue" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g>
+                  <rect class="card" x="12" y="103" width="83" height="76" rx="8"/><path class="track" d="M12.6 139H94.4V171Q94.4 178.4 87 178.4H20Q12.6 178.4 12.6 171Z"/><text class="name" x="26" y="126">Topic</text><rect class="cell slot" x="66" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="46" y="146" width="15" height="26" rx="4.5"/><rect class="cell slot" x="26" y="146" width="15" height="26" rx="4.5"/>
+                  <g class="leave" style="--t:0.6s;--dur:0.15s"><g transform="translate(73.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:0.95s;--dur:0.15s"><g transform="translate(73.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g><g class="queue" style="--t:0.6s;--dur:0.3s;--x:-20px"><g class="queue" style="--t:0.95s;--dur:0.3s;--x:-20px"><g class="leave" style="--t:1.3s;--dur:0.15s"><g transform="translate(73.5 159)"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g></g>
+                  <rect class="card proc" x="305" y="103" width="83" height="76" rx="20"/>
+                  <text class="name" x="319" y="126">Batcher</text>
+                  <rect class="cell well" x="319" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="cell well" x="339" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="cell well" x="359" y="146" width="15" height="26" rx="4.5"/>
+                  <rect class="card proc" x="142" y="63" width="116" height="44" rx="20"/>
+                  <text class="name" x="156" y="89">Processor</text>
+                  <g class="blip" style="--t:1.2s;--dur:1s"><rect class="ring" x="142" y="63" width="116" height="44" rx="20"/></g>
+                  <g class="enter" style="--t:2.1s"><g class="badge check"><circle cx="238" cy="85" r="8"/><path transform="translate(238 85)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+                  <g class="enter" style="--t:2.8s;--dur:0.2s"><g transform="translate(366.5 159)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <rect class="card proc" x="142" y="119" width="116" height="44" rx="20"/>
+                  <text class="name" x="156" y="145">Processor</text>
+                  <g class="blip" style="--t:1.55s;--dur:1s"><rect class="ring" x="142" y="119" width="116" height="44" rx="20"/></g>
+                  <g class="enter" style="--t:2.45s"><g class="badge check"><circle cx="238" cy="141" r="8"/><path transform="translate(238 141)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+                  <g class="enter" style="--t:3.15s;--dur:0.2s"><g transform="translate(346.5 159)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                  <rect class="card proc" x="142" y="175" width="116" height="44" rx="20"/>
+                  <text class="name" x="156" y="201">Processor</text>
+                  <g class="blip" style="--t:1.9s;--dur:1s"><rect class="ring" x="142" y="175" width="116" height="44" rx="20"/></g>
+                  <g class="enter" style="--t:2.8s"><g class="badge check"><circle cx="238" cy="197" r="8"/><path transform="translate(238 197)" d="M-3.5 .5l2.5 2.5 4.5-5.500"/></g></g>
+                  <g class="enter" style="--t:3.5s;--dur:0.2s"><g transform="translate(326.5 159)"><g class="pop"><rect class="cell violet" x="-7.5" y="-13" width="15" height="26" rx="4.5"/></g></g></g>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Broadway animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+            <li class="feature is-right" id="supervision">
+              <div class="feature-copy">
+                <h3>Supervision</h3>
+                <p>Declare producers and consumers in your supervision tree and let OTP restart them.</p>
+                <div class="feature-links">
+                  <a href="https://pulsar-elixir.hexdocs.pm/architecture.html">Guide<span class="visually-hidden"> on Supervision</span></a>
+                </div>
+              </div>
+              <div class="canvas">
+                <svg class="drawing" viewBox="12 6 376 235" aria-hidden="true" focusable="false">
+                  <path class="line" d="M200 48V66M200 46V48Q200 56 192 56H89Q81 56 81 64V66M200 46V48Q200 56 208 56H311Q319 56 319 64V66"/>
+                  <path class="line" d="M22 100V116Q22 124 30 124H32"/>
+                  <path class="line" d="M22 100V149Q22 157 30 157H32"/>
+                  <path class="line" d="M22 100V182Q22 190 30 190H32"/>
+                  <path class="line" d="M378 100V116Q378 124 370 124H368"/>
+                  <path class="line" d="M378 100V149Q378 157 370 157H368"/>
+                  <path class="line" d="M44 200V215Q44 223 52 223H54"/>
+                  <path class="line monitor" d="M200 100V215Q200 223 192 223H150"/>
+                  <path class="line monitor" d="M150 124H196M250 124H204M250 157H204"/>
+                  <g class="leave" style="--t:0.8s;--dur:0.2s"><path class="line monitor" d="M150 157H196"/></g>
+                  <g class="enter" style="--t:2.7s"><path class="line monitor" d="M150 157H196"/></g>
+                  <path class="line" d="M12 20H32"/>
+                  <path class="line monitor" d="M12 37H32"/>
+                  <rect class="card proc is-client" x="140" y="10" width="120" height="36" rx="16"/><text class="name on-solid" x="200" y="32" text-anchor="middle">Client</text>
+                  <rect class="card proc is-root" x="12" y="65" width="138" height="36" rx="16"/><text class="name on-solid" x="81" y="87" text-anchor="middle">Consumer</text>
+                  <rect class="card proc is-broker" x="162" y="65" width="76" height="36" rx="16"/><text class="name" x="200" y="87" text-anchor="middle">Broker</text>
+                  <rect class="card proc is-root" x="250" y="65" width="138" height="36" rx="16"/><text class="name on-solid" x="319" y="87" text-anchor="middle">Producer</text>
+                  <rect class="card proc" x="32" y="110" width="118" height="28" rx="13"/><text class="name" x="44" y="128">Partition 0</text>
+                  <rect class="card proc is-root" x="32" y="176" width="118" height="28" rx="13"/><text class="name on-solid" x="44" y="194">Producer (DLQ)</text>
+                  <rect class="card proc" x="54" y="209" width="96" height="28" rx="13"/><text class="name" x="66" y="227">Partition 0</text>
+                  <rect class="card proc" x="250" y="110" width="118" height="28" rx="13"/><text class="name" x="262" y="128">Partition 0</text>
+                  <rect class="card proc" x="250" y="143" width="118" height="28" rx="13"/><text class="name" x="262" y="161">Partition 1</text>
+                  <g class="leave" style="--t:0.8s;--dur:0.2s"><rect class="card proc" x="32" y="143" width="118" height="28" rx="13"/><text class="name" x="44" y="161">Partition 1</text></g>
+                  <g class="blip" style="--t:0.8s;--dur:1.6s"><rect class="card proc off" x="32" y="143" width="118" height="28" rx="13"/><text class="name" x="44" y="161">Partition 1</text><g class="badge cross"><circle cx="135" cy="157" r="8"/><path transform="translate(135 157)" d="M-3 -3l6 6m0-6l-6 6"/></g></g>
+                  <g class="enter" style="--t:2.2s"><rect class="card proc" x="32" y="143" width="118" height="28" rx="13"/><text class="name" x="44" y="161">Partition 1</text><g class="badge retry"><circle cx="135" cy="157" r="8"/><path transform="translate(135 157)" d="M3.8 -1.500A4 4 0 1 0 4 1.200M4.2 -4.200V-1.200H1.200"/></g></g>
+                  <g class="halo" style="--t:2.2s;--dur:0.9s"><rect class="halo-ring" x="32" y="143" width="118" height="28" rx="13"/></g>
+                  <text class="state" x="40" y="24">Link</text>
+                  <text class="state" x="40" y="41">Monitor</text>
+                </svg>
+                <button class="replay" type="button" aria-label="Replay the Supervision animation"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8M21 3v5h-5"/></svg></button>
+              </div>
+            </li>
+          </ul>
+        </div>
+        <p class="also">Also included: <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Producer.html#module-options">compression</a>, <a href="https://pulsar.apache.org/docs/concepts-topic-compaction/">compacted topics</a>, <a href="https://pulsar-elixir.hexdocs.pm/architecture.html#broker-connection-pools">connection pools</a>, and <a href="https://pulsar-elixir.hexdocs.pm/Pulsar.Client.html#start_link/1">TLS and authentication</a>.</p>
+      </section>
+
+      <section class="start container" id="start" aria-labelledby="start-title">
+        <div class="start-copy">
+          <h2 id="start-title">Send your first message</h2>
+          <p>Paste this into <code>iex</code> with Pulsar running on your machine.</p>
+          <ol class="steps">
+            <li>Install the library</li>
+            <li>Connect a client</li>
+            <li>Handle messages in a callback</li>
+            <li>Subscribe to the topic</li>
+            <li>Publish a message</li>
+          </ol>
+          <p class="start-links"><a href="https://pulsar.apache.org/docs/getting-started-docker/">Run Pulsar in Docker</a></p>
+        </div>
+        <div class="editor">
+          <div class="editor-bar">
+            <span>iex</span>
+            <button class="copy" type="button" data-copy="example" aria-label="Copy the example">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="icon-copy"><rect width="13" height="13" x="8" y="8" rx="2"/><path d="M5 16a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2"/></g><path class="icon-done" d="M20 6 9 17l-5-5"/></svg>
+            </button>
+          </div>
+          <pre><code id="example"><i class="m">Mix</i>.install([
+  {<i class="a">:pulsar</i>, <i class="s">"~&gt; 4.1.0"</i>, <i class="a">hex:</i> <i class="a">:pulsar_elixir</i>}<!-- x-release-please-version -->
+])
+
+host = <i class="s">"pulsar://localhost:6650"</i>
+topic = <i class="s">"persistent://public/default/hello"</i>
+
+{<i class="a">:ok</i>, _} =
+  <i class="m">Pulsar.Client</i>.start_link(<i class="a">host:</i> host)
+
+<i class="k">defmodule</i> <i class="m">Hello</i> <i class="k">do</i>
+  <i class="k">use</i> <i class="m">Pulsar.Consumer.Callback</i>
+
+  <i class="k">def</i> handle_message(message, state) <i class="k">do</i>
+    <i class="m">IO</i>.puts(<i class="s">"Received: #{message.payload}"</i>)
+    {<i class="a">:ok</i>, state}
+  <i class="k">end</i>
+<i class="k">end</i>
+
+{<i class="a">:ok</i>, consumer} =
+  <i class="m">Pulsar.Consumer</i>.start(topic, <i class="s">"sub"</i>, <i class="m">Hello</i>)
+
+<i class="a">:ok</i> = <i class="m">Pulsar.Consumer</i>.await_ready(consumer)
+
+{<i class="a">:ok</i>, producer} =
+  <i class="m">Pulsar.Producer</i>.start(topic)
+
+<i class="a">:ok</i> = <i class="m">Pulsar.Producer</i>.await_ready(producer)
+
+{<i class="a">:ok</i>, _} =
+  <i class="m">Pulsar.Producer</i>.send(producer, <i class="s">"Hello!"</i>)</code></pre>
+          <p class="output"><span class="visually-hidden">Output: </span>Received: Hello!</p>
+        </div>
+      </section>
+
+      <section class="learn" aria-labelledby="learn-title">
+        <div class="container">
+          <h2 id="learn-title">Learn more</h2>
+          <ul class="destinations" role="list">
+            <li>
+              <a href="https://pulsar.apache.org/docs/">
+                <h3>Apache Pulsar docs<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M8 7h9v9"/></svg></h3>
+                <p>Topics, subscriptions, and how the broker works.</p>
+              </a>
+            </li>
+            <li>
+              <a href="https://pulsar-elixir.hexdocs.pm/">
+                <h3>Guides and API<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M8 7h9v9"/></svg></h3>
+                <p>Every option, with examples and the architecture behind them.</p>
+              </a>
+            </li>
+            <li>
+              <a href="https://github.com/efcasado/pulsar-elixir">
+                <h3>GitHub<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M8 7h9v9"/></svg></h3>
+                <p>Source, examples, issues, and releases.</p>
+              </a>
+            </li>
+          </ul>
+          <footer class="site-footer">
+            <p>Apache Pulsar is a trademark of the <a href="https://www.apache.org/">Apache Software Foundation</a>.</p>
+            <p>Made with <svg class="heart" viewBox="0 0 24 24" role="img" aria-label="love"><path d="M12 21C5.5 16.2 2 12.7 2 8.5A5.5 5.5 0 0 1 12 5.4 5.5 5.5 0 0 1 22 8.5C22 12.7 18.5 16.2 12 21Z"/></svg> by <a href="https://www.linkedin.com/in/efcasado">efcasado</a></p>
+          </footer>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>
