@@ -422,9 +422,12 @@ h1 { font-size: clamp(2.25rem, 1.4rem + 3.4vw, 4rem); letter-spacing: -0.04em; l
 .site-footer a:hover { color: var(--ink); }
 .heart { width: 0.875rem; margin-inline: 0.0625rem; fill: var(--violet); vertical-align: -0.125em; }
 
-/* The pills spread out with the width of the window. */
+/* Larger screens: the main drawing is as wide as the row of buttons, with labels large enough to read at that size, and the pills spread out with the width of the window. */
 
 @media (width > 40rem) and (height > 30rem) {
+  .stream { max-width: 43rem; }
+  .stream-drawing .name { font-size: 16px; }
+  .stream-drawing .mono { font-size: 13.5px; }
   .pills { row-gap: clamp(0.375rem, 1vw - 0.125rem, 0.75rem); }
   .pills ul { gap: clamp(0.375rem, 1.5vw - 0.3rem, 1rem); }
   .pills a { padding-inline: clamp(0.75rem, 1.3vw, 1.125rem); }
