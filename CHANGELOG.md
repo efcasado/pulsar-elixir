@@ -1,5 +1,33 @@
 # Changelog
 
+## [4.1.1](https://github.com/efcasado/pulsar-elixir/compare/v4.1.0...v4.1.1) (2026-12-31)
+
+
+### Performance Improvements
+
+* **producer:** encode a message's options in the process that sends it ([#435](https://github.com/efcasado/pulsar-elixir/issues/435)) ([477487f](https://github.com/efcasado/pulsar-elixir/commit/477487fb8b77135f0368bfb98ff9913454d9602e))
+
+
+### Dependencies
+
+* bump actions/configure-pages from 5 to 6 ([#431](https://github.com/efcasado/pulsar-elixir/issues/431)) ([359712f](https://github.com/efcasado/pulsar-elixir/commit/359712f32689ad29f416ebbdf9cc1312c32defea))
+* bump actions/deploy-pages from 4 to 5 ([#430](https://github.com/efcasado/pulsar-elixir/issues/430)) ([f7eef6c](https://github.com/efcasado/pulsar-elixir/commit/f7eef6cb58e3067348933a88828c33fd03206bad))
+* bump actions/upload-pages-artifact from 4 to 5 ([#432](https://github.com/efcasado/pulsar-elixir/issues/432)) ([eef5c00](https://github.com/efcasado/pulsar-elixir/commit/eef5c001a73b650b310821a5bec038d3180116eb))
+
+
+### Documentation
+
+* add a landing page on GitHub Pages ([#429](https://github.com/efcasado/pulsar-elixir/issues/429)) ([7a6cb5e](https://github.com/efcasado/pulsar-elixir/commit/7a6cb5ed098641fe0b7801769afa159cf736fced))
+* add the logo to the README and HexDocs ([#427](https://github.com/efcasado/pulsar-elixir/issues/427)) ([60bfeea](https://github.com/efcasado/pulsar-elixir/commit/60bfeeac7595cb4d3778c92f6803b9e2660e0731))
+* make the landing page's main drawing smaller on desktop ([#433](https://github.com/efcasado/pulsar-elixir/issues/433)) ([470fdfe](https://github.com/efcasado/pulsar-elixir/commit/470fdfec54060a9c35a2e533421102e752fe5f73))
+* show only the section pills on desktop ([#434](https://github.com/efcasado/pulsar-elixir/issues/434)) ([e679316](https://github.com/efcasado/pulsar-elixir/commit/e679316778bf236800503f78f901983f3977a0db))
+
+
+### Tests
+
+* do not take a controller's lookups for its worker's ([#437](https://github.com/efcasado/pulsar-elixir/issues/437)) ([3a713a8](https://github.com/efcasado/pulsar-elixir/commit/3a713a8ebc0623d4515c9386b43c639e064fe93f))
+* **producer:** queue for the topic again before the standby leaves ([#436](https://github.com/efcasado/pulsar-elixir/issues/436)) ([7845f15](https://github.com/efcasado/pulsar-elixir/commit/7845f15d5e21429eec55b55e34afdac41de60b7e))
+
 ## [4.1.0](https://github.com/efcasado/pulsar-elixir/compare/v4.0.0...v4.1.0) (2026-12-30)
 
 
