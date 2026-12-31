@@ -136,7 +136,7 @@ defmodule Pulsar.Integration.Producer.SchemaTest do
         name: "compat-test-producer-2"
       )
 
-    worker = Utils.await_lookups()
+    worker = Utils.await_lookups(producer_group)
 
     assert Topology.workers(producer_group) == [worker]
     assert Pulsar.Producer.await_ready(producer_group, timeout: 100) == {:error, :timeout}

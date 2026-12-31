@@ -121,7 +121,7 @@ defmodule Pulsar.Integration.AccessModesTest do
                       metadata: %{success: false, error: :producer_fenced, producer_name: "exclusive-2" <> _}
                     }}
 
-    worker_2 = Utils.await_lookups()
+    worker_2 = Utils.await_lookups(root_2)
     assert Topology.workers(root_2) == [worker_2]
     assert Pulsar.Producer.await_ready(root_2, timeout: 100) == {:error, :timeout}
 
