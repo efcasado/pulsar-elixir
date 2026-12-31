@@ -1,5 +1,12 @@
 # Changelog
 
+## [4.1.2](https://github.com/efcasado/pulsar-elixir/compare/v4.1.1...v4.1.2) (2026-12-31)
+
+
+### Performance Improvements
+
+* **producer:** check and encode a message's key and properties faster ([#438](https://github.com/efcasado/pulsar-elixir/issues/438)) ([f80cae9](https://github.com/efcasado/pulsar-elixir/commit/f80cae95547dd0a7ced0e5176f234363f4e12091))
+
 ## [4.1.1](https://github.com/efcasado/pulsar-elixir/compare/v4.1.0...v4.1.1) (2026-12-31)
 
 
