@@ -48,8 +48,12 @@ defmodule Pulsar.Producer.MessageTest do
         assert_raise ArgumentError, ~r/:#{option} must be valid UTF-8/, fn -> Message.prepare([{option, value}]) end
       end
 
-      valid = [partition_key: "clé 🔑", properties: %{"größe" => "∞", atom: 1}]
-      assert Message.prepare(valid) == valid
+      assert Message.prepare(partition_key: "clé 🔑") == [partition_key: "clé 🔑"]
+    end
+
+    test "turns properties into strings" do
+      assert [properties: properties] = Message.prepare(properties: %{"größe" => "∞", atom: 1})
+      assert Enum.sort(properties) == [{"atom", "1"}, {"größe", "∞"}]
     end
 
     test "refuses a time that is out of range" do
@@ -67,7 +71,7 @@ defmodule Pulsar.Producer.MessageTest do
 
   test "names a batched message's options as a SingleMessageMetadata does" do
     assert %{batch?: true, partition_key: "tenant-1", ordering_key: <<255>>, fields: fields} =
-             Message.encode(@opts, true)
+             @opts |> Message.prepare() |> Message.encode(true)
 
     decoded = decode(Binary.SingleMessageMetadata, fields, %Binary.SingleMessageMetadata{payload_size: 7})
 
@@ -79,7 +83,7 @@ defmodule Pulsar.Producer.MessageTest do
 
   test "names the options of a message published on its own as a MessageMetadata does" do
     assert %{batch?: false, partition_key: "tenant-1", ordering_key: <<255>>, fields: fields} =
-             Message.encode(@opts, false)
+             @opts |> Message.prepare() |> Message.encode(false)
 
     decoded = decode(Binary.MessageMetadata, fields, message_metadata())
 
@@ -97,7 +101,7 @@ defmodule Pulsar.Producer.MessageTest do
 
   test "encodes nothing for options that are absent" do
     for batching? <- [true, false], opts <- [[], [event_time: 0, properties: %{}, partition_key: nil]] do
-      assert Message.encode(opts, batching?) ==
+      assert opts |> Message.prepare() |> Message.encode(batching?) ==
                %{fields: <<>>, batch?: batching?, partition_key: nil, ordering_key: nil}
     end
   end

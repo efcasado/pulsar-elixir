@@ -22,7 +22,7 @@ defmodule Pulsar.Test.Support.ProducerState do
 
   @doc "The options of a send, as its caller hands them to this worker."
   @spec encoded(Worker.t(), keyword()) :: Message.t()
-  def encoded(state, opts \\ []), do: Message.encode(opts, state.batch_enabled)
+  def encoded(state, opts \\ []), do: opts |> Message.prepare() |> Message.encode(state.batch_enabled)
 
   @doc """
   Performs the write a callback has queued, which a worker does on a message to itself, and returns

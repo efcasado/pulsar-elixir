@@ -28,8 +28,9 @@ defmodule Pulsar.Producer.Message do
   @unbatched announced.(Binary.MessageMetadata, [:deliver_at_time | @options])
 
   @doc """
-  Checks the options of a send, and turns its times into milliseconds. Raises for one that cannot be
-  encoded, so that it fails its caller rather than the worker and every send it holds.
+  Checks the options of a send, and turns its times into milliseconds and its properties into
+  strings. Raises for one that cannot be encoded, so that it fails its caller rather than the worker
+  and every send it holds.
   """
   @spec prepare(keyword()) :: keyword()
   def prepare(opts) do
@@ -38,9 +39,9 @@ defmodule Pulsar.Producer.Message do
       |> fix_delivery()
       |> fix_timestamp(:event_time, 0..0xFFFFFFFFFFFFFFFF)
       |> fix_timestamp(:deliver_at_time, -0x8000000000000000..0x7FFFFFFFFFFFFFFF)
+      |> fix_properties()
 
     check_partition_key(Keyword.get(opts, :partition_key))
-    check_properties(Keyword.get(opts, :properties))
     opts
   end
 
@@ -48,13 +49,20 @@ defmodule Pulsar.Producer.Message do
   defp check_partition_key(key) when is_binary(key), do: check_utf8(key, :partition_key)
   defp check_partition_key(_key), do: raise(ArgumentError, ":partition_key must be a binary")
 
-  defp check_properties(nil), do: :ok
+  defp fix_properties(opts) do
+    case Keyword.get(opts, :properties) do
+      nil ->
+        opts
 
-  defp check_properties(properties) when is_map(properties) do
-    Enum.each(properties, fn {key, value} ->
-      key |> to_string() |> check_utf8(:properties)
-      value |> to_string() |> check_utf8(:properties)
-    end)
+      properties when is_map(properties) ->
+        Keyword.put(opts, :properties, Enum.map(properties, fn {name, value} -> {property(name), property(value)} end))
+    end
+  end
+
+  defp property(term) do
+    string = to_string(term)
+    check_utf8(string, :properties)
+    string
   end
 
   defp check_utf8(string, option) do
@@ -122,10 +130,8 @@ defmodule Pulsar.Producer.Message do
 
   defp put_properties(encoded, _key, nil), do: encoded
 
-  defp put_properties(encoded, key, properties) when is_map(properties) do
+  defp put_properties(encoded, key, properties) do
     Enum.reduce(properties, encoded, fn {name, value}, encoded ->
-      name = to_string(name)
-      value = to_string(value)
       size = 2 + prefixed_size(name) + prefixed_size(value)
 
       <<encoded::binary, key::binary, Codec.varint(size)::binary>>
