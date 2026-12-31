@@ -66,7 +66,7 @@ defmodule Pulsar.Producer.Message do
   end
 
   defp check_utf8(string, option) do
-    if not String.valid?(string, :fast_ascii),
+    if not is_binary(:unicode.characters_to_binary(string)),
       do: raise(ArgumentError, "#{inspect(option)} must be valid UTF-8, got: #{inspect(string)}")
   end
 
@@ -132,15 +132,14 @@ defmodule Pulsar.Producer.Message do
 
   defp put_properties(encoded, key, properties) do
     Enum.reduce(properties, encoded, fn {name, value}, encoded ->
-      size = 2 + prefixed_size(name) + prefixed_size(value)
+      name_size = Codec.varint(byte_size(name))
+      value_size = Codec.varint(byte_size(value))
+      size = Codec.varint(2 + byte_size(name_size) + byte_size(name) + byte_size(value_size) + byte_size(value))
 
-      <<encoded::binary, key::binary, Codec.varint(size)::binary>>
-      |> put_binary(<<1::5, 2::3>>, name)
-      |> put_binary(<<2::5, 2::3>>, value)
+      <<encoded::binary, key::binary, size::binary, 1::5, 2::3, name_size::binary, name::binary, 2::5, 2::3,
+        value_size::binary, value::binary>>
     end)
   end
-
-  defp prefixed_size(binary), do: byte_size(Codec.varint(byte_size(binary))) + byte_size(binary)
 
   defp put_binary(encoded, _key, nil), do: encoded
 
