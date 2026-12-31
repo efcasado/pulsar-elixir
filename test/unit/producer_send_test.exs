@@ -335,12 +335,16 @@ defmodule Pulsar.Producer.SendTest do
   defp cast(state, payload) do
     from = {self(), make_ref()}
 
-    {from, ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))}
+    send = {:send_message, payload, ProducerState.encoded(state), from}
+
+    {from, ProducerState.written(Worker.handle_cast(send, state))}
   end
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
-    {:noreply, new_state} = ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))
+
+    {:noreply, new_state} =
+      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
 
     {from, new_state}
   end

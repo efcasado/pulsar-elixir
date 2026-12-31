@@ -111,6 +111,16 @@ defmodule Pulsar.ProducerTest do
       assert Producer.send(supervisor, "payload") == {:error, :not_found}
       assert Process.alive?(supervisor)
     end
+
+    test "rejects a worker pid" do
+      root = start_routing_topology()
+      start_partitions(root, 1)
+      [worker] = Topology.workers(root)
+
+      assert Producer.send(worker, "payload") == {:error, :not_found}
+      assert Producer.send_async(worker, "payload") == {:error, :not_found}
+      assert Producer.send(root, "payload") == {:ok, 0}
+    end
   end
 
   describe "send/3 with a finite timeout" do

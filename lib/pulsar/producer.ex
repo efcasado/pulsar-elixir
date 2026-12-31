@@ -137,8 +137,8 @@ defmodule Pulsar.Producer do
   @doc """
   Publishes a message, given a producer's pid or name.
 
-  A name no producer is registered under returns `{:error, :not_found}`, as does a root that
-  belongs to a consumer.
+  A name no producer is registered under returns `{:error, :not_found}`, as does a pid that is not a
+  producer's root, such as a consumer's or that of a producer's worker.
 
   Returns `{:error, :not_ready}` until it can publish: while its topic topology is being
   discovered, while the partition it routed to is between lives, and while the worker it
@@ -361,12 +361,8 @@ defmodule Pulsar.Producer do
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
     with {:ok, {target, batching?}} <- resolve_worker(producer, opts),
-         do: hand_over(target, message, encode(opts, batching?))
+         do: hand_over(target, message, Message.encode(opts, batching?))
   end
-
-  # Only a worker given by its own pid knows whether it batches, and so encodes the options itself.
-  defp encode(opts, nil), do: opts
-  defp encode(opts, batching?), do: Message.encode(opts, batching?)
 
   defp hand_over(worker, _message, _metadata) when worker == self(), do: {:error, :calling_self}
 
@@ -389,12 +385,8 @@ defmodule Pulsar.Producer do
   # gets read only for one without routes.
   defp resolve_worker({producer, nil}, opts) do
     with :error <- Routes.find(producer, Keyword.get(opts, :partition_key)) do
-      case Topology.kind(producer) do
-        # Its name is registered before its init/1 runs.
-        :root -> {:error, :not_ready}
-        :supervisor -> {:error, :not_found}
-        :worker -> {:ok, {producer, nil}}
-      end
+      # A root's name is registered before its init/1 runs.
+      if Topology.kind(producer) == :root, do: {:error, :not_ready}, else: {:error, :not_found}
     end
   end
 

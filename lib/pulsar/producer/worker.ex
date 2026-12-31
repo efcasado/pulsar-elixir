@@ -7,7 +7,6 @@ defmodule Pulsar.Producer.Worker do
   alias Pulsar.Producer.Batch
   alias Pulsar.Producer.Chunk
   alias Pulsar.Producer.Compression
-  alias Pulsar.Producer.Message
   alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
@@ -341,8 +340,8 @@ defmodule Pulsar.Producer.Worker do
   def handle_call(:ready?, _from, state), do: {:reply, state.phase == :ready, state}
 
   @impl true
-  def handle_cast({:send_message, payload, opts, from}, state) do
-    {:noreply, do_send(payload, opts, from, now(), :new, state)}
+  def handle_cast({:send_message, payload, metadata, from}, state) do
+    {:noreply, do_send(payload, metadata, from, now(), :new, state)}
   end
 
   # From a scalable topic's router, with when the router first took it: a send's `:send_timeout`
@@ -350,34 +349,30 @@ defmodule Pulsar.Producer.Worker do
   # it held it or another segment handed it back, is taken even over `:max_pending_messages`.
   # One the router has already answered for running out of time is not sent: its caller may
   # have sent it again.
-  def handle_cast({:send_message, payload, opts, from, taken_at, admission}, state) do
+  def handle_cast({:send_message, payload, metadata, from, taken_at, admission}, state) do
     if overdue?(state, taken_at) do
       {:noreply, refuse(state, from, :send_timeout)}
     else
-      {:noreply, payload |> do_send(opts, from, taken_at, admission, state) |> rearm_send_timeout(taken_at)}
+      {:noreply, payload |> do_send(metadata, from, taken_at, admission, state) |> rearm_send_timeout(taken_at)}
     end
   end
 
   defp overdue?(%__MODULE__{send_timeout: false}, _taken_at), do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
 
-  defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
+  defp do_send(_payload, _metadata, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
     do: refuse(state, from, reason)
 
-  defp do_send(_payload, _opts, from, _taken_at, _admission, state)
+  defp do_send(_payload, _metadata, from, _taken_at, _admission, state)
        when state.phase == :sealed or (state.phase == :starting and is_nil(state.segment)) do
     Logger.debug("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end
 
-  defp do_send(_payload, _opts, from, _taken_at, :new, state)
+  defp do_send(_payload, _metadata, from, _taken_at, :new, state)
        when is_integer(state.max_pending_messages) and state.pending_messages >= state.max_pending_messages,
        do: refuse(state, from, :producer_queue_full)
-
-  # A send to this worker's own pid comes with its options, see Pulsar.Producer.
-  defp do_send(payload, opts, from, taken_at, admission, state) when is_list(opts),
-    do: do_send(payload, Message.encode(opts, state.batch_enabled), from, taken_at, admission, state)
 
   defp do_send(payload, metadata, from, taken_at, _admission, state) do
     state = %{state | pending_messages: state.pending_messages + 1}

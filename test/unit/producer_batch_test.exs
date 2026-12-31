@@ -336,7 +336,10 @@ defmodule Pulsar.Producer.BatchTest do
 
       {:noreply, state} =
         ProducerState.written(
-          Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+          Worker.handle_cast(
+            {:send_message, "routed", ProducerState.encoded(state), {self(), make_ref()}, taken_at, :new},
+            state
+          )
         )
 
       assert state.batch.started_at == taken_at
@@ -349,7 +352,10 @@ defmodule Pulsar.Producer.BatchTest do
       state =
         for {key, taken_at} <- sends, reduce: state do
           acc ->
-            send = {:send_message, "routed", [partition_key: key], {self(), make_ref()}, taken_at, :new}
+            send =
+              {:send_message, "routed", ProducerState.encoded(acc, partition_key: key), {self(), make_ref()}, taken_at,
+               :new}
+
             {:noreply, next} = Worker.handle_cast(send, acc)
             next
         end
@@ -523,7 +529,7 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   defp send_message(state, payload, opts, from \\ {self(), make_ref()}) do
-    ProducerState.written(Worker.handle_cast({:send_message, payload, opts, from}, state))
+    ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state, opts), from}, state))
   end
 
   defp key_based(state), do: %{state | batch_builder: :key_based}
