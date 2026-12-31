@@ -38,7 +38,7 @@ Add `:pulsar_elixir` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:pulsar, "~> 4.1.1", hex: :pulsar_elixir} <!-- x-release-please-version -->
+    {:pulsar, "~> 4.1.2", hex: :pulsar_elixir} <!-- x-release-please-version -->
   ]
 end
 ```
