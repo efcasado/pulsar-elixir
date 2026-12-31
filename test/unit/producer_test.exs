@@ -4,6 +4,7 @@ defmodule Pulsar.ProducerTest do
   alias Pulsar.Client
   alias Pulsar.Hash
   alias Pulsar.Producer
+  alias Pulsar.Producer.Message
   alias Pulsar.Producer.Worker
   alias Pulsar.Test.Support.Utils
   alias Pulsar.Topology
@@ -37,6 +38,36 @@ defmodule Pulsar.ProducerTest do
     def handle_cast({:send_message, _message, _opts, from}, partition) do
       GenServer.reply(from, {:ok, partition})
       {:noreply, partition}
+    end
+  end
+
+  defmodule EchoWorker do
+    @moduledoc false
+    use GenServer
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl true
+    def init(_opts), do: {:ok, nil}
+
+    @impl true
+    def handle_cast({:send_message, _message, metadata, from}, state) do
+      GenServer.reply(from, {:ok, metadata})
+      {:noreply, state}
+    end
+  end
+
+  describe "the options of a send" do
+    test "are encoded by its caller, for a batch only when the producer batches and the send has no delay" do
+      opts = [properties: %{"a" => 1}, partition_key: "tenant-1", event_time: 5]
+      delayed = [deliver_at_time: 1_900_000_000_000] ++ opts
+
+      batching = start_echo_topology(batch_enabled: true)
+      assert Producer.send(batching, "payload", opts) == {:ok, Message.encode(opts, true)}
+      assert Producer.send(batching, "payload", delayed) == {:ok, Message.encode(delayed, false)}
+
+      unbatched = start_echo_topology(batch_enabled: false)
+      assert Producer.send(unbatched, "payload", opts) == {:ok, Message.encode(opts, false)}
     end
   end
 
@@ -263,7 +294,7 @@ defmodule Pulsar.ProducerTest do
       send(late, :start)
       assert_receive {:DOWN, ^ref, :process, ^late, _reason}
 
-      assert Routes.find(root, nil) == {:ok, replacement}
+      assert Routes.find(root, nil) == {:ok, {replacement, false}}
     end
 
     test "keeps the old modulus when a failed growth is followed by the old partition count" do
@@ -292,7 +323,8 @@ defmodule Pulsar.ProducerTest do
       assert Routes.find(root, nil) == {:error, :not_ready}
 
       start_partitions(root, 1)
-      assert Routes.find(root, nil) == {:ok, Topology.partition_worker(partition_supervisor(root, 0))}
+      worker = Topology.partition_worker(partition_supervisor(root, 0))
+      assert Routes.find(root, nil) == {:ok, {worker, false}}
     end
 
     test "is not ready while its root is starting" do
@@ -433,6 +465,12 @@ defmodule Pulsar.ProducerTest do
       })
 
     assert_receive :routing_resolution_started
+    root
+  end
+
+  defp start_echo_topology(opts) do
+    root = start_routing_topology([worker: EchoWorker] ++ opts)
+    start_partitions(root, 1)
     root
   end
 

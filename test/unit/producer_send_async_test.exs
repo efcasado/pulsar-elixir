@@ -115,6 +115,31 @@ defmodule Pulsar.Producer.SendAsyncTest do
     refute_received {:sent_opts, _opts}
   end
 
+  test "raises in the caller for a time that is out of range" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+
+    for {option, value} <- [
+          event_time: -1,
+          event_time: 2 ** 64,
+          event_time: ~U[1969-12-31 23:59:59Z],
+          event_time: "2030",
+          deliver_at_time: 2 ** 63
+        ] do
+      assert_raise ArgumentError, ~r/invalid :#{option}/, fn -> Producer.send(worker, "payload", [{option, value}]) end
+    end
+
+    refute_received {:sent_opts, _opts}
+  end
+
+  test "sends a DateTime as milliseconds" do
+    worker = start_supervised!({StubWorker, {:opts, self()}})
+    time = ~U[2030-01-01 00:00:00Z]
+
+    assert :ok = Producer.send(worker, "payload", event_time: time, deliver_at_time: time)
+    assert_receive {:sent_opts, opts}
+    assert Enum.sort(opts) == [deliver_at_time: 1_893_456_000_000, event_time: 1_893_456_000_000]
+  end
+
   test "preserves linked exit semantics", ctx do
     assert {:noreply, state} = Worker.handle_info({:EXIT, self(), :normal}, ctx.state)
     assert state == ctx.state

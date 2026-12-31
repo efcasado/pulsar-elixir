@@ -28,6 +28,7 @@ defmodule Pulsar.Producer do
 
   alias Pulsar.Backoff
   alias Pulsar.Client
+  alias Pulsar.Producer.Message
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
@@ -203,7 +204,8 @@ defmodule Pulsar.Producer do
     subscription can use it. Must be valid UTF-8, or the call raises
   - `:properties` - a map of user properties carried with the message. Keys and values are converted
     with `to_string/1`, and must be valid UTF-8, or the call raises
-  - `:event_time` - the message's event time, in milliseconds
+  - `:event_time` - the message's event time, a `DateTime` or a number of milliseconds since 1970.
+    The call raises if it is earlier
   - `:deliver_at_time` / `:deliver_after` - delayed delivery. `:deliver_after` counts from this
     call. The broker delays whole entries, so a delayed message is published on its own rather
     than joining a batch
@@ -233,7 +235,7 @@ defmodule Pulsar.Producer do
         deadline = Topology.deadline(timeout)
 
         with {:ok, producer} <- resolve(producer, opts),
-             do: send_by(deadline, producer, message, prepare(opts))
+             do: send_by(deadline, producer, message, Message.prepare(opts))
 
       timeout ->
         with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
@@ -285,7 +287,7 @@ defmodule Pulsar.Producer do
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
     with {:ok, producer} <- resolve(producer, opts),
-         do: publish_async(producer, message, prepare(opts))
+         do: publish_async(producer, message, Message.prepare(opts))
   end
 
   # A producer found by name comes with its routes, once it has them.
@@ -358,68 +360,29 @@ defmodule Pulsar.Producer do
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
-    with {:ok, worker} <- resolve_worker(producer, opts), do: hand_over(worker, message, opts)
+    with {:ok, {target, batching?}} <- resolve_worker(producer, opts),
+         do: hand_over(target, message, encode(opts, batching?))
   end
 
-  defp hand_over(worker, _message, _opts) when worker == self(), do: {:error, :calling_self}
+  # Only a worker given by its own pid knows whether it batches, and so encodes the options itself.
+  defp encode(opts, nil), do: opts
+  defp encode(opts, batching?), do: Message.encode(opts, batching?)
+
+  defp hand_over(worker, _message, _metadata) when worker == self(), do: {:error, :calling_self}
 
   # The router answers `:calling_self` itself, for a send it would route to its caller.
-  defp hand_over({:router, router}, message, opts) do
+  defp hand_over({:router, router}, message, metadata) do
     ref = Process.monitor(router, alias: :demonitor)
-    GenServer.cast(router, {:route, message, opts, {ref, ref}, self()})
+    GenServer.cast(router, {:route, message, metadata, {ref, ref}, self()})
 
     {:ok, ref}
   end
 
-  defp hand_over(worker, message, opts) do
+  defp hand_over(worker, message, metadata) do
     ref = Process.monitor(worker, alias: :demonitor)
-    GenServer.cast(worker, {:send_message, message, opts, {ref, ref}})
+    GenServer.cast(worker, {:send_message, message, metadata, {ref, ref}})
 
     {:ok, ref}
-  end
-
-  defp prepare(opts) do
-    opts = fix_delivery(opts)
-    check_partition_key(Keyword.get(opts, :partition_key))
-    check_properties(Keyword.get(opts, :properties))
-    opts
-  end
-
-  # A bad string fails its caller here, rather than the worker and every send it holds.
-  defp check_partition_key(nil), do: :ok
-  defp check_partition_key(key) when is_binary(key), do: check_utf8(key, :partition_key)
-  defp check_partition_key(_key), do: raise(ArgumentError, ":partition_key must be a binary")
-
-  defp check_properties(nil), do: :ok
-
-  defp check_properties(properties) when is_map(properties) do
-    Enum.each(properties, fn {key, value} ->
-      key |> to_string() |> check_utf8(:properties)
-      value |> to_string() |> check_utf8(:properties)
-    end)
-  end
-
-  defp check_utf8(string, option) do
-    if not String.valid?(string, :fast_ascii),
-      do: raise(ArgumentError, "#{inspect(option)} must be valid UTF-8, got: #{inspect(string)}")
-  end
-
-  # A delay counts from this call, however long the send then waits for a producer, or moves
-  # between the segments of a scalable topic.
-  defp fix_delivery(opts) do
-    case {Keyword.pop(opts, :deliver_after), Keyword.get(opts, :deliver_at_time)} do
-      {{nil, opts}, _at} ->
-        opts
-
-      {{_delay, opts}, at} when not is_nil(at) ->
-        opts
-
-      {{delay, opts}, nil} when is_integer(delay) ->
-        Keyword.put(opts, :deliver_at_time, System.system_time(:millisecond) + delay)
-
-      {{_delay, _opts}, nil} ->
-        raise ArgumentError, ":deliver_after must be an integer number of milliseconds"
-    end
   end
 
   # Reading another process is most of the cost of finding a worker, so what kind of process it is
@@ -430,7 +393,7 @@ defmodule Pulsar.Producer do
         # Its name is registered before its init/1 runs.
         :root -> {:error, :not_ready}
         :supervisor -> {:error, :not_found}
-        :worker -> {:ok, producer}
+        :worker -> {:ok, {producer, nil}}
       end
     end
   end

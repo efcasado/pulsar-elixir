@@ -72,7 +72,7 @@ defmodule Pulsar.Producer.BatchTest do
 
     test "leaves each message its own sequence id, event time and properties", %{state: state} do
       state = %{state | sequence_id: 6}
-      flush(state, [[event_time: ~U[2030-01-01 00:00:00Z], properties: %{"a" => 1}], [event_time: 5]])
+      flush(state, [[event_time: 1_893_456_000_000, properties: %{"a" => 1}], [event_time: 5]])
 
       assert [entry] = published()
       assert [{first, "msg-0"}, {second, "msg-1"}] = messages_in_batch(entry.payload)
@@ -81,7 +81,7 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.sequence_id, second.event_time, second.properties} == {8, 5, []}
     end
 
-    test "encodes each message's metadata as protobuf does", %{state: state} do
+    test "gives each message the metadata protobuf reads from its options", %{state: state} do
       long = String.duplicate("é", 100)
 
       sends =
@@ -101,31 +101,22 @@ defmodule Pulsar.Producer.BatchTest do
       assert [entry] = published()
 
       expected =
-        for {opts, index} <- Enum.with_index(sends), into: <<>> do
+        for {opts, index} <- Enum.with_index(sends) do
           payload = "msg-#{index}"
 
-          metadata =
-            Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
-              payload_size: byte_size(payload),
-              partition_key: opts[:partition_key],
-              ordering_key: opts[:ordering_key],
-              properties: Protocol.to_key_value_list(opts[:properties]),
-              event_time: opts[:event_time],
-              sequence_id: index + 1
-            })
+          metadata = %Binary.SingleMessageMetadata{
+            payload_size: byte_size(payload),
+            partition_key: opts[:partition_key],
+            ordering_key: opts[:ordering_key],
+            properties: Protocol.to_key_value_list(opts[:properties]),
+            event_time: opts[:event_time] || 0,
+            sequence_id: index + 1
+          }
 
-          <<byte_size(metadata)::32, metadata::binary, payload::binary>>
+          {metadata, payload}
         end
 
-      assert entry.payload == expected
-    end
-
-    test "names the option that cannot be encoded", %{state: state} do
-      for time <- [-1, 2 ** 64] do
-        assert_raise ArgumentError, ~r/:event_time/, fn -> flush(state, [[event_time: time]]) end
-      end
-
-      assert_raise FunctionClauseError, fn -> flush(state, [[properties: [a: 1]]]) end
+      assert messages_in_batch(entry.payload) == expected
     end
 
     test "carries no entry hashes for a partition", %{state: state} do

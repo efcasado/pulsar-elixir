@@ -122,26 +122,32 @@ defmodule Pulsar.Protocol do
   end
 
   @spec encode(struct(), struct(), iodata()) :: iodata()
-  def encode(command_send, message_metadata, payload), do: encode_message(command_send, message_metadata, payload, false)
+  def encode(command_send, message_metadata, payload), do: encode(command_send, message_metadata, <<>>, payload)
 
-  @spec encode_batch(struct(), struct(), iodata()) :: iodata()
-  def encode_batch(command_send, message_metadata, payload),
-    do: encode_message(command_send, message_metadata, payload, true)
-
-  defp encode_message(command_send, message_metadata, payload, batch?) do
+  @doc """
+  As `encode/3`, with more `fields` of the message metadata, encoded already.
+  """
+  @spec encode(struct(), struct(), binary(), iodata()) :: iodata()
+  def encode(command_send, message_metadata, fields, payload) do
     command = encode_base_command(command_send)
-    metadata = encode_message_metadata(message_metadata, batch?)
-    metadata_size = byte_size(metadata)
-    checksummed = [<<metadata_size::32>>, metadata, payload]
+    metadata = Codec.encode(message_metadata)
+    metadata_size = byte_size(metadata) + byte_size(fields)
+    checksummed = [<<metadata_size::32>>, metadata, fields, payload]
     checksum = :crc32cer.nif_iolist(checksummed)
     total_size = 4 + byte_size(command) + 6 + IO.iodata_length(checksummed)
 
     header =
       <<total_size::32, byte_size(command)::32, command::binary, @magic_crc32c::16, checksum::32, metadata_size::32,
-        metadata::binary>>
+        metadata::binary, fields::binary>>
 
     [header, payload]
   end
+
+  @spec encode_batch(struct(), struct(), iodata()) :: iodata()
+  def encode_batch(command_send, %Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, payload),
+    do: encode(command_send, metadata, @one_message_batch_marker, payload)
+
+  def encode_batch(command_send, metadata, payload), do: encode(command_send, metadata, payload)
 
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
   # protocol, until elixir-protobuf/protobuf#449 is released.
@@ -150,11 +156,6 @@ defmodule Pulsar.Protocol do
 
     <<Map.fetch!(@envelope_by_module, module)::binary, Codec.varint(byte_size(encoded))::binary, encoded::binary>>
   end
-
-  defp encode_message_metadata(%Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, true),
-    do: Codec.encode(metadata) <> @one_message_batch_marker
-
-  defp encode_message_metadata(metadata, _batch?), do: Codec.encode(metadata)
 
   @doc """
   Splits a stream of bytes into complete frames and decodes them.
