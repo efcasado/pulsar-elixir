@@ -245,7 +245,7 @@ defmodule Pulsar.Integration.Producer.ScalableTest do
       topic = System.topic(namespace, "scalable-producer-missing")
       {:ok, producer} = Pulsar.Producer.start(topic, client: client, producer_type: :scalable)
 
-      worker = Utils.await_lookups()
+      worker = Utils.await_lookups(producer)
       assert Topology.workers(producer) == [worker]
       assert Pulsar.Producer.await_ready(producer, timeout: 100) == {:error, :timeout}
     end

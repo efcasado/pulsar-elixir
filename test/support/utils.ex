@@ -37,17 +37,17 @@ defmodule Pulsar.Test.Support.Utils do
   end
 
   @doc """
-  Waits until one process has made `attempts` of the lookups `report_lookups/1` reports, and
-  returns it: a resource the broker refuses keeps asking from the same process rather than being
-  restarted. Another process's lookups, as a controller's before it starts the worker, are passed
-  over.
+  Waits until one process of the consumer or producer `root` has made three of the lookups
+  `report_lookups/1` reports, and returns it: a resource the broker refuses keeps asking from the
+  same process rather than being restarted. The controller's are passed over, as it looks a scalable
+  topic up too, and again for as long as it cannot reach the broker.
   """
-  def await_lookups(attempts \\ 3), do: await_lookups(attempts, %{})
+  def await_lookups(root), do: await_lookups(controller(root), %{})
 
-  defp await_lookups(attempts, counts) do
-    assert_receive {:lookup, asker}, 15_000
+  defp await_lookups(controller, counts) do
+    assert_receive {:lookup, asker} when asker != controller, 15_000
     counts = Map.update(counts, asker, 1, &(&1 + 1))
-    if counts[asker] == attempts, do: asker, else: await_lookups(attempts, counts)
+    if counts[asker] == 3, do: asker, else: await_lookups(controller, counts)
   end
 
   @doc """

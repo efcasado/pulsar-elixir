@@ -276,7 +276,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionOptionsTest do
         Keyword.put(subscription_options(:earliest, force_create_topic: false), :client, no_force_create_client)
       )
 
-    worker = Utils.await_lookups()
+    worker = Utils.await_lookups(no_force_create_root)
 
     assert Topology.workers(no_force_create_root) == [worker]
     assert Pulsar.Consumer.await_ready(no_force_create_root, timeout: 100) == {:error, :timeout}
