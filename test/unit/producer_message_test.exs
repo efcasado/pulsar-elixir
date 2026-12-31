@@ -92,6 +92,16 @@ defmodule Pulsar.Producer.MessageTest do
     assert decoded.deliver_at_time == nil
   end
 
+  test "encodes properties of any length" do
+    for name_size <- [1, 127, 128], value_size <- [0, 60, 127, 128, 20_000] do
+      {name, value} = {String.duplicate("n", name_size), String.duplicate("v", value_size)}
+      assert %{fields: fields} = [properties: %{name => value}] |> Message.prepare() |> Message.encode(false)
+
+      assert decode(Binary.MessageMetadata, fields, message_metadata()).properties ==
+               [%Binary.KeyValue{key: name, value: value}]
+    end
+  end
+
   test "never batches a delayed message" do
     for batching? <- [true, false], time <- [0, -1, @event_time] do
       assert %{batch?: false, fields: fields} = Message.encode([deliver_at_time: time], batching?)
