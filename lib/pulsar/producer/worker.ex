@@ -340,8 +340,8 @@ defmodule Pulsar.Producer.Worker do
   def handle_call(:ready?, _from, state), do: {:reply, state.phase == :ready, state}
 
   @impl true
-  def handle_cast({:send_message, payload, opts, from}, state) do
-    {:noreply, do_send(payload, opts, from, now(), :new, state)}
+  def handle_cast({:send_message, payload, metadata, from}, state) do
+    {:noreply, do_send(payload, metadata, from, now(), :new, state)}
   end
 
   # From a scalable topic's router, with when the router first took it: a send's `:send_timeout`
@@ -349,43 +349,43 @@ defmodule Pulsar.Producer.Worker do
   # it held it or another segment handed it back, is taken even over `:max_pending_messages`.
   # One the router has already answered for running out of time is not sent: its caller may
   # have sent it again.
-  def handle_cast({:send_message, payload, opts, from, taken_at, admission}, state) do
+  def handle_cast({:send_message, payload, metadata, from, taken_at, admission}, state) do
     if overdue?(state, taken_at) do
       {:noreply, refuse(state, from, :send_timeout)}
     else
-      {:noreply, payload |> do_send(opts, from, taken_at, admission, state) |> rearm_send_timeout(taken_at)}
+      {:noreply, payload |> do_send(metadata, from, taken_at, admission, state) |> rearm_send_timeout(taken_at)}
     end
   end
 
   defp overdue?(%__MODULE__{send_timeout: false}, _taken_at), do: false
   defp overdue?(state, taken_at), do: now() - taken_at >= state.send_timeout
 
-  defp do_send(_payload, _opts, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
+  defp do_send(_payload, _metadata, from, _taken_at, _admission, %__MODULE__{phase: {:fenced, reason}} = state),
     do: refuse(state, from, reason)
 
-  defp do_send(_payload, _opts, from, _taken_at, _admission, state)
+  defp do_send(_payload, _metadata, from, _taken_at, _admission, state)
        when state.phase == :sealed or (state.phase == :starting and is_nil(state.segment)) do
     Logger.debug("Producer #{state.producer_name} is waiting, cannot send message")
 
     refuse(state, from, :not_ready)
   end
 
-  defp do_send(_payload, _opts, from, _taken_at, :new, state)
+  defp do_send(_payload, _metadata, from, _taken_at, :new, state)
        when is_integer(state.max_pending_messages) and state.pending_messages >= state.max_pending_messages,
        do: refuse(state, from, :producer_queue_full)
 
-  defp do_send(payload, opts, from, taken_at, _admission, state) do
+  defp do_send(payload, metadata, from, taken_at, _admission, state) do
     state = %{state | pending_messages: state.pending_messages + 1}
 
     case state.phase do
       :ready ->
-        publish_or_batch(payload, opts, from, taken_at, state)
+        publish_or_batch(payload, metadata, from, taken_at, state)
 
       # Only registration tells us which sequence id comes next. A segment's router
       # can forward sends even before the worker first registers.
       phase when phase in [:starting, :reconnecting] ->
-        {payload, opts} = Pending.detach_send(payload, opts)
-        waiting = [{payload, opts, from, taken_at} | state.waiting]
+        {payload, metadata} = Pending.detach_send(payload, metadata)
+        waiting = [{payload, metadata, from, taken_at} | state.waiting]
         maybe_schedule_send_timeout(%{state | waiting: waiting})
     end
   end
@@ -409,25 +409,23 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp publish_or_batch(payload, opts, from, taken_at, %{batch_enabled: true} = state) do
-    if is_nil(Keyword.get(opts, :deliver_at_time)) do
-      add_to_batch(payload, opts, from, taken_at, state)
-    else
-      # A delay names the entry and SingleMessageMetadata has no field for one, so this cannot
-      # ride in a batch. What is pending goes first, or it would overtake earlier messages.
-      send_unbatched(payload, opts, from, taken_at, do_flush_batch(state))
-    end
-  end
+  defp publish_or_batch(payload, %{batch?: true} = metadata, from, taken_at, state),
+    do: add_to_batch(payload, metadata, from, taken_at, state)
 
-  defp publish_or_batch(payload, opts, from, taken_at, state), do: send_unbatched(payload, opts, from, taken_at, state)
+  # A delay names the entry and SingleMessageMetadata has no field for one, so a delayed message
+  # cannot ride in a batch. What is pending goes first, or it would overtake earlier messages.
+  defp publish_or_batch(payload, metadata, from, taken_at, %{batch_enabled: true} = state),
+    do: send_unbatched(payload, metadata, from, taken_at, do_flush_batch(state))
 
-  defp add_to_batch(payload, opts, from, taken_at, state) do
+  defp publish_or_batch(payload, metadata, from, taken_at, state),
+    do: send_unbatched(payload, metadata, from, taken_at, state)
+
+  defp add_to_batch(payload, metadata, from, taken_at, state) do
     message = %{
       payload: payload,
-      partition_key: Keyword.get(opts, :partition_key),
-      ordering_key: Keyword.get(opts, :ordering_key),
-      properties: Keyword.get(opts, :properties),
-      event_time: opts |> Keyword.get(:event_time) |> to_timestamp(),
+      fields: metadata.fields,
+      partition_key: metadata.partition_key,
+      ordering_key: metadata.ordering_key,
       taken_at: taken_at,
       size: byte_size(payload)
     }
@@ -465,26 +463,26 @@ defmodule Pulsar.Producer.Worker do
   defp batch_byte_limit(%__MODULE__{broker_max_message_size: limit}) when is_integer(limit), do: limit
   defp batch_byte_limit(_state), do: :infinity
 
-  defp send_unbatched(payload, opts, from, taken_at, state) do
+  defp send_unbatched(payload, %{fields: fields}, from, taken_at, state) do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
     # of compressed bytes rather than compressed on its own.
-    base_metadata = build_message_metadata(payload, opts, state)
+    base_metadata = %{base_metadata(state) | uncompressed_size: byte_size(payload)}
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
 
-    case split(Protocol.detach(compressed_payload), base_metadata, state) do
+    case split(Protocol.detach(compressed_payload), base_metadata, fields, state) do
       {:ok, messages} ->
         report_chunking(messages, state)
-        publish_messages(messages, base_metadata, from, taken_at, state)
+        publish_messages(messages, base_metadata, fields, from, taken_at, state)
 
       {:error, reason} ->
         answer(state, [from], {:error, reason})
     end
   end
 
-  defp split(payload, metadata, %__MODULE__{chunking_enabled: true} = state),
-    do: Chunk.split(payload, metadata, state.max_message_size, state.broker_max_message_size)
+  defp split(payload, metadata, fields, %__MODULE__{chunking_enabled: true} = state),
+    do: Chunk.split(payload, metadata, fields, state.max_message_size, state.broker_max_message_size)
 
-  defp split(payload, _metadata, _state), do: {:ok, [{payload, nil}]}
+  defp split(payload, _metadata, _fields, _state), do: {:ok, [{payload, nil}]}
 
   defp report_chunking([{_payload, nil}], _state), do: :ok
 
@@ -501,11 +499,11 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp publish_messages(messages, base_metadata, from, taken_at, state) do
+  defp publish_messages(messages, base_metadata, fields, from, taken_at, state) do
     entries =
       Enum.with_index(messages, fn {payload, chunk}, index ->
         sequence_id = state.sequence_id + 1 + index
-        frame = encode_message(payload, chunk, %{base_metadata | sequence_id: sequence_id}, state)
+        frame = encode_message(payload, chunk, %{base_metadata | sequence_id: sequence_id}, fields, state)
         {sequence_id, payload, %Pending{callers: [from], taken_at: taken_at, frame: frame, chunk: chunk}}
       end)
 
@@ -521,14 +519,14 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp encode_message(payload, chunk, metadata, state) do
+  defp encode_message(payload, chunk, metadata, fields, state) do
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
       sequence_id: metadata.sequence_id,
       is_chunk: not is_nil(chunk)
     }
 
-    Protocol.encode(command_send, Chunk.stamp(metadata, chunk), payload)
+    Protocol.encode(command_send, Chunk.stamp(metadata, chunk), fields, payload)
   end
 
   @impl true
@@ -956,7 +954,7 @@ defmodule Pulsar.Producer.Worker do
 
   defp fail_pending(state, reason) do
     batched = for {_message, from} <- state.batch.messages, do: from
-    waiting = for {_payload, _opts, from, _taken_at} <- Enum.reverse(state.waiting), do: from
+    waiting = for {_payload, _metadata, from, _taken_at} <- Enum.reverse(state.waiting), do: from
     callers = Pending.callers(state.pending_frames) ++ batched ++ waiting
 
     answer(clear_batch(%{state | pending_frames: %{}, waiting: []}), callers, {:error, reason})
@@ -1090,7 +1088,7 @@ defmodule Pulsar.Producer.Worker do
 
   # A message waiting to be batched is owed an answer too, counted from when it was taken.
   defp oldest_send(%__MODULE__{} = state) do
-    taken_ats = for {_payload, _opts, _from, taken_at} <- state.waiting, do: taken_at
+    taken_ats = for {_payload, _metadata, _from, taken_at} <- state.waiting, do: taken_at
 
     [Pending.oldest(state.pending_frames), state.batch.started_at | taken_ats]
     |> Enum.reject(&is_nil/1)
@@ -1108,7 +1106,7 @@ defmodule Pulsar.Producer.Worker do
   end
 
   defp expire_waiting(state, cutoff) do
-    {due, waiting} = Enum.split_with(state.waiting, fn {_payload, _opts, _from, taken_at} -> taken_at <= cutoff end)
+    {due, waiting} = Enum.split_with(state.waiting, fn {_payload, _metadata, _from, taken_at} -> taken_at <= cutoff end)
 
     if due != [], do: report_waiting_timeout(length(due), state)
 
@@ -1119,12 +1117,12 @@ defmodule Pulsar.Producer.Worker do
   defp release_waiting(state) do
     state.waiting
     |> Enum.reverse()
-    |> Enum.reduce(%{state | waiting: []}, fn {payload, opts, from, taken_at}, state ->
+    |> Enum.reduce(%{state | waiting: []}, fn {payload, metadata, from, taken_at}, state ->
       if overdue?(state, taken_at) do
         report_waiting_timeout(1, state)
         answer(state, [from], {:error, :send_timeout})
       else
-        publish_or_batch(payload, opts, from, taken_at, state)
+        publish_or_batch(payload, metadata, from, taken_at, state)
       end
     end)
   end
@@ -1337,9 +1335,6 @@ defmodule Pulsar.Producer.Worker do
     :exit, {:timeout, _call} -> {:error, :timeout}
   end
 
-  defp to_timestamp(%DateTime{} = dt), do: DateTime.to_unix(dt, :millisecond)
-  defp to_timestamp(ms), do: ms
-
   defp emit_message_sent(%{uuid: uuid, chunk_id: chunk_id}, payload, sequence_id, state) do
     :telemetry.execute(
       [:pulsar, :producer, :chunk, :sent],
@@ -1354,18 +1349,6 @@ defmodule Pulsar.Producer.Worker do
       %{count: 1},
       Map.put(producer_metadata(state), :sequence_id, sequence_id)
     )
-  end
-
-  defp build_message_metadata(payload, opts, state) do
-    %{
-      base_metadata(state)
-      | uncompressed_size: byte_size(payload),
-        partition_key: Keyword.get(opts, :partition_key),
-        ordering_key: Keyword.get(opts, :ordering_key),
-        properties: Protocol.to_key_value_list(Keyword.get(opts, :properties)),
-        event_time: to_timestamp(Keyword.get(opts, :event_time)),
-        deliver_at_time: to_timestamp(Keyword.get(opts, :deliver_at_time))
-    }
   end
 
   defp base_metadata(state) do

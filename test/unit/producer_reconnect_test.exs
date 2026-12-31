@@ -261,23 +261,20 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "a partial batch and a waiting send release large parent binaries on disconnect", ctx do
       payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
-      opts = [partition_key: payload, properties: %{payload => [payload, [payload]]}]
-      send = {:send_message, payload, opts, {self(), make_ref()}}
+      opts = [partition_key: payload, ordering_key: payload]
       state = %{ctx.state | batch_enabled: true, send_timeout: false}
+      send = {:send_message, payload, ProducerState.encoded(state, opts), {self(), make_ref()}}
       {:noreply, state} = Worker.handle_cast(send, state)
       state = disconnect(state, ctx.broker)
       {:noreply, state} = Worker.handle_cast(send, state)
 
       assert [{message, _from}] = state.batch.messages
-      assert [{waiting, waiting_opts, _from, _taken_at}] = state.waiting
+      assert [{waiting, metadata, _from, _taken_at}] = state.waiting
 
-      for {body, fields} <- [{message.payload, message}, {waiting, waiting_opts}] do
-        assert [{key, [value, [nested]]}] = Map.to_list(fields[:properties])
-
-        for part <- [body, fields[:partition_key], key, value, nested] do
-          assert part == payload
-          assert :binary.referenced_byte_size(part) == byte_size(payload)
-        end
+      for {body, keys} <- [{message.payload, message}, {waiting, metadata}],
+          part <- [body, keys.partition_key, keys.ordering_key] do
+        assert part == payload
+        assert :binary.referenced_byte_size(part) == byte_size(payload)
       end
     end
 
@@ -622,7 +619,10 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
-    {:noreply, state} = ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))
+
+    {:noreply, state} =
+      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
+
     {from, state}
   end
 

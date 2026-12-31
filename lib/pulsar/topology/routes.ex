@@ -44,9 +44,11 @@ defmodule Pulsar.Topology.Routes do
 
   def start_link(module, opts, routes, key) do
     with {:ok, pid} <- module.start_link(opts) do
+      batches? = Keyword.get(opts, :batch_enabled, false)
+
       case key do
-        :router -> :ets.insert(routes, {:route, {:router, pid}})
-        index -> :ets.insert(routes, {index, pid})
+        :router -> :ets.insert(routes, {:route, {{:router, pid}, batches?}})
+        index -> :ets.insert(routes, {index, {pid, batches?}})
       end
 
       {:ok, pid}
@@ -64,13 +66,16 @@ defmodule Pulsar.Topology.Routes do
     :ok
   end
 
+  @typedoc "The worker or router that takes a send, and whether it batches."
+  @type target :: {pid() | {:router, pid()}, boolean()}
+
   @doc """
   Finds the worker or router that takes a send to `producer`. It is not checked to be running, as
   that would wait for a busy one. Returns `:error` for a process that is not a started root: a
   worker, a supervisor, or a root still starting.
   """
   @spec find(pid(), binary() | nil) ::
-          {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found | {:producer_died, :noproc}} | :error
+          {:ok, target()} | {:error, :not_ready | :not_found | {:producer_died, :noproc}} | :error
   def find(producer, partition_key) do
     case Process.info(producer, {:dictionary, __MODULE__}) do
       {_key, :undefined} -> :error
@@ -81,8 +86,7 @@ defmodule Pulsar.Topology.Routes do
   end
 
   @doc "As `find/2`, given the producer's routes."
-  @spec route(:ets.table(), binary() | nil) ::
-          {:ok, pid() | {:router, pid()}} | {:error, :not_ready | :not_found}
+  @spec route(:ets.table(), binary() | nil) :: {:ok, target()} | {:error, :not_ready | :not_found}
   def route(routes, partition_key) do
     with {:ok, {:partitions, count, hashing_scheme}} <- lookup(routes, :route) do
       lookup(routes, select(partition_key, hashing_scheme, count))
