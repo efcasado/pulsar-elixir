@@ -90,7 +90,7 @@ defmodule Pulsar.Protocol.Codec do
   end
 
   defp encode_value(:string, string) when is_binary(string) do
-    if String.valid?(string, :fast_ascii), do: [varint(byte_size(string)), string], else: Wire.encode(:string, string)
+    if valid_utf8?(string), do: [varint(byte_size(string)), string], else: Wire.encode(:string, string)
   end
 
   defp encode_value(type, value), do: Wire.encode(type, value)
@@ -129,6 +129,13 @@ defmodule Pulsar.Protocol.Codec do
   to be are rejected.
   """
   @spec decode(binary(), struct()) :: struct()
+  # The usual property, with a key and a value under 128 bytes. Every message repeats its own.
+  def decode(
+        <<1::5, 2::3, 0::1, key_size::7, key::bytes-size(key_size), 2::5, 2::3, 0::1, value_size::7,
+          value::bytes-size(value_size)>>,
+        %Binary.KeyValue{} = message
+      ), do: %{message | key: decode_value(:string, key), value: decode_value(:string, value)}
+
   for {module, index} <- Enum.with_index(@messages) do
     %{field_props: props, repeated_fields: repeated} = module.__message_props__()
     decode_fields = :"decode_fields_#{index}"
@@ -205,12 +212,14 @@ defmodule Pulsar.Protocol.Codec do
   defp decode_value(:uint32, n) when n <= 0xFFFFFFFF, do: n
   defp decode_value(:uint64, n), do: n
 
-  # protobuf checks UTF-8 without `:fast_ascii`, which takes longer for most strings.
   defp decode_value(:string, string) do
-    if String.valid?(string, :fast_ascii), do: string, else: Wire.decode(:string, string)
+    if valid_utf8?(string), do: string, else: Wire.decode(:string, string)
   end
 
   defp decode_value(type, value), do: Wire.decode(type, value)
+
+  # Faster than the `String.valid?/1` that protobuf uses, most of all for short strings.
+  defp valid_utf8?(string), do: is_binary(:unicode.characters_to_binary(string))
 
   defp decode_packed(<<>>, _type, values), do: values
 

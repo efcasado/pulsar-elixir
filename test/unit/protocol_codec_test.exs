@@ -93,6 +93,29 @@ defmodule Pulsar.Protocol.CodecTest do
     assert Codec.decode(Codec.encode(%{metadata | num_messages_in_batch: 7}), absent).num_messages_in_batch == 7
   end
 
+  test "never decodes a truncated, altered or extended short property differently from protobuf" do
+    encoded = Binary.KeyValue.encode(%Binary.KeyValue{key: "key", value: "é"})
+
+    altered =
+      for position <- 0..(byte_size(encoded) - 1), byte <- 0..255 do
+        <<before::bytes-size(^position), _byte, rest::binary>> = encoded
+        <<before::binary, byte, rest::binary>>
+      end
+
+    truncated = for size <- 0..byte_size(encoded), do: binary_part(encoded, 0, size)
+    extended = for tail <- [encoded, <<240, 6, 1>>, <<0>>], do: encoded <> tail
+
+    for bytes <- altered ++ truncated ++ extended do
+      case {try_decode(fn -> Codec.decode(bytes, %Binary.KeyValue{}) end),
+            try_decode(fn -> Binary.KeyValue.decode(bytes) end)} do
+        {{:ok, decoded}, protobuf} -> assert {:ok, decoded} == protobuf
+        {{:error, "missing required field" <> _name}, _protobuf} -> :ok
+        {{:error, "unexpected key" <> _field}, _protobuf} -> :ok
+        {{:error, _message}, protobuf} -> assert {:error, _message} = protobuf
+      end
+    end
+  end
+
   test "encodes and decodes a string whose length takes three bytes" do
     property = %Binary.KeyValue{key: "key", value: String.duplicate("v", 16_384)}
 
