@@ -221,7 +221,7 @@ defmodule Pulsar.Producer.RouterTest do
       {parent, parent_worker} = start_segment()
       push_layout(router, %{{0, 1} => {@whole_range, parent}})
       opts = [partition_key: @lower_half_key, deliver_at_time: 1_234]
-      metadata = Message.encode(opts, false)
+      metadata = Message.encode("delayed", opts, false)
       send_message(router, "delayed", opts)
       assert_receive {:sent, ^parent_worker, %{payload: "delayed", metadata: ^metadata, taken_at: taken_at}}
 
@@ -500,7 +500,7 @@ defmodule Pulsar.Producer.RouterTest do
 
   defp send_message(router, payload, opts \\ [], caller \\ self()) do
     ref = make_ref()
-    GenServer.cast(router, {:route, payload, Message.encode(opts, false), {self(), ref}, caller})
+    GenServer.cast(router, {:route, payload, Message.encode(payload, opts, false), {self(), ref}, caller})
     ref
   end
 

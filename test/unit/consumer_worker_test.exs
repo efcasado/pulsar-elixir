@@ -534,6 +534,17 @@ defmodule Pulsar.Consumer.WorkerTest do
       end
     end
 
+    test "rejects the whole entry when a message lacks its size or a property lacks its value" do
+      for metadata <- [<<>>, <<10, 3, 10, 1, "k", 24, 1>>] do
+        payload = <<byte_size(metadata)::32, metadata::binary, "x">>
+        delivery = delivery(:NONE, payload, num_messages_in_batch: 1)
+
+        assert {:noreply, _state} = Worker.handle_info(delivery, reporting_state())
+        assert_received {:invalid, %{validation_error: :batch_deserialization_failed}}
+        refute_received {:handled, _message}
+      end
+    end
+
     test "rejects a corrupt redelivery without acknowledging the skipped index separately" do
       batch = batch_payload(["first", "second"])
       payload = binary_part(batch, 0, byte_size(batch) - 1)

@@ -23,14 +23,14 @@ defmodule Pulsar.Producer.Chunk do
   with no chunk.
 
   A chunk holds at most `max_size` bytes of payload, and leaves room within `broker_limit` for the
-  `metadata_size` bytes of metadata that each chunk repeats.
+  metadata and the encoded `options`, which each chunk repeats.
   """
-  @spec split(binary(), non_neg_integer(), non_neg_integer(), pos_integer() | nil) ::
+  @spec split(binary(), Metadata.Entry.t(), binary(), non_neg_integer(), pos_integer() | nil) ::
           {:ok, [{binary(), t() | nil}]} | {:error, :metadata_too_large}
-  def split(payload, metadata_size, max_size, broker_limit) do
+  def split(payload, metadata, options, max_size, broker_limit) do
     total_size = byte_size(payload)
 
-    case chunk_size(metadata_size, total_size, max_size, broker_limit) do
+    case chunk_size(metadata, options, total_size, max_size, broker_limit) do
       # The metadata on its own fills the broker's limit, and smaller chunks would only
       # repeat it, so no split can rescue this message.
       chunk_size when chunk_size < 1 -> {:error, :metadata_too_large}
@@ -39,12 +39,14 @@ defmodule Pulsar.Producer.Chunk do
     end
   end
 
-  defp chunk_size(metadata_size, total_size, max_size, broker_limit) when is_integer(broker_limit) and broker_limit > 0 do
+  defp chunk_size(metadata, options, total_size, max_size, broker_limit)
+       when is_integer(broker_limit) and broker_limit > 0 do
     placeholder = %{uuid: @uuid_placeholder, chunk_id: 0, num_chunks: 1, total_chunk_msg_size: total_size}
-    min(max_size, broker_limit - metadata_size - byte_size(metadata(placeholder)) - @framing_overhead)
+    metadata = metadata |> put_metadata(placeholder) |> Metadata.Entry.encode()
+    min(max_size, broker_limit - byte_size(metadata) - byte_size(options) - @framing_overhead)
   end
 
-  defp chunk_size(_metadata_size, _total_size, max_size, _broker_limit), do: max_size
+  defp chunk_size(_metadata, _options, _total_size, max_size, _broker_limit), do: max_size
 
   defp slice(payload, total_size, chunk_size) do
     uuid = Uniq.UUID.uuid4()
@@ -59,17 +61,18 @@ defmodule Pulsar.Producer.Chunk do
   end
 
   @doc """
-  The encoded metadata fields that mark a message as a chunk, none for one published whole.
+  Marks the metadata of a message as that of a chunk, unless it is published whole.
   """
-  @spec metadata(t() | nil) :: binary()
-  def metadata(nil), do: <<>>
+  @spec put_metadata(Metadata.Entry.t(), t() | nil) :: Metadata.Entry.t()
+  def put_metadata(metadata, nil), do: metadata
 
-  def metadata(chunk) do
-    Metadata.encode(
-      uuid: chunk.uuid,
-      chunk_id: chunk.chunk_id,
-      num_chunks_from_msg: chunk.num_chunks,
-      total_chunk_msg_size: chunk.total_chunk_msg_size
-    )
+  def put_metadata(metadata, chunk) do
+    %{
+      metadata
+      | uuid: chunk.uuid,
+        chunk_id: chunk.chunk_id,
+        num_chunks_from_msg: chunk.num_chunks,
+        total_chunk_msg_size: chunk.total_chunk_msg_size
+    }
   end
 end

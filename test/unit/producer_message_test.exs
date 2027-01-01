@@ -4,6 +4,7 @@ defmodule Pulsar.Producer.MessageTest do
 
   alias Pulsar.Producer.Message
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Metadata
 
   @opts [
     properties: %{"größe" => "∞", retries: 3},
@@ -37,86 +38,78 @@ defmodule Pulsar.Producer.MessageTest do
     test "refuses a :deliver_after that is not a number of milliseconds" do
       assert_raise ArgumentError, ~r/:deliver_after must be an integer/, fn -> Message.prepare(deliver_after: "5s") end
     end
+  end
 
-    test "refuses a key or property that is not valid UTF-8" do
+  describe "encode/3" do
+    test "encodes the options of a message that can join a batch" do
+      assert %{batch?: true} = message = Message.encode("payload", Message.prepare(@opts), true)
+
+      metadata = Binary.SingleMessageMetadata.decode(message.encoded)
+      assert metadata.payload_size == 7
+      assert Enum.sort_by(metadata.properties, & &1.key) == @properties
+      assert {metadata.partition_key, metadata.ordering_key, metadata.event_time} == {"tenant-1", <<255>>, @event_time}
+      assert {message.partition_key, message.ordering_key} == {"tenant-1", <<255>>}
+    end
+
+    test "encodes the options of a message published on its own" do
+      assert %{batch?: false} = message = Message.encode("payload", Message.prepare(@opts), false)
+
+      metadata = Metadata.Options.decode(message.encoded)
+      assert Enum.sort_by(metadata.properties, & &1.key) == @properties
+      assert {metadata.partition_key, metadata.ordering_key, metadata.event_time} == {"tenant-1", <<255>>, @event_time}
+      assert metadata.deliver_at_time == nil
+      assert {message.partition_key, message.ordering_key} == {"tenant-1", <<255>>}
+    end
+
+    test "never batches a delayed message" do
+      for batching? <- [true, false], time <- [0, -1, @event_time] do
+        assert %{batch?: false, encoded: encoded} = Message.encode("payload", [deliver_at_time: time], batching?)
+        assert Metadata.Options.decode(encoded).deliver_at_time == time
+      end
+    end
+
+    test "leaves out the options that are absent" do
+      for opts <- [[], [properties: nil, partition_key: nil]] do
+        assert Message.encode("payload", opts, false).encoded == ""
+
+        assert "payload" |> Message.encode(opts, true) |> Map.fetch!(:encoded) |> Binary.SingleMessageMetadata.decode() ==
+                 %Binary.SingleMessageMetadata{payload_size: 7}
+      end
+    end
+
+    test "refuses an option that cannot be encoded" do
       for {option, value} <- [
             partition_key: <<255>>,
             partition_key: String.duplicate("a", 20) <> <<255>>,
+            partition_key: 1,
+            ordering_key: 1,
             properties: %{<<255>> => "value"},
-            properties: %{"key" => <<255>>}
-          ] do
-        assert_raise ArgumentError, ~r/:#{option} must be valid UTF-8/, fn -> Message.prepare([{option, value}]) end
-      end
-
-      assert Message.prepare(partition_key: "clé 🔑") == [partition_key: "clé 🔑"]
-    end
-
-    test "turns properties into strings" do
-      assert [properties: properties] = Message.prepare(properties: %{"größe" => "∞", atom: 1})
-      assert Enum.sort(properties) == [{"atom", "1"}, {"größe", "∞"}]
-    end
-
-    test "refuses a time that is out of range" do
-      for {option, value} <- [
+            properties: %{"key" => <<255>>},
             event_time: -1,
             event_time: 2 ** 64,
             event_time: ~U[1969-12-31 23:59:59Z],
             event_time: "2030",
             deliver_at_time: 2 ** 63
-          ] do
-        assert_raise ArgumentError, ~r/invalid :#{option}/, fn -> Message.prepare([{option, value}]) end
+          ],
+          batching? <- [true, false] do
+        opts = Message.prepare([{option, value}])
+        assert_raise ArgumentError, ~r/##{option}: /, fn -> Message.encode("payload", opts, batching?) end
+      end
+
+      assert %{partition_key: "clé 🔑"} = Message.encode("payload", [partition_key: "clé 🔑"], false)
+    end
+
+    test "does not keep a large binary that a key is a slice of" do
+      slice = "k" |> String.duplicate(100_000) |> binary_part(0, 100)
+
+      for batching? <- [true, false] do
+        message = Message.encode("payload", [partition_key: slice, ordering_key: slice], batching?)
+
+        for key <- [message.partition_key, message.ordering_key] do
+          assert key == slice
+          assert :binary.referenced_byte_size(key) == 100
+        end
       end
     end
   end
-
-  test "names a batched message's options as a SingleMessageMetadata does" do
-    assert %{batch?: true, partition_key: "tenant-1", ordering_key: <<255>>, fields: fields} =
-             @opts |> Message.prepare() |> Message.encode(true)
-
-    decoded = decode(Binary.SingleMessageMetadata, fields, %Binary.SingleMessageMetadata{payload_size: 7})
-
-    assert Enum.sort_by(decoded.properties, & &1.key) == @properties
-
-    assert {decoded.partition_key, decoded.ordering_key, decoded.event_time} == {"tenant-1", <<255>>, @event_time}
-    assert decoded.payload_size == 7
-  end
-
-  test "names the options of a message published on its own as a MessageMetadata does" do
-    assert %{batch?: false, partition_key: "tenant-1", ordering_key: <<255>>, fields: fields} =
-             @opts |> Message.prepare() |> Message.encode(false)
-
-    decoded = decode(Binary.MessageMetadata, fields, message_metadata())
-
-    assert Enum.sort_by(decoded.properties, & &1.key) == @properties
-    assert {decoded.partition_key, decoded.ordering_key, decoded.event_time} == {"tenant-1", <<255>>, @event_time}
-    assert decoded.deliver_at_time == nil
-  end
-
-  test "encodes properties of any length" do
-    for name_size <- [1, 127, 128], value_size <- [0, 60, 127, 128, 20_000] do
-      {name, value} = {String.duplicate("n", name_size), String.duplicate("v", value_size)}
-      assert %{fields: fields} = [properties: %{name => value}] |> Message.prepare() |> Message.encode(false)
-
-      assert decode(Binary.MessageMetadata, fields, message_metadata()).properties ==
-               [%Binary.KeyValue{key: name, value: value}]
-    end
-  end
-
-  test "never batches a delayed message" do
-    for batching? <- [true, false], time <- [0, -1, @event_time] do
-      assert %{batch?: false, fields: fields} = Message.encode([deliver_at_time: time], batching?)
-      assert decode(Binary.MessageMetadata, fields, message_metadata()).deliver_at_time == time
-    end
-  end
-
-  test "encodes nothing for options that are absent" do
-    for batching? <- [true, false], opts <- [[], [event_time: 0, properties: %{}, partition_key: nil]] do
-      assert opts |> Message.prepare() |> Message.encode(batching?) ==
-               %{fields: <<>>, batch?: batching?, partition_key: nil, ordering_key: nil}
-    end
-  end
-
-  defp message_metadata, do: %Binary.MessageMetadata{producer_name: "producer", sequence_id: 1, publish_time: 1}
-
-  defp decode(module, fields, worker_fields), do: module.decode(module.encode(worker_fields) <> fields)
 end

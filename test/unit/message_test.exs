@@ -2,6 +2,7 @@ defmodule Pulsar.MessageTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Message
+  alias Pulsar.Protocol.Binary.Pulsar.Proto.CommandMessage
   alias Pulsar.Protocol.Binary.Pulsar.Proto.KeyValue
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageMetadata
@@ -150,6 +151,13 @@ defmodule Pulsar.MessageTest do
     end
   end
 
+  test "redelivery_count/1 is 0 when the broker sent none" do
+    command = %CommandMessage{consumer_id: 1}
+
+    assert Message.redelivery_count(%Message{raw: %{command: command}}) == 0
+    assert Message.redelivery_count(%Message{raw: %{command: [command, %{command | redelivery_count: 2}]}}) == 2
+  end
+
   describe "message_id_string/1" do
     defp message_id(overrides \\ []) do
       struct(%MessageIdData{ledgerId: 7, entryId: 42, partition: -1, batch_index: -1}, overrides)
@@ -159,6 +167,7 @@ defmodule Pulsar.MessageTest do
 
     test "prints an unbatched id on a non-partitioned topic" do
       assert id_string(message_id()) == "7:42:-1"
+      assert id_string(message_id(partition: nil, batch_index: nil)) == "7:42:-1"
     end
 
     test "carries the partition of a partitioned topic" do

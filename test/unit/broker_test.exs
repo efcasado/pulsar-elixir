@@ -6,7 +6,6 @@ defmodule Pulsar.BrokerTest do
   alias Pulsar.Broker
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto
-  alias Pulsar.Protocol.Codec
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
 
@@ -103,11 +102,17 @@ defmodule Pulsar.BrokerTest do
 
     large =
       IO.iodata_to_binary(
-        Protocol.encode(%{command | consumer_id: 2}, Codec.encode(metadata), :binary.copy("x", 1_000_000))
+        Protocol.encode(
+          %{command | consumer_id: 2},
+          metadata,
+          :binary.copy("x", 1_000_000)
+        )
       )
 
     properties = for i <- 1..10, do: %Proto.KeyValue{key: "k#{i}", value: String.duplicate("x", 48)}
-    small = IO.iodata_to_binary(Protocol.encode(command, Codec.encode(%{metadata | properties: properties}), "hi"))
+
+    small =
+      IO.iodata_to_binary(Protocol.encode(command, %{metadata | properties: properties}, "hi"))
 
     <<head::binary-size(1_000_000), tail::binary>> = large
     assert {:ok, [], buffer} = Protocol.decode_stream(<<>>, head)

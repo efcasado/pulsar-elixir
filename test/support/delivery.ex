@@ -6,15 +6,11 @@ defmodule Pulsar.Test.Support.Delivery do
 
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
-  alias Pulsar.Protocol.Metadata
 
   @doc """
   The delivery of `payload` under `metadata`.
 
-  Required metadata fields left unset get a placeholder, so the frame decodes. A
-  `num_messages_in_batch` of 1 is written out, marking a batch of one rather than a message
-  sent on its own.
+  Required metadata fields left unset get a placeholder, so the frame decodes.
   """
   @spec message(Binary.CommandMessage.t(), struct(), binary()) ::
           {Binary.CommandMessage.t(), binary()}
@@ -27,9 +23,7 @@ defmodule Pulsar.Test.Support.Delivery do
     }
 
     command = %{command | consumer_id: command.consumer_id || 0}
-    batch_count = if metadata.num_messages_in_batch == 1, do: 1
-    encoded = Codec.encode(metadata) <> Metadata.encode(num_messages_in_batch: batch_count)
-    frame = IO.iodata_to_binary(Protocol.encode(command, encoded, payload))
+    frame = IO.iodata_to_binary(Protocol.encode(command, metadata, payload))
     <<_total_size::32, size::32, _command::bytes-size(size), rest::binary>> = frame
 
     {command, rest}

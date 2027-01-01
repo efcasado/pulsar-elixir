@@ -2,9 +2,8 @@ defmodule Pulsar.Protocol do
   # https://pulsar.apache.org/docs/next/developing-binary-protocol/#framing
   @moduledoc false
 
+  alias Protobuf.Wire.Varint
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
-  alias Pulsar.Protocol.Metadata
 
   # A command's field in the BaseCommand oneof carries the same protobuf tag as
   # its entry in the BaseCommand.Type enum, so both directions of the mapping
@@ -50,38 +49,6 @@ defmodule Pulsar.Protocol do
   @magic_crc32c 0x0E01
   @magic_broker_entry_metadata 0x0E02
 
-  # Protobuf does not enforce proto2 required fields when decoding, so an absent
-  # one arrives as nil rather than an error. The structs it decodes from a frame, and
-  # every type reachable from them through required message fields, are checked
-  # against this. Walking the schema keeps the check complete as the protocol grows.
-  @required_fields (
-                     required_props = fn module ->
-                       for {_tag, props} <- module.__message_props__().field_props,
-                           props.required?,
-                           do: props
-                     end
-
-                     collect = fn
-                       _collect, [], acc ->
-                         acc
-
-                       collect, [module | rest], acc when is_map_key(acc, module) ->
-                         collect.(collect, rest, acc)
-
-                       collect, [module | rest], acc ->
-                         props = required_props.(module)
-                         nested = for %{embedded?: true, type: type} <- props, do: type
-
-                         collect.(collect, nested ++ rest, Map.put(acc, module, Enum.map(props, & &1.name_atom)))
-                     end
-
-                     collect.(
-                       collect,
-                       [Binary.BaseCommand, Binary.BrokerEntryMetadata | Map.keys(@envelope_by_module)],
-                       %{}
-                     )
-                   )
-
   @doc """
   The highest protocol version the vendored schema declares.
   """
@@ -109,8 +76,8 @@ defmodule Pulsar.Protocol do
   @doc """
   Frames a command for the wire.
 
-  A `CommandSend` also carries message metadata, encoded already, and a payload, which are
-  framed after the command and covered by a CRC32C checksum.
+  A `CommandSend` also carries message metadata and a payload, which are framed after the command
+  and covered by a CRC32C checksum. `options` is the part of the metadata that is encoded already.
   """
   @spec encode(struct()) :: binary()
   def encode(command) do
@@ -118,33 +85,28 @@ defmodule Pulsar.Protocol do
     <<4 + byte_size(command)::32, byte_size(command)::32, command::binary>>
   end
 
-  @spec encode(struct(), binary(), iodata()) :: iodata()
-  def encode(command_send, metadata, payload), do: encode(command_send, metadata, <<>>, payload)
-
-  @doc """
-  As `encode/3`, with more `fields` of the message metadata.
-  """
-  @spec encode(struct(), binary(), binary(), iodata()) :: iodata()
-  def encode(command_send, metadata, fields, payload) do
+  @spec encode(struct(), struct(), binary(), iodata()) :: iodata()
+  def encode(command_send, %module{} = metadata, options \\ <<>>, payload) do
     command = encode_base_command(command_send)
-    metadata_size = byte_size(metadata) + byte_size(fields)
-    checksummed = [<<metadata_size::32>>, metadata, fields, payload]
+    metadata = module.encode(metadata)
+    metadata_size = byte_size(metadata) + byte_size(options)
+    checksummed = [<<metadata_size::32>>, metadata, options, payload]
     checksum = :crc32cer.nif_iolist(checksummed)
     total_size = 4 + byte_size(command) + 6 + IO.iodata_length(checksummed)
 
     header =
       <<total_size::32, byte_size(command)::32, command::binary, @magic_crc32c::16, checksum::32, metadata_size::32,
-        metadata::binary, fields::binary>>
+        metadata::binary, options::binary>>
 
     [header, payload]
   end
 
-  # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
-  # protocol, until elixir-protobuf/protobuf#449 is released.
+  # BaseCommand.encode/1 produces the same bytes, but looks up a field for every command in the
+  # protocol, which takes ten times as long.
   defp encode_base_command(%module{} = command) do
-    encoded = Codec.encode(command)
+    encoded = module.encode(command)
 
-    <<Map.fetch!(@envelope_by_module, module)::binary, Codec.varint(byte_size(encoded))::binary, encoded::binary>>
+    <<Map.fetch!(@envelope_by_module, module)::binary, Varint.encode(byte_size(encoded))::binary, encoded::binary>>
   end
 
   @doc """
@@ -317,68 +279,41 @@ defmodule Pulsar.Protocol do
   defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  # BaseCommand.decode/1 would do, but takes longer to find the command.
-  for {module, envelope} <- @envelope_by_module, module in Codec.messages() do
-    defp decode_command(<<unquote(envelope), rest::binary>> = binary) do
-      case Codec.read_varint(rest) do
-        {size, command} when size == byte_size(command) ->
-          decode_protobuf(command, %unquote(module){}, :malformed_command)
-
-        _other ->
-          decode_base_command(binary)
-      end
-    end
-  end
-
-  defp decode_command(binary), do: decode_base_command(binary)
-
-  defp decode_base_command(binary) do
-    with {:ok, base_command} <- decode_protobuf(binary, %Binary.BaseCommand{}, :malformed_command),
+  defp decode_command(binary) do
+    with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
          do: command_from_type(base_command)
   end
 
   defp decode_broker_entry_metadata(nil), do: {:ok, nil}
 
   defp decode_broker_entry_metadata(binary),
-    do: decode_protobuf(binary, %Binary.BrokerEntryMetadata{}, :malformed_broker_entry_metadata)
+    do: decode_protobuf(Binary.BrokerEntryMetadata, binary, :malformed_broker_entry_metadata)
 
-  defp decode_message_metadata(binary) do
-    with :error <- Metadata.decode(binary), do: {:error, :malformed_message_metadata}
-  end
+  defp decode_message_metadata(binary), do: decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata)
 
-  defp decode_protobuf(binary, message, reason) do
-    decoded = Codec.decode(binary, message)
+  @doc """
+  Decodes the metadata of a message in a batch.
+  """
+  @spec decode_single_metadata(binary()) :: {:ok, Binary.SingleMessageMetadata.t()} | {:error, atom()}
+  def decode_single_metadata(binary),
+    do: decode_protobuf(Binary.SingleMessageMetadata, binary, :malformed_message_metadata)
 
-    if missing_required?(decoded), do: {:error, reason}, else: {:ok, decoded}
+  defp decode_protobuf(module, binary, reason) do
+    {:ok, module.decode(binary)}
   rescue
     _exception -> {:error, reason}
-  end
-
-  defp missing_required?(%module{} = decoded) do
-    @required_fields
-    |> Map.get(module, [])
-    |> Enum.any?(fn field ->
-      case Map.fetch!(decoded, field) do
-        nil -> true
-        %_{} = nested -> missing_required?(nested)
-        _value -> false
-      end
-    end)
   end
 
   # An unknown type is not an error to protobuf: it keeps the raw integer.
   defp command_from_type(%Binary.BaseCommand{type: type} = base_command) do
     case Map.fetch(@field_by_type, type) do
-      {:ok, field_name} -> validate_command(Map.fetch!(base_command, field_name))
+      {:ok, field_name} -> command_from_field(Map.fetch!(base_command, field_name))
       :error -> {:error, {:unsupported_command_type, type}}
     end
   end
 
-  defp validate_command(nil), do: {:error, :malformed_command}
-
-  defp validate_command(command) do
-    if missing_required?(command), do: {:error, :malformed_command}, else: {:ok, command}
-  end
+  defp command_from_field(nil), do: {:error, :malformed_command}
+  defp command_from_field(command), do: {:ok, command}
 
   @doc """
   The metadata that marks a segment worker's producer or subscription on `topic` as V5-managed.
@@ -414,6 +349,8 @@ defmodule Pulsar.Protocol do
 
   @ack_types %{individual: :Individual, cumulative: :Cumulative}
 
+  @compressions %{none: nil, lz4: :LZ4, zlib: :ZLIB, zstd: :ZSTD, snappy: :SNAPPY}
+
   @doc """
   Translates a `:subscription_type` option to the wire's subscription type.
   """
@@ -425,6 +362,13 @@ defmodule Pulsar.Protocol do
   """
   @spec to_producer_access_mode(atom()) :: atom()
   def to_producer_access_mode(access_mode), do: Map.fetch!(@access_modes, access_mode)
+
+  @doc """
+  Translates a `:compression` option to the wire's compression type, which an uncompressed message
+  leaves out.
+  """
+  @spec to_compression(atom()) :: atom()
+  def to_compression(compression), do: Map.fetch!(@compressions, compression)
 
   @doc """
   Translates an `:ack_type` option to the wire's ack type.

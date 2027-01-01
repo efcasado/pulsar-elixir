@@ -109,7 +109,7 @@ defmodule Pulsar.Producer.BatchTest do
             partition_key: opts[:partition_key],
             ordering_key: opts[:ordering_key],
             properties: Protocol.to_key_value_list(opts[:properties]),
-            event_time: opts[:event_time] || 0,
+            event_time: opts[:event_time],
             sequence_id: index + 1
           }
 
@@ -337,7 +337,7 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} =
         ProducerState.written(
           Worker.handle_cast(
-            {:send_message, "routed", ProducerState.encoded(state), {self(), make_ref()}, taken_at, :new},
+            {:send_message, "routed", ProducerState.metadata(state, "routed"), {self(), make_ref()}, taken_at, :new},
             state
           )
         )
@@ -353,8 +353,8 @@ defmodule Pulsar.Producer.BatchTest do
         for {key, taken_at} <- sends, reduce: state do
           acc ->
             send =
-              {:send_message, "routed", ProducerState.encoded(acc, partition_key: key), {self(), make_ref()}, taken_at,
-               :new}
+              {:send_message, "routed", ProducerState.metadata(acc, "routed", partition_key: key), {self(), make_ref()},
+               taken_at, :new}
 
             {:noreply, next} = Worker.handle_cast(send, acc)
             next
@@ -529,7 +529,8 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   defp send_message(state, payload, opts, from \\ {self(), make_ref()}) do
-    ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state, opts), from}, state))
+    send = {:send_message, payload, ProducerState.metadata(state, payload, opts), from}
+    ProducerState.written(Worker.handle_cast(send, state))
   end
 
   defp key_based(state), do: %{state | batch_builder: :key_based}

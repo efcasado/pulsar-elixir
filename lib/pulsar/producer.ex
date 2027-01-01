@@ -361,7 +361,7 @@ defmodule Pulsar.Producer do
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
     with {:ok, {target, batching?}} <- resolve_worker(producer, opts),
-         do: hand_over(target, message, Message.encode(opts, batching?))
+         do: hand_over(target, message, Message.encode(message, opts, batching?))
   end
 
   defp hand_over(worker, _message, _metadata) when worker == self(), do: {:error, :calling_self}

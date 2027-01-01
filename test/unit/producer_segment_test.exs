@@ -23,7 +23,7 @@ defmodule Pulsar.Producer.SegmentTest do
       {:noreply, state} =
         ProducerState.written(
           Worker.handle_cast(
-            {:send_message, "routed", ProducerState.encoded(state), {self(), make_ref()}, taken_at, :new},
+            {:send_message, "routed", ProducerState.metadata(state, "routed"), {self(), make_ref()}, taken_at, :new},
             state
           )
         )
@@ -38,7 +38,10 @@ defmodule Pulsar.Producer.SegmentTest do
 
       {:noreply, ^state} =
         ProducerState.written(
-          Worker.handle_cast({:send_message, "overdue", ProducerState.encoded(state), from, taken_at, :new}, state)
+          Worker.handle_cast(
+            {:send_message, "overdue", ProducerState.metadata(state, "overdue"), from, taken_at, :new},
+            state
+          )
         )
 
       assert [%{payload: "pending"}] = published()
@@ -54,7 +57,7 @@ defmodule Pulsar.Producer.SegmentTest do
       {:noreply, state} =
         ProducerState.written(
           Worker.handle_cast(
-            {:send_message, "older", ProducerState.encoded(state), {self(), make_ref()}, taken_at, :accepted},
+            {:send_message, "older", ProducerState.metadata(state, "older"), {self(), make_ref()}, taken_at, :accepted},
             state
           )
         )
@@ -279,7 +282,9 @@ defmodule Pulsar.Producer.SegmentTest do
     from = {self(), make_ref()}
 
     {:noreply, state} =
-      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
+      ProducerState.written(
+        Worker.handle_cast({:send_message, payload, ProducerState.metadata(state, payload), from}, state)
+      )
 
     {from, state}
   end
@@ -290,7 +295,8 @@ defmodule Pulsar.Producer.SegmentTest do
     {:noreply, state} =
       ProducerState.written(
         Worker.handle_cast(
-          {:send_message, payload, ProducerState.encoded(state), from, System.monotonic_time(:millisecond), admission},
+          {:send_message, payload, ProducerState.metadata(state, payload), from, System.monotonic_time(:millisecond),
+           admission},
           state
         )
       )

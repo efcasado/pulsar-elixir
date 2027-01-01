@@ -28,7 +28,7 @@ defmodule Pulsar.Producer.Router do
   use GenServer
 
   alias Pulsar.Hash
-  alias Pulsar.Producer.Pending
+  alias Pulsar.Protocol
 
   require Logger
 
@@ -80,8 +80,7 @@ defmodule Pulsar.Producer.Router do
 
   def handle_cast({:route, payload, metadata, from, caller}, state) do
     taken_at = now()
-    {payload, metadata} = Pending.detach_send(payload, metadata)
-    send = %{from: from, caller: caller, payload: payload, metadata: metadata, taken_at: taken_at}
+    send = %{from: from, caller: caller, payload: Protocol.detach(payload), metadata: metadata, taken_at: taken_at}
     {:noreply, state |> dispatch(send, :new) |> arm_expiry()}
   end
 

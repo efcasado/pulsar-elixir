@@ -380,8 +380,7 @@ defmodule Pulsar.Producer.Worker do
       # Only registration tells us which sequence id comes next. A segment's router
       # can forward sends even before the worker first registers.
       phase when phase in [:starting, :reconnecting] ->
-        {payload, metadata} = Pending.detach_send(payload, metadata)
-        waiting = [{payload, metadata, from, taken_at} | state.waiting]
+        waiting = [{Protocol.detach(payload), metadata, from, taken_at} | state.waiting]
         maybe_schedule_send_timeout(%{state | waiting: waiting})
     end
   end
@@ -405,23 +404,20 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp publish_or_batch(payload, %{batch?: true} = metadata, from, taken_at, state),
-    do: add_to_batch(payload, metadata, from, taken_at, state)
+  defp publish_or_batch(payload, %{batch?: true} = options, from, taken_at, state),
+    do: add_to_batch(payload, options, from, taken_at, state)
 
-  # A delay names the entry and SingleMessageMetadata has no field for one, so a delayed message
-  # cannot ride in a batch. What is pending goes first, or it would overtake earlier messages.
-  defp publish_or_batch(payload, metadata, from, taken_at, %{batch_enabled: true} = state),
-    do: send_unbatched(payload, metadata, from, taken_at, do_flush_batch(state))
+  # A delayed message cannot ride in a batch. What is pending goes first, or it would overtake earlier messages.
+  defp publish_or_batch(payload, options, from, taken_at, %{batch_enabled: true} = state),
+    do: send_unbatched(payload, options, from, taken_at, do_flush_batch(state))
 
-  defp publish_or_batch(payload, metadata, from, taken_at, state),
-    do: send_unbatched(payload, metadata, from, taken_at, state)
+  defp publish_or_batch(payload, options, from, taken_at, state),
+    do: send_unbatched(payload, options, from, taken_at, state)
 
-  defp add_to_batch(payload, metadata, from, taken_at, state) do
+  defp add_to_batch(payload, options, from, taken_at, state) do
     message = %{
       payload: payload,
-      fields: metadata.fields,
-      partition_key: metadata.partition_key,
-      ordering_key: metadata.ordering_key,
+      options: options,
       taken_at: taken_at,
       size: byte_size(payload)
     }
@@ -459,27 +455,27 @@ defmodule Pulsar.Producer.Worker do
   defp batch_byte_limit(%__MODULE__{broker_max_message_size: limit}) when is_integer(limit), do: limit
   defp batch_byte_limit(_state), do: :infinity
 
-  defp send_unbatched(payload, %{fields: fields}, from, taken_at, state) do
+  defp send_unbatched(payload, %{encoded: options}, from, taken_at, state) do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
     # of compressed bytes rather than compressed on its own.
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
 
-    case split(Protocol.detach(compressed_payload), byte_size(payload), fields, state) do
+    metadata = entry_metadata(state.sequence_id + 1, byte_size(payload), state)
+
+    case split(Protocol.detach(compressed_payload), metadata, options, state) do
       {:ok, messages} ->
         report_chunking(messages, state)
-        publish_messages(messages, byte_size(payload), fields, from, taken_at, state)
+        publish_messages(messages, metadata, options, from, taken_at, state)
 
       {:error, reason} ->
         answer(state, [from], {:error, reason})
     end
   end
 
-  defp split(payload, uncompressed_size, fields, %__MODULE__{chunking_enabled: true} = state) do
-    metadata_size = byte_size(entry_metadata(state, 0, publish_time(), uncompressed_size, fields))
-    Chunk.split(payload, metadata_size, state.max_message_size, state.broker_max_message_size)
-  end
+  defp split(payload, metadata, options, %__MODULE__{chunking_enabled: true} = state),
+    do: Chunk.split(payload, metadata, options, state.max_message_size, state.broker_max_message_size)
 
-  defp split(payload, _uncompressed_size, _fields, _state), do: {:ok, [{payload, nil}]}
+  defp split(payload, _metadata, _options, _state), do: {:ok, [{payload, nil}]}
 
   defp report_chunking([{_payload, nil}], _state), do: :ok
 
@@ -496,14 +492,12 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp publish_messages(messages, uncompressed_size, fields, from, taken_at, state) do
-    publish_time = publish_time()
-
+  defp publish_messages(messages, metadata, options, from, taken_at, state) do
     entries =
       Enum.with_index(messages, fn {payload, chunk}, index ->
         sequence_id = state.sequence_id + 1 + index
-        metadata = entry_metadata(state, sequence_id, publish_time, uncompressed_size, Chunk.metadata(chunk))
-        frame = encode_message(payload, chunk, metadata, fields, sequence_id, state)
+        metadata = Chunk.put_metadata(%{metadata | sequence_id: sequence_id}, chunk)
+        frame = encode_message(payload, chunk, metadata, options, state)
         {sequence_id, payload, %Pending{callers: [from], taken_at: taken_at, frame: frame, chunk: chunk}}
       end)
 
@@ -519,14 +513,14 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp encode_message(payload, chunk, metadata, fields, sequence_id, state) do
+  defp encode_message(payload, chunk, metadata, options, state) do
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
-      sequence_id: sequence_id,
-      is_chunk: not is_nil(chunk)
+      sequence_id: metadata.sequence_id,
+      is_chunk: if(chunk, do: true)
     }
 
-    Protocol.encode(command_send, metadata, fields, payload)
+    Protocol.encode(command_send, metadata, options, payload)
   end
 
   @impl true
@@ -653,10 +647,10 @@ defmodule Pulsar.Producer.Worker do
         state
         | topic_epoch: command.topic_epoch,
           schema_version: command.schema_version,
-          sequence_id: max(state.sequence_id, command.last_sequence_id)
+          sequence_id: max(state.sequence_id, command.last_sequence_id || -1)
       }
 
-      {:noreply, if(command.producer_ready, do: become_ready(state), else: state)}
+      {:noreply, if(command.producer_ready == false, do: state, else: become_ready(state))}
     else
       {:noreply, state}
     end
@@ -964,12 +958,16 @@ defmodule Pulsar.Producer.Worker do
     highest_sequence_id = sequence_id + count - 1
     payload = Batch.encode(batch, sequence_id)
 
-    fields =
-      Metadata.encode(
-        [highest_sequence_id: highest_sequence_id, num_messages_in_batch: count] ++ dispatch_metadata(batch, state)
+    metadata =
+      put_dispatch(
+        %{
+          entry_metadata(sequence_id, IO.iodata_length(payload), state)
+          | highest_sequence_id: highest_sequence_id,
+            num_messages_in_batch: count
+        },
+        batch,
+        state
       )
-
-    metadata = entry_metadata(state, sequence_id, publish_time(), IO.iodata_length(payload), fields)
 
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
@@ -1030,18 +1028,19 @@ defmodule Pulsar.Producer.Worker do
   # bucket can hold messages with different keys or none, which would otherwise read as having the
   # first message's. A partition of a regular topic keeps the key, as a classic producer's entry
   # does: a classic Key_Shared consumer dispatches it by that.
-  defp dispatch_metadata(batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
+  defp put_dispatch(metadata, batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
     {first, last} = Batch.entry_hash_range(batch)
-    hashes = [entry_hash_min: first, entry_hash_max: last]
+    metadata = %{metadata | entry_hash_min: first, entry_hash_max: last}
 
-    if Topic.segment?(state.topic), do: hashes, else: hashes ++ key_metadata(batch)
+    if Topic.segment?(state.topic), do: metadata, else: put_keys(metadata, batch)
   end
 
-  defp dispatch_metadata(batch, _state), do: key_metadata(batch)
+  defp put_dispatch(metadata, batch, _state), do: put_keys(metadata, batch)
 
   # Key_Shared reads the sticky key off the entry rather than the messages inside it, and
   # invents one per entry when it finds none, scattering a key across consumers.
-  defp key_metadata([{first, _from} | _]), do: [partition_key: first.partition_key, ordering_key: first.ordering_key]
+  defp put_keys(metadata, [{%{options: first}, _from} | _]),
+    do: %{metadata | partition_key: first.partition_key, ordering_key: first.ordering_key}
 
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: false} = state), do: state
 
@@ -1269,9 +1268,9 @@ defmodule Pulsar.Producer.Worker do
                  topic_epoch: response.topic_epoch || state.topic_epoch,
                  schema_version: response.schema_version,
                  broker_max_message_size: Pulsar.Broker.get_max_message_size(broker_pid),
-                 sequence_id: max(state.sequence_id, response.last_sequence_id),
-                 persisted_sequence_id: response.last_sequence_id
-             }, response.producer_ready}
+                 sequence_id: max(state.sequence_id, response.last_sequence_id || -1),
+                 persisted_sequence_id: response.last_sequence_id || -1
+             }, response.producer_ready != false}
           else
             {:error, _reason} = failed ->
               leave_refusing_connection(state, broker_pid)
@@ -1362,20 +1361,16 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp entry_metadata(state, sequence_id, publish_time, uncompressed_size, fields) do
-    entry = %{
+  defp entry_metadata(sequence_id, uncompressed_size, state) do
+    %Metadata.Entry{
       producer_name: state.producer_name,
       sequence_id: sequence_id,
-      publish_time: publish_time,
+      publish_time: System.system_time(:millisecond),
       uncompressed_size: uncompressed_size,
-      compression: state.compression,
+      compression: Protocol.to_compression(state.compression),
       schema_version: state.schema_version
     }
-
-    Metadata.encode_entry(entry, fields)
   end
-
-  defp publish_time, do: System.system_time(:millisecond)
 
   defp build_schema(nil), do: nil
 

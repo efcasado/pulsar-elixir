@@ -197,11 +197,11 @@ defmodule Pulsar.Message do
   @spec redelivery_count(t()) :: non_neg_integer()
   def redelivery_count(%__MODULE__{raw: %{command: command}}) when is_list(command) do
     command
-    |> Enum.map(& &1.redelivery_count)
+    |> Enum.map(&(&1.redelivery_count || 0))
     |> Enum.max(fn -> 0 end)
   end
 
-  def redelivery_count(%__MODULE__{raw: %{command: command}}), do: command.redelivery_count
+  def redelivery_count(%__MODULE__{raw: %{command: command}}), do: command.redelivery_count || 0
 
   @doc """
   Returns the message's id as Pulsar prints it, or `nil` when it has none.
@@ -215,7 +215,7 @@ defmodule Pulsar.Message do
 
   ## Examples
 
-      iex> id = %{ledgerId: 7, entryId: 42, partition: -1, batch_index: -1}
+      iex> id = %{ledgerId: 7, entryId: 42, partition: nil, batch_index: nil}
       iex> Pulsar.Message.message_id_string(%Pulsar.Message{message_id: id})
       "7:42:-1"
 
@@ -233,7 +233,7 @@ defmodule Pulsar.Message do
   defp format_message_id(nil), do: nil
 
   defp format_message_id(%{ledgerId: ledger_id, entryId: entry_id, partition: partition} = message_id) do
-    base = "#{ledger_id}:#{entry_id}:#{partition}"
+    base = "#{ledger_id}:#{entry_id}:#{partition || -1}"
 
     case Map.get(message_id, :batch_index) do
       index when is_integer(index) and index >= 0 -> "#{base}:#{index}"
@@ -254,10 +254,6 @@ defmodule Pulsar.Message do
   end
 
   # A batched message's times fall back to the entry's when it sets none, as in the Java client.
-  #
-  # A message that set nothing decodes to whatever proto2 renders for that field kind: nil for
-  # an optional with no default, 0 for one with a numeric default. Both mean "not set here, ask
-  # the entry".
   defp per_message(message, key) do
     case message |> single_metadata() |> field(key) do
       unset when unset in [nil, 0] -> message |> metadata() |> field(key)

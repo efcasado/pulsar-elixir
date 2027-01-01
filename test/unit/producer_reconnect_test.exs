@@ -263,7 +263,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
       opts = [partition_key: payload, ordering_key: payload]
       state = %{ctx.state | batch_enabled: true, send_timeout: false}
-      send = {:send_message, payload, ProducerState.encoded(state, opts), {self(), make_ref()}}
+      send = {:send_message, payload, ProducerState.metadata(state, payload, opts), {self(), make_ref()}}
       {:noreply, state} = Worker.handle_cast(send, state)
       state = disconnect(state, ctx.broker)
       {:noreply, state} = Worker.handle_cast(send, state)
@@ -271,7 +271,7 @@ defmodule Pulsar.Producer.ReconnectTest do
       assert [{message, _from}] = state.batch.messages
       assert [{waiting, metadata, _from, _taken_at}] = state.waiting
 
-      for {body, keys} <- [{message.payload, message}, {waiting, metadata}],
+      for {body, keys} <- [{message.payload, message.options}, {waiting, metadata}],
           part <- [body, keys.partition_key, keys.ordering_key] do
         assert part == payload
         assert :binary.referenced_byte_size(part) == byte_size(payload)
@@ -621,7 +621,9 @@ defmodule Pulsar.Producer.ReconnectTest do
     from = {self(), make_ref()}
 
     {:noreply, state} =
-      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
+      ProducerState.written(
+        Worker.handle_cast({:send_message, payload, ProducerState.metadata(state, payload), from}, state)
+      )
 
     {from, state}
   end
