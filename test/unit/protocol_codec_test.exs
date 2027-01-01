@@ -168,6 +168,23 @@ defmodule Pulsar.Protocol.CodecTest do
     end
   end
 
+  test "encodes each field of a message's metadata, its default included, as protobuf decodes it" do
+    required = required_only(Binary.MessageMetadata)
+    required_fields = Codec.encode_metadata(Map.take(required, [:producer_name, :sequence_id, :publish_time]))
+
+    for %{repeated?: false, name_atom: name} = field <- fields(Binary.MessageMetadata), value <- values(field) do
+      encoded = Codec.encode_metadata([{name, value}])
+
+      assert encoded != <<>>
+      assert Binary.MessageMetadata.decode(required_fields <> encoded) == Map.put(required, name, value)
+    end
+  end
+
+  test "leaves out the fields of a message's metadata that are nil" do
+    assert Codec.encode_metadata(partition_key: nil, ordering_key: "k", schema_version: nil) ==
+             Codec.encode_metadata(ordering_key: "k")
+  end
+
   test "leaves other messages to protobuf" do
     flow = %Binary.CommandFlow{consumer_id: 1, messagePermits: 2}
 

@@ -76,6 +76,24 @@ defmodule Pulsar.Protocol.Codec do
 
   def encode(%module{} = message), do: module.encode(message)
 
+  @doc """
+  Encodes the given fields of a `MessageMetadata`, except those that are `nil`.
+
+  Unlike `encode/1`, it writes a field that holds its default. A batch of one needs that, as its
+  count is what tells it from a message published on its own.
+  """
+  @spec encode_metadata(keyword()) :: binary()
+  def encode_metadata(fields) do
+    IO.iodata_to_binary(for {name, value} when not is_nil(value) <- fields, do: encode_metadata_field(name, value))
+  end
+
+  for {_tag, %{repeated?: false} = field} <- Binary.MessageMetadata.__message_props__().field_props do
+    key = IO.iodata_to_binary(field.encoded_fnum)
+
+    defp encode_metadata_field(unquote(field.name_atom), value),
+      do: [unquote(key), encode_value(unquote(Macro.escape(field.type)), value)]
+  end
+
   defp encode_repeated([], _key, _type, rest), do: rest
 
   defp encode_repeated([value | values], key, type, rest),
