@@ -49,10 +49,6 @@ defmodule Pulsar.Protocol do
   @magic_crc32c 0x0E01
   @magic_broker_entry_metadata 0x0E02
 
-  # protobuf-elixir omits optional proto2 scalars set to their declared default. A one-message
-  # batch still needs field 11 on the wire so consumers can distinguish it from a plain message.
-  @one_message_batch_marker <<11::5, 0::3, 1>>
-
   # Protobuf does not enforce proto2 required fields when decoding, so an absent
   # one arrives as nil rather than an error. The structs it decodes from a frame, and
   # every type reachable from them through required message fields, are checked
@@ -112,8 +108,8 @@ defmodule Pulsar.Protocol do
   @doc """
   Frames a command for the wire.
 
-  A `CommandSend` also carries message metadata and a payload, which are framed
-  after the command and covered by a CRC32C checksum.
+  A `CommandSend` also carries message metadata, encoded already, and a payload, which are
+  framed after the command and covered by a CRC32C checksum.
   """
   @spec encode(struct()) :: binary()
   def encode(command) do
@@ -121,16 +117,15 @@ defmodule Pulsar.Protocol do
     <<4 + byte_size(command)::32, byte_size(command)::32, command::binary>>
   end
 
-  @spec encode(struct(), struct(), iodata()) :: iodata()
-  def encode(command_send, message_metadata, payload), do: encode(command_send, message_metadata, <<>>, payload)
+  @spec encode(struct(), binary(), iodata()) :: iodata()
+  def encode(command_send, metadata, payload), do: encode(command_send, metadata, <<>>, payload)
 
   @doc """
-  As `encode/3`, with more `fields` of the message metadata, encoded already.
+  As `encode/3`, with more `fields` of the message metadata.
   """
-  @spec encode(struct(), struct(), binary(), iodata()) :: iodata()
-  def encode(command_send, message_metadata, fields, payload) do
+  @spec encode(struct(), binary(), binary(), iodata()) :: iodata()
+  def encode(command_send, metadata, fields, payload) do
     command = encode_base_command(command_send)
-    metadata = Codec.encode(message_metadata)
     metadata_size = byte_size(metadata) + byte_size(fields)
     checksummed = [<<metadata_size::32>>, metadata, fields, payload]
     checksum = :crc32cer.nif_iolist(checksummed)
@@ -142,12 +137,6 @@ defmodule Pulsar.Protocol do
 
     [header, payload]
   end
-
-  @spec encode_batch(struct(), struct(), iodata()) :: iodata()
-  def encode_batch(command_send, %Binary.MessageMetadata{num_messages_in_batch: 1} = metadata, payload),
-    do: encode(command_send, metadata, @one_message_batch_marker, payload)
-
-  def encode_batch(command_send, metadata, payload), do: encode(command_send, metadata, payload)
 
   # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
   # protocol, until elixir-protobuf/protobuf#449 is released.

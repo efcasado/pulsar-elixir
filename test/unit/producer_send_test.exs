@@ -63,6 +63,39 @@ defmodule Pulsar.Producer.SendTest do
     end
   end
 
+  test "describes each message in the metadata it goes out with", ctx do
+    payload = String.duplicate("x", 200)
+
+    for {compression, type} <- [none: :NONE, lz4: :LZ4], version <- [nil, "", String.duplicate("v", 200)] do
+      state = %{ctx.state | compression: compression, schema_version: version, sequence_id: 299}
+      before = System.system_time(:millisecond)
+      send_message(state, payload)
+
+      assert [%{metadata: metadata}] = published()
+      assert metadata.producer_name == state.producer_name
+      assert metadata.sequence_id == 300
+      assert metadata.publish_time in before..System.system_time(:millisecond)
+      assert metadata.uncompressed_size == 200
+      assert (metadata.compression || :NONE) == type
+      assert metadata.schema_version == version
+      assert metadata.num_messages_in_batch == 0
+      assert metadata.chunk_id == nil
+    end
+  end
+
+  test "describes each chunk in the metadata it goes out with", ctx do
+    state = %{ctx.state | chunking_enabled: true, max_message_size: 8}
+    send_message(state, String.duplicate("x", 20))
+
+    assert [%{metadata: %{uuid: uuid, publish_time: time}} | _] = entries = published()
+
+    for {%{metadata: metadata}, index} <- Enum.with_index(entries) do
+      assert %{uuid: ^uuid, chunk_id: ^index, num_chunks_from_msg: 3, total_chunk_msg_size: 20} = metadata
+      assert metadata.publish_time == time
+      assert {metadata.sequence_id, metadata.uncompressed_size} == {index + 1, 20}
+    end
+  end
+
   describe "a send the broker never acknowledges" do
     test "answers its caller and stops tracking it", ctx do
       {from, state} = send_message(ctx.state, "a")

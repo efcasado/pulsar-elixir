@@ -10,6 +10,7 @@ defmodule Pulsar.Producer.Worker do
   alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Codec
   alias Pulsar.Schema
   alias Pulsar.Topic
   alias Pulsar.Topology.Resolver
@@ -30,11 +31,6 @@ defmodule Pulsar.Producer.Worker do
 
   # A write holds up everything else on the connection, so what waits for one is bounded.
   @max_write_bytes 1_048_576
-
-  # Updated rather than built anew for each entry: with this many fields, building hashes every key.
-  # The sequence id is replaced per entry, but not left nil: Chunk.split/4 encodes this to measure
-  # it, and proto2 rejects a nil on a required field.
-  @blank_metadata %Binary.MessageMetadata{sequence_id: 0}
 
   # Every message of a batch changes these, which costs less in a small map than in the state.
   @empty_batch %{messages: [], count: 0, bytes: 0, started_at: nil}
@@ -466,23 +462,24 @@ defmodule Pulsar.Producer.Worker do
   defp send_unbatched(payload, %{fields: fields}, from, taken_at, state) do
     # Compression covers the whole message and the split comes after it, so a chunk is a slice
     # of compressed bytes rather than compressed on its own.
-    base_metadata = %{base_metadata(state) | uncompressed_size: byte_size(payload)}
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
 
-    case split(Protocol.detach(compressed_payload), base_metadata, fields, state) do
+    case split(Protocol.detach(compressed_payload), byte_size(payload), fields, state) do
       {:ok, messages} ->
         report_chunking(messages, state)
-        publish_messages(messages, base_metadata, fields, from, taken_at, state)
+        publish_messages(messages, byte_size(payload), fields, from, taken_at, state)
 
       {:error, reason} ->
         answer(state, [from], {:error, reason})
     end
   end
 
-  defp split(payload, metadata, fields, %__MODULE__{chunking_enabled: true} = state),
-    do: Chunk.split(payload, metadata, fields, state.max_message_size, state.broker_max_message_size)
+  defp split(payload, uncompressed_size, fields, %__MODULE__{chunking_enabled: true} = state) do
+    metadata_size = byte_size(entry_metadata(state, 0, publish_time(), uncompressed_size, fields))
+    Chunk.split(payload, metadata_size, state.max_message_size, state.broker_max_message_size)
+  end
 
-  defp split(payload, _metadata, _fields, _state), do: {:ok, [{payload, nil}]}
+  defp split(payload, _uncompressed_size, _fields, _state), do: {:ok, [{payload, nil}]}
 
   defp report_chunking([{_payload, nil}], _state), do: :ok
 
@@ -499,11 +496,14 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp publish_messages(messages, base_metadata, fields, from, taken_at, state) do
+  defp publish_messages(messages, uncompressed_size, fields, from, taken_at, state) do
+    publish_time = publish_time()
+
     entries =
       Enum.with_index(messages, fn {payload, chunk}, index ->
         sequence_id = state.sequence_id + 1 + index
-        frame = encode_message(payload, chunk, %{base_metadata | sequence_id: sequence_id}, fields, state)
+        metadata = entry_metadata(state, sequence_id, publish_time, uncompressed_size, Chunk.metadata(chunk))
+        frame = encode_message(payload, chunk, metadata, fields, sequence_id, state)
         {sequence_id, payload, %Pending{callers: [from], taken_at: taken_at, frame: frame, chunk: chunk}}
       end)
 
@@ -519,14 +519,14 @@ defmodule Pulsar.Producer.Worker do
     end
   end
 
-  defp encode_message(payload, chunk, metadata, fields, state) do
+  defp encode_message(payload, chunk, metadata, fields, sequence_id, state) do
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
-      sequence_id: metadata.sequence_id,
+      sequence_id: sequence_id,
       is_chunk: not is_nil(chunk)
     }
 
-    Protocol.encode(command_send, Chunk.stamp(metadata, chunk), fields, payload)
+    Protocol.encode(command_send, metadata, fields, payload)
   end
 
   @impl true
@@ -981,23 +981,33 @@ defmodule Pulsar.Producer.Worker do
   defp builder(state), do: state.batch_builder
 
   defp publish_batch(batch, state) do
-    {metadata, payload} = Batch.encode(batch, state.sequence_id + 1, base_metadata(state))
-    metadata = stamp_entry_hashes(metadata, batch, state)
-    count = metadata.num_messages_in_batch
+    sequence_id = state.sequence_id + 1
+    count = length(batch)
+    # Advertising only the first id repeats the ids consumers see and leaves the broker's
+    # high-water mark short of what was handed out.
+    highest_sequence_id = sequence_id + count - 1
+    payload = Batch.encode(batch, sequence_id)
+
+    fields =
+      Codec.encode_metadata(
+        [highest_sequence_id: highest_sequence_id, num_messages_in_batch: count] ++ dispatch_metadata(batch, state)
+      )
+
+    metadata = entry_metadata(state, sequence_id, publish_time(), IO.iodata_length(payload), fields)
 
     command_send = %Binary.CommandSend{
       producer_id: state.producer_id,
-      sequence_id: metadata.sequence_id,
-      highest_sequence_id: metadata.highest_sequence_id,
+      sequence_id: sequence_id,
+      highest_sequence_id: highest_sequence_id,
       num_messages: count
     }
 
     compressed_payload = Compression.compress(payload, state.compression, state.compression_level)
-    encoded_frame = Protocol.encode_batch(command_send, metadata, compressed_payload)
+    encoded_frame = Protocol.encode(command_send, metadata, compressed_payload)
 
     cond do
       not too_large?(state, encoded_frame) ->
-        queue_batch(encoded_frame, batch, metadata, state)
+        queue_batch(encoded_frame, batch, command_send, state)
 
       count > 1 ->
         {first, second} = Enum.split(batch, div(count, 2))
@@ -1019,11 +1029,11 @@ defmodule Pulsar.Producer.Worker do
 
   defp too_large?(_state, _frame), do: false
 
-  defp queue_batch(encoded_frame, [{first, _from} | _] = batch, metadata, state) do
+  defp queue_batch(encoded_frame, [{first, _from} | _] = batch, command_send, state) do
     :telemetry.execute(
       [:pulsar, :producer, :batch, :published],
-      %{count: metadata.num_messages_in_batch},
-      Map.put(producer_metadata(state), :sequence_id, metadata.sequence_id)
+      %{count: command_send.num_messages},
+      Map.put(producer_metadata(state), :sequence_id, command_send.sequence_id)
     )
 
     # An entry's deadline is that of the oldest message it carries, not of the oldest the batch
@@ -1034,25 +1044,28 @@ defmodule Pulsar.Producer.Worker do
     entry = %Pending{callers: callers, taken_at: taken_at, frame: encoded_frame}
 
     # Keyed on the first id, which is the one the receipt comes back on.
-    %{state | sequence_id: metadata.highest_sequence_id}
-    |> queue_entry(metadata.sequence_id, entry)
+    %{state | sequence_id: command_send.highest_sequence_id}
+    |> queue_entry(command_send.sequence_id, entry)
     |> maybe_schedule_send_timeout()
   end
 
-  # The range of entry hashes an entry of a scalable topic's segment carries, for the broker to
-  # dispatch it by. An entry holds one bucket, so the range lies within it. It carries no key of
-  # its own: the broker dispatches it by the range, and a bucket can hold messages with different
-  # keys or none, which would otherwise read as having the first message's. A partition of a
-  # regular topic keeps the key, as a classic producer's entry does: a classic Key_Shared
-  # consumer dispatches it by that.
-  defp stamp_entry_hashes(metadata, batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
+  # What the broker dispatches an entry by. For a scalable topic's segment that is the range of
+  # entry hashes it carries, which lies within one bucket. Such an entry has no key of its own: a
+  # bucket can hold messages with different keys or none, which would otherwise read as having the
+  # first message's. A partition of a regular topic keeps the key, as a classic producer's entry
+  # does: a classic Key_Shared consumer dispatches it by that.
+  defp dispatch_metadata(batch, %__MODULE__{segment: segment} = state) when is_integer(segment) do
     {first, last} = Batch.entry_hash_range(batch)
-    metadata = %{metadata | entry_hash_min: first, entry_hash_max: last}
+    hashes = [entry_hash_min: first, entry_hash_max: last]
 
-    if Topic.segment?(state.topic), do: %{metadata | partition_key: nil, ordering_key: nil}, else: metadata
+    if Topic.segment?(state.topic), do: hashes, else: hashes ++ key_metadata(batch)
   end
 
-  defp stamp_entry_hashes(metadata, _batch, _state), do: metadata
+  defp dispatch_metadata(batch, _state), do: key_metadata(batch)
+
+  # Key_Shared reads the sticky key off the entry rather than the messages inside it, and
+  # invents one per entry when it finds none, scattering a key across consumers.
+  defp key_metadata([{first, _from} | _]), do: [partition_key: first.partition_key, ordering_key: first.ordering_key]
 
   defp maybe_schedule_send_timeout(%__MODULE__{send_timeout: false} = state), do: state
 
@@ -1351,14 +1364,25 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  defp base_metadata(state) do
-    %{
-      @blank_metadata
-      | producer_name: state.producer_name,
-        publish_time: System.system_time(:millisecond),
-        compression: Protocol.to_compression(state.compression),
-        schema_version: state.schema_version
-    }
+  # The metadata every entry has, followed by the encoded `fields` of its own. Written out, as each
+  # unbatched message is an entry, and filling a `MessageMetadata` for it makes the worker collect
+  # garbage more often. The fields are 1, the producer's name, 2, the sequence id, 3, the publish
+  # time, and 9, the uncompressed size.
+  defp entry_metadata(%__MODULE__{producer_name: name} = state, sequence_id, publish_time, uncompressed_size, fields) do
+    <<1::5, 2::3, Codec.varint(byte_size(name))::binary, name::binary, 2::5, 0::3, Codec.varint(sequence_id)::binary,
+      3::5, 0::3, Codec.varint(publish_time)::binary, 9::5, 0::3, Codec.varint(uncompressed_size)::binary,
+      encoding_metadata(state)::binary, fields::binary>>
+  end
+
+  defp publish_time, do: System.system_time(:millisecond)
+
+  # Field 16, whose key takes two bytes. Brokers give a topic without a schema an empty version.
+  defp encoding_metadata(%__MODULE__{compression: :none, schema_version: version}) when is_binary(version),
+    do: <<1::1, 2::7, 1, Codec.varint(byte_size(version))::binary, version::binary>>
+
+  defp encoding_metadata(state) do
+    compression = Protocol.to_compression(state.compression)
+    Codec.encode_metadata(compression: compression, schema_version: state.schema_version)
   end
 
   defp build_schema(nil), do: nil
