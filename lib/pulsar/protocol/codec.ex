@@ -199,22 +199,42 @@ defmodule Pulsar.Protocol.Codec do
           true -> quote do: decode_value(unquote(Macro.escape(field.type)), var!(value))
         end
 
-      decoded = if field.repeated?, do: quote(do: [unquote(decoded) | var!(message).unquote(name)]), else: decoded
+      read =
+        case field.wire_type do
+          wire_varint() ->
+            quote do: var!(value) = unquote(integer)
 
-      case field.wire_type do
-        wire_varint() ->
-          defp unquote(decode_fields)(<<unquote(key), unquote_splicing(segments), rest::bits>>, message) do
-            value = unquote(integer)
-            unquote(decode_fields)(rest, %{message | unquote(name) => unquote(decoded)})
-          end
+          wire_delimited() ->
+            quote do
+              size = unquote(integer)
+              <<var!(value)::bytes-size(^size), var!(rest)::bits>> = var!(rest)
+            end
+        end
 
-        wire_delimited() ->
-          defp unquote(decode_fields)(<<unquote(key), unquote_splicing(segments), rest::bits>>, message) do
-            size = unquote(integer)
-            <<value::bytes-size(^size), rest::bits>> = rest
-            unquote(decode_fields)(rest, %{message | unquote(name) => unquote(decoded)})
-          end
+      if field.repeated? do
+        # A run of the same field is added to the message at once, which copies the message once.
+        decode_run = :"decode_run_#{index}_#{field.fnum}"
+
+        defp unquote(decode_fields)(<<unquote(key), unquote_splicing(segments), rest::bits>>, message) do
+          unquote(read)
+          unquote(decode_run)(rest, message, [unquote(decoded)])
+        end
+
+        defp unquote(decode_run)(<<unquote(key), unquote_splicing(segments), rest::bits>>, message, values) do
+          unquote(read)
+          unquote(decode_run)(rest, message, [unquote(decoded) | values])
+        end
+      else
+        defp unquote(decode_fields)(<<unquote(key), unquote_splicing(segments), rest::bits>>, message) do
+          unquote(read)
+          unquote(decode_fields)(rest, %{message | unquote(name) => unquote(decoded)})
+        end
       end
+    end
+
+    for {tag, %{repeated?: true, name_atom: name}} <- props do
+      defp unquote(:"decode_run_#{index}_#{tag}")(rest, message, values),
+        do: unquote(decode_fields)(rest, %{message | unquote(name) => values ++ message.unquote(name)})
     end
 
     defp unquote(decode_fields)(binary, message) do
