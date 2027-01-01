@@ -10,7 +10,7 @@ defmodule Pulsar.Producer.Worker do
   alias Pulsar.Producer.Pending
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
   alias Pulsar.Schema
   alias Pulsar.Topic
   alias Pulsar.Topology.Resolver
@@ -965,7 +965,7 @@ defmodule Pulsar.Producer.Worker do
     payload = Batch.encode(batch, sequence_id)
 
     fields =
-      Codec.encode_metadata(
+      Metadata.encode(
         [highest_sequence_id: highest_sequence_id, num_messages_in_batch: count] ++ dispatch_metadata(batch, state)
       )
 
@@ -1362,26 +1362,20 @@ defmodule Pulsar.Producer.Worker do
     )
   end
 
-  # The metadata every entry has, followed by the encoded `fields` of its own. Written out, as each
-  # unbatched message is an entry, and filling a `MessageMetadata` for it makes the worker collect
-  # garbage more often. The fields are 1, the producer's name, 2, the sequence id, 3, the publish
-  # time, and 9, the uncompressed size.
-  defp entry_metadata(%__MODULE__{producer_name: name} = state, sequence_id, publish_time, uncompressed_size, fields) do
-    <<1::5, 2::3, Codec.varint(byte_size(name))::binary, name::binary, 2::5, 0::3, Codec.varint(sequence_id)::binary,
-      3::5, 0::3, Codec.varint(publish_time)::binary, 9::5, 0::3, Codec.varint(uncompressed_size)::binary,
-      encoding_metadata(state)::binary, fields::binary>>
+  defp entry_metadata(state, sequence_id, publish_time, uncompressed_size, fields) do
+    entry = %{
+      producer_name: state.producer_name,
+      sequence_id: sequence_id,
+      publish_time: publish_time,
+      uncompressed_size: uncompressed_size,
+      compression: state.compression,
+      schema_version: state.schema_version
+    }
+
+    Metadata.encode_entry(entry, fields)
   end
 
   defp publish_time, do: System.system_time(:millisecond)
-
-  # Field 16, whose key takes two bytes. Brokers give a topic without a schema an empty version.
-  defp encoding_metadata(%__MODULE__{compression: :none, schema_version: version}) when is_binary(version),
-    do: <<1::1, 2::7, 1, Codec.varint(byte_size(version))::binary, version::binary>>
-
-  defp encoding_metadata(state) do
-    compression = Protocol.to_compression(state.compression)
-    Codec.encode_metadata(compression: compression, schema_version: state.schema_version)
-  end
 
   defp build_schema(nil), do: nil
 

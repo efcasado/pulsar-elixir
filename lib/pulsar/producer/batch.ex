@@ -3,7 +3,7 @@ defmodule Pulsar.Producer.Batch do
 
   alias Pulsar.Hash
   alias Pulsar.Protocol
-  alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   @type message :: %{
           payload: binary(),
@@ -79,15 +79,9 @@ defmodule Pulsar.Producer.Batch do
 
   defp encode_messages([], _sequence_id), do: []
 
-  # Each message's size goes in front of its SingleMessageMetadata, whose options are encoded
-  # already. Its payload size is field 3, and its sequence id field 8.
   defp encode_messages([{message, _from} | rest], sequence_id) do
-    payload_size = Codec.varint(message.size)
-    id = Codec.varint(sequence_id)
-    size = byte_size(message.fields) + 2 + byte_size(payload_size) + byte_size(id)
-
     [
-      <<size::32, message.fields::binary, 3::5, 0::3, payload_size::binary, 8::5, 0::3, id::binary>>,
+      Metadata.encode_single(message.fields, message.size, sequence_id),
       message.payload | encode_messages(rest, sequence_id + 1)
     ]
   end

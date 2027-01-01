@@ -5,6 +5,7 @@ defmodule Pulsar.ProtocolTest do
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Protocol.Binary.Pulsar.Proto.BaseCommand
   alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   @magic_message 0x0E01
   @magic_broker_entry 0x0E02
@@ -306,7 +307,7 @@ defmodule Pulsar.ProtocolTest do
     end
 
     test "preserves an explicit one-message batch marker", ctx do
-      metadata = Codec.encode(ctx.metadata) <> Codec.encode_metadata(num_messages_in_batch: 1)
+      metadata = Codec.encode(ctx.metadata) <> Metadata.encode(num_messages_in_batch: 1)
       frame = IO.iodata_to_binary(Protocol.encode(ctx.command, metadata, ctx.payload))
 
       assert {:ok, {_command, metadata, _payload, nil}} = Protocol.decode(frame)

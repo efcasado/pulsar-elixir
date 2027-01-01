@@ -1,7 +1,7 @@
 defmodule Pulsar.Producer.Chunk do
   @moduledoc false
 
-  alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   # Checksum and size prefixes around the metadata, the CommandSend framing, and slack for the
   # sequence id and the chunk counters once their real values are known.
@@ -65,7 +65,7 @@ defmodule Pulsar.Producer.Chunk do
   def metadata(nil), do: <<>>
 
   def metadata(chunk) do
-    Codec.encode_metadata(
+    Metadata.encode(
       uuid: chunk.uuid,
       chunk_id: chunk.chunk_id,
       num_chunks_from_msg: chunk.num_chunks,

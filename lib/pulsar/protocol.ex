@@ -4,6 +4,7 @@ defmodule Pulsar.Protocol do
 
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   # A command's field in the BaseCommand oneof carries the same protobuf tag as
   # its entry in the BaseCommand.Type enum, so both directions of the mapping
@@ -341,9 +342,9 @@ defmodule Pulsar.Protocol do
   defp decode_broker_entry_metadata(binary),
     do: decode_protobuf(binary, %Binary.BrokerEntryMetadata{}, :malformed_broker_entry_metadata)
 
-  # A plain message has no batch count, which protobuf would decode to the field's default of 1.
-  defp decode_message_metadata(binary),
-    do: decode_protobuf(binary, %Binary.MessageMetadata{num_messages_in_batch: 0}, :malformed_message_metadata)
+  defp decode_message_metadata(binary) do
+    with :error <- Metadata.decode(binary), do: {:error, :malformed_message_metadata}
+  end
 
   defp decode_protobuf(binary, message, reason) do
     decoded = Codec.decode(binary, message)
@@ -411,8 +412,6 @@ defmodule Pulsar.Protocol do
     exclusive_with_fencing: :ExclusiveWithFencing
   }
 
-  @compressions %{none: :NONE, lz4: :LZ4, zlib: :ZLIB, zstd: :ZSTD, snappy: :SNAPPY}
-
   @ack_types %{individual: :Individual, cumulative: :Cumulative}
 
   @doc """
@@ -426,12 +425,6 @@ defmodule Pulsar.Protocol do
   """
   @spec to_producer_access_mode(atom()) :: atom()
   def to_producer_access_mode(access_mode), do: Map.fetch!(@access_modes, access_mode)
-
-  @doc """
-  Translates a `:compression` option to the wire's compression type.
-  """
-  @spec to_compression(atom()) :: atom()
-  def to_compression(compression), do: Map.fetch!(@compressions, compression)
 
   @doc """
   Translates an `:ack_type` option to the wire's ack type.

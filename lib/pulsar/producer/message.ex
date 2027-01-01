@@ -2,12 +2,9 @@ defmodule Pulsar.Producer.Message do
   @moduledoc false
 
   # What a caller does to its own message. One worker publishes the messages of all its callers, so
-  # it adds only what it alone knows, such as the sequence id. Protobuf reads fields in any order.
+  # it adds only what it alone knows, such as the sequence id.
 
-  import Bitwise
-
-  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   @typedoc "The encoded options of a message, with the keys that route and group it."
   @type t :: %{
@@ -16,16 +13,6 @@ defmodule Pulsar.Producer.Message do
           partition_key: String.t() | nil,
           ordering_key: binary() | nil
         }
-
-  # The bytes that announce each option, which a message in a batch numbers differently.
-  announced = fn module, options ->
-    %{field_props: props, field_tags: tags} = module.__message_props__()
-    Map.new(options, &{&1, IO.iodata_to_binary(props[Map.fetch!(tags, &1)].encoded_fnum)})
-  end
-
-  @options [:properties, :partition_key, :ordering_key, :event_time]
-  @batched announced.(Binary.SingleMessageMetadata, @options)
-  @unbatched announced.(Binary.MessageMetadata, [:deliver_at_time | @options])
 
   @doc """
   Checks the options of a send, and turns its times into milliseconds and its properties into
@@ -104,55 +91,18 @@ defmodule Pulsar.Producer.Message do
   end
 
   @doc """
-  Encodes the options of a message as fields of a `SingleMessageMetadata` when it joins a batch, and
-  of a `MessageMetadata` when it is published on its own, as a delayed one always is.
-
-  Takes the options as `prepare/1` returns them.
+  Encodes the options of a message, as `prepare/1` returns them, for a batch or for an entry of its
+  own, which a delayed message always is.
   """
   @spec encode(keyword(), boolean()) :: t()
   def encode(opts, batching?) do
-    partition_key = Keyword.get(opts, :partition_key)
-    ordering_key = Keyword.get(opts, :ordering_key)
-    deliver_at_time = Keyword.get(opts, :deliver_at_time)
-    batch? = batching? and is_nil(deliver_at_time)
-    keys = if batch?, do: @batched, else: @unbatched
+    batch? = batching? and is_nil(Keyword.get(opts, :deliver_at_time))
 
-    fields =
-      <<>>
-      |> put_properties(keys.properties, Keyword.get(opts, :properties))
-      |> put_binary(keys.partition_key, partition_key)
-      |> put_event_time(keys.event_time, Keyword.get(opts, :event_time))
-      |> put_binary(keys.ordering_key, ordering_key)
-      |> put_deliver_at_time(deliver_at_time)
-
-    %{fields: fields, batch?: batch?, partition_key: partition_key, ordering_key: ordering_key}
+    %{
+      fields: Metadata.encode_options(opts, batch?),
+      batch?: batch?,
+      partition_key: Keyword.get(opts, :partition_key),
+      ordering_key: Keyword.get(opts, :ordering_key)
+    }
   end
-
-  defp put_properties(encoded, _key, nil), do: encoded
-
-  defp put_properties(encoded, key, properties) do
-    Enum.reduce(properties, encoded, fn {name, value}, encoded ->
-      name_size = Codec.varint(byte_size(name))
-      value_size = Codec.varint(byte_size(value))
-      size = Codec.varint(2 + byte_size(name_size) + byte_size(name) + byte_size(value_size) + byte_size(value))
-
-      <<encoded::binary, key::binary, size::binary, 1::5, 2::3, name_size::binary, name::binary, 2::5, 2::3,
-        value_size::binary, value::binary>>
-    end)
-  end
-
-  defp put_binary(encoded, _key, nil), do: encoded
-
-  defp put_binary(encoded, key, binary) when is_binary(binary),
-    do: <<encoded::binary, key::binary, Codec.varint(byte_size(binary))::binary, binary::binary>>
-
-  defp put_event_time(encoded, _key, time) when time in [nil, 0], do: encoded
-
-  defp put_event_time(encoded, key, time), do: <<encoded::binary, key::binary, Codec.varint(time)::binary>>
-
-  defp put_deliver_at_time(encoded, nil), do: encoded
-
-  # Protobuf encodes a signed integer as the unsigned one with the same 64 bits.
-  defp put_deliver_at_time(encoded, time),
-    do: <<encoded::binary, @unbatched.deliver_at_time::binary, Codec.varint(time &&& 0xFFFFFFFFFFFFFFFF)::binary>>
 end
