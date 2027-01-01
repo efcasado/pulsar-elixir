@@ -1,5 +1,25 @@
 # Changelog
 
+## [4.1.3](https://github.com/efcasado/pulsar-elixir/compare/v4.1.2...v4.1.3) (2027-01-01)
+
+
+### Performance Improvements
+
+* **consumer:** decode a message's properties together ([#445](https://github.com/efcasado/pulsar-elixir/issues/445)) ([687efca](https://github.com/efcasado/pulsar-elixir/commit/687efcadaaec99b3b08659fce05ee718059f6c7b))
+* **consumer:** decode message properties faster ([#442](https://github.com/efcasado/pulsar-elixir/issues/442)) ([88eef42](https://github.com/efcasado/pulsar-elixir/commit/88eef4204a7c84c0cf03330bb07182ad64d3fb17))
+* **producer:** hand over the receipts of one read together ([#444](https://github.com/efcasado/pulsar-elixir/issues/444)) ([09959b1](https://github.com/efcasado/pulsar-elixir/commit/09959b11756cf9cd9ad07954733cdd13b5e63567))
+* **producer:** write the metadata of messages without a struct ([#441](https://github.com/efcasado/pulsar-elixir/issues/441)) ([e2ce749](https://github.com/efcasado/pulsar-elixir/commit/e2ce749e0ec8da409fc579f891816e26fac3a6d4))
+
+
+### Dependencies
+
+* bump jdx/mise-action from 5.7.1 to 5.8.0 ([#440](https://github.com/efcasado/pulsar-elixir/issues/440)) ([a069530](https://github.com/efcasado/pulsar-elixir/commit/a0695305a95d423c03cde04f82e7adc667407cd5))
+
+
+### Code Refactoring
+
+* **protocol:** read and write message metadata in one module ([#446](https://github.com/efcasado/pulsar-elixir/issues/446)) ([60cd589](https://github.com/efcasado/pulsar-elixir/commit/60cd589273c285ae710f08b6a269ebfa37f0d711))
+
 ## [4.1.2](https://github.com/efcasado/pulsar-elixir/compare/v4.1.1...v4.1.2) (2026-12-31)
 
 
