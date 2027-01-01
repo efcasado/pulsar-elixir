@@ -104,7 +104,7 @@ defmodule Pulsar.BrokerTest do
       IO.iodata_to_binary(
         Protocol.encode(
           %{command | consumer_id: 2},
-          Proto.MessageMetadata.encode(metadata),
+          metadata,
           :binary.copy("x", 1_000_000)
         )
       )
@@ -112,9 +112,7 @@ defmodule Pulsar.BrokerTest do
     properties = for i <- 1..10, do: %Proto.KeyValue{key: "k#{i}", value: String.duplicate("x", 48)}
 
     small =
-      IO.iodata_to_binary(
-        Protocol.encode(command, Proto.MessageMetadata.encode(%{metadata | properties: properties}), "hi")
-      )
+      IO.iodata_to_binary(Protocol.encode(command, %{metadata | properties: properties}, "hi"))
 
     <<head::binary-size(1_000_000), tail::binary>> = large
     assert {:ok, [], buffer} = Protocol.decode_stream(<<>>, head)

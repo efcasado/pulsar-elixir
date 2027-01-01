@@ -396,6 +396,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.Schema do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.Schema",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -416,6 +418,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.MessageIdData",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -438,6 +442,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.KeyValue do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.KeyValue",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -450,6 +456,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.KeyLongValue do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.KeyLongValue",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -462,6 +470,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.IntRange do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.IntRange",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -474,6 +484,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.EncryptionKeys do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.EncryptionKeys",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -487,6 +499,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.MessageMetadata do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.MessageMetadata",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -580,6 +594,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.SingleMessageMetadata do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.SingleMessageMetadata",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -613,6 +629,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.BrokerEntryMetadata do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.BrokerEntryMetadata",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -625,6 +643,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandConnect do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandConnect",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -666,6 +686,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.FeatureFlags do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.FeatureFlags",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -745,6 +767,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandConnected do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandConnected",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -771,6 +795,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAuthResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAuthResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -790,6 +816,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAuthChallenge do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAuthChallenge",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -809,6 +837,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.AuthData do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.AuthData",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -821,6 +851,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.KeySharedMeta do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.KeySharedMeta",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -840,6 +872,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSubscribe do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSubscribe",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -917,6 +951,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandPartitionedTopicMetadata do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandPartitionedTopicMetadata",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -939,6 +975,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandPartitionedTopicMetadataRes
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandPartitionedTopicMetadataResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -965,6 +1003,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandLookupTopic do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandLookupTopic",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -989,6 +1029,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandLookupTopicResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandLookupTopicResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1025,6 +1067,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandProducer do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandProducer",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1074,6 +1118,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSend do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSend",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1112,6 +1158,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSendReceipt do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSendReceipt",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1137,6 +1185,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSendError do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSendError",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1170,6 +1220,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandMessage do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandMessage",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1197,6 +1249,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAck do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAck",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1240,6 +1294,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAckResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAckResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1269,6 +1325,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandActiveConsumerChange do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandActiveConsumerChange",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1281,6 +1339,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandFlow do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandFlow",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1293,6 +1353,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandUnsubscribe do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandUnsubscribe",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1306,6 +1368,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSeek do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSeek",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1326,6 +1390,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandReachedEndOfTopic do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandReachedEndOfTopic",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1337,6 +1403,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandTopicMigrated do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandTopicMigrated",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1358,6 +1426,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandCloseProducer do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandCloseProducer",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1372,6 +1442,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandCloseConsumer do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandCloseConsumer",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1386,6 +1458,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandRedeliverUnacknowledgedMess
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandRedeliverUnacknowledgedMessages",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1405,6 +1479,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandSuccess do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandSuccess",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1417,6 +1493,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandProducerSuccess do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandProducerSuccess",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1440,6 +1518,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandError do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandError",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1459,6 +1539,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandPing do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandPing",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1468,6 +1550,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandPong do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandPong",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1477,6 +1561,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandConsumerStats do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandConsumerStats",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1489,6 +1575,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandConsumerStatsResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandConsumerStatsResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1522,6 +1610,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetLastMessageId do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetLastMessageId",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1534,6 +1624,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetLastMessageIdResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetLastMessageIdResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1559,6 +1651,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetTopicsOfNamespace do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetTopicsOfNamespace",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1582,6 +1676,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetTopicsOfNamespaceRespons
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetTopicsOfNamespaceResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1597,6 +1693,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTopicList do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTopicList",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1612,6 +1710,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTopicListSuccess do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTopicListSuccess",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1626,6 +1726,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTopicUpdate do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTopicUpdate",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1640,6 +1742,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTopicListClose do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTopicListClose",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1652,6 +1756,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.SegmentInfoProto do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.SegmentInfoProto",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1680,6 +1786,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.SegmentBrokerAddress do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.SegmentBrokerAddress",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1693,6 +1801,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.ScalableTopicDAG do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.ScalableTopicDAG",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1719,6 +1829,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicLookup do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicLookup",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1738,6 +1850,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicUpdate do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicUpdate",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1759,6 +1873,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicClose do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicClose",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1770,6 +1886,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.ScalableAssignedSegment do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.ScalableAssignedSegment",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1790,6 +1908,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.ScalableConsumerAssignment do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.ScalableConsumerAssignment",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1806,6 +1926,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicSubscribe do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicSubscribe",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1828,6 +1950,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicSubscribeRespo
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicSubscribeResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1852,6 +1976,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicAssignmentUpda
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicAssignmentUpdate",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1868,6 +1994,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandScalableTopicUnsubscribe do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandScalableTopicUnsubscribe",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1880,6 +2008,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchScalableTopics do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchScalableTopics",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1900,6 +2030,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.ScalableTopicsSnapshot do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.ScalableTopicsSnapshot",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1911,6 +2043,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.ScalableTopicsDiff do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.ScalableTopicsDiff",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1923,6 +2057,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchScalableTopicsUpdate d
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchScalableTopicsUpdate",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1956,6 +2092,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchScalableTopicsClose do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchScalableTopicsClose",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1967,6 +2105,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTcAssignments do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTcAssignments",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1978,6 +2118,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.TcAssignment do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.TcAssignment",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -1996,6 +2138,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.TcAssignmentsSnapshot do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.TcAssignmentsSnapshot",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2008,6 +2152,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTcAssignmentsUpdate do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTcAssignmentsUpdate",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2032,6 +2178,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandWatchTcAssignmentsClose do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandWatchTcAssignmentsClose",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2043,6 +2191,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetSchema do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetSchema",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2056,6 +2206,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetSchemaResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetSchemaResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2078,6 +2230,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetOrCreateSchema do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetOrCreateSchema",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2092,6 +2246,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandGetOrCreateSchemaResponse d
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandGetOrCreateSchemaResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2113,6 +2269,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandTcClientConnectRequest do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandTcClientConnectRequest",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2126,6 +2284,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandTcClientConnectResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandTcClientConnectResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2145,6 +2305,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandNewTxn do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandNewTxn",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2159,6 +2321,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandNewTxnResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandNewTxnResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2187,6 +2351,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAddPartitionToTxn do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAddPartitionToTxn",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2209,6 +2375,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAddPartitionToTxnResponse d
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAddPartitionToTxnResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2237,6 +2405,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.Subscription do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.Subscription",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2249,6 +2419,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAddSubscriptionToTxn do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAddSubscriptionToTxn",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2271,6 +2443,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandAddSubscriptionToTxnRespons
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandAddSubscriptionToTxnResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2299,6 +2473,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxn do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxn",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2328,6 +2504,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxnResponse do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxnResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2356,6 +2534,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxnOnPartition do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxnOnPartition",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2390,6 +2570,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxnOnPartitionResponse d
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxnOnPartitionResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2418,6 +2600,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxnOnSubscription do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxnOnSubscription",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2452,6 +2636,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.CommandEndTxnOnSubscriptionRespons
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.CommandEndTxnOnSubscriptionResponse",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2
@@ -2480,6 +2666,8 @@ defmodule Pulsar.Protocol.Binary.Pulsar.Proto.BaseCommand do
   @moduledoc false
 
   use Protobuf,
+    check_required: true,
+    explicit_presence: true,
     full_name: "pulsar.proto.BaseCommand",
     protoc_gen_elixir_version: "0.17.1",
     syntax: :proto2

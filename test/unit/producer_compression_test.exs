@@ -22,7 +22,7 @@ defmodule Pulsar.Producer.CompressionTest do
         )
 
       for payload <- [<<>>, "a normal payload", :binary.copy("abcdefgh", 262_144)] do
-        send = {:send_message, payload, ProducerState.encoded(state), {self(), make_ref()}}
+        send = {:send_message, payload, ProducerState.metadata(state), {self(), make_ref()}}
         assert {:noreply, _state} = ProducerState.written(Worker.handle_cast(send, state))
 
         assert [entry] = BrokerStub.published()
@@ -51,7 +51,7 @@ defmodule Pulsar.Producer.CompressionTest do
       state = ProducerState.new(broker, compression: unquote(codec), send_timeout: false)
       payload = :binary.copy("abcdefgh", 1_024)
 
-      send = {:send_message, payload, ProducerState.encoded(state), {self(), make_ref()}}
+      send = {:send_message, payload, ProducerState.metadata(state), {self(), make_ref()}}
       assert {:noreply, _state} = ProducerState.written(Worker.handle_cast(send, state))
 
       assert [entry] = BrokerStub.published()
@@ -83,7 +83,7 @@ defmodule Pulsar.Producer.CompressionTest do
       for level <- [1, 3, 22] do
         state = ProducerState.new(broker, compression: :zstd, compression_level: level, send_timeout: false)
 
-        send = {:send_message, payload, ProducerState.encoded(state), {self(), make_ref()}}
+        send = {:send_message, payload, ProducerState.metadata(state), {self(), make_ref()}}
         assert {:noreply, _state} = ProducerState.written(Worker.handle_cast(send, state))
 
         assert [entry] = BrokerStub.published()

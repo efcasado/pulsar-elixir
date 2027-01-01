@@ -4,19 +4,18 @@ defmodule Pulsar.Producer.Message do
   # What a caller does to its own message. One worker publishes the messages of all its callers, so
   # it adds only what it alone knows, such as the sequence id.
 
-  alias Pulsar.Protocol.Metadata
+  alias Pulsar.Protocol
+  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
-  @typedoc "The encoded options of a message, with the keys that route and group it."
-  @type t :: %{
-          fields: binary(),
-          batch?: boolean(),
-          partition_key: String.t() | nil,
-          ordering_key: binary() | nil
-        }
+  @typedoc """
+  The options of a message, in the metadata that carries them: that of a message in a batch, or that
+  of an entry.
+  """
+  @type t :: %Binary.SingleMessageMetadata{} | %Binary.MessageMetadata{}
 
   @doc """
   Checks the options of a send, and turns its times into milliseconds and its properties into
-  strings. Raises for one that cannot be encoded, so that it fails its caller rather than the worker
+  key-value pairs. Raises for one that cannot be encoded, so that it fails its caller rather than the worker
   and every send it holds.
   """
   @spec prepare(keyword()) :: keyword()
@@ -42,14 +41,18 @@ defmodule Pulsar.Producer.Message do
         opts
 
       properties when is_map(properties) ->
-        Keyword.put(opts, :properties, Enum.map(properties, fn {name, value} -> {property(name), property(value)} end))
+        Keyword.put(
+          opts,
+          :properties,
+          Enum.map(properties, fn {name, value} -> %Binary.KeyValue{key: property(name), value: property(value)} end)
+        )
     end
   end
 
   defp property(term) do
     string = to_string(term)
     check_utf8(string, :properties)
-    string
+    Protocol.detach(string)
   end
 
   defp check_utf8(string, option) do
@@ -91,18 +94,37 @@ defmodule Pulsar.Producer.Message do
   end
 
   @doc """
-  Encodes the options of a message, as `prepare/1` returns them, for a batch or for an entry of its
-  own, which a delayed message always is.
+  The metadata for the options of a message, as `prepare/1` returns them. A delayed message is an
+  entry of its own, as the metadata of a message in a batch has no field for its time.
   """
-  @spec encode(keyword(), boolean()) :: t()
-  def encode(opts, batching?) do
-    batch? = batching? and is_nil(Keyword.get(opts, :deliver_at_time))
+  @spec metadata(keyword(), boolean()) :: t()
+  def metadata(opts, batching?) do
+    properties = Keyword.get(opts, :properties) || []
+    partition_key = key(opts, :partition_key)
+    ordering_key = key(opts, :ordering_key)
+    event_time = Keyword.get(opts, :event_time)
+    deliver_at_time = Keyword.get(opts, :deliver_at_time)
 
-    %{
-      fields: Metadata.encode_options(opts, batch?),
-      batch?: batch?,
-      partition_key: Keyword.get(opts, :partition_key),
-      ordering_key: Keyword.get(opts, :ordering_key)
-    }
+    if batching? and is_nil(deliver_at_time) do
+      %Binary.SingleMessageMetadata{
+        properties: properties,
+        partition_key: partition_key,
+        ordering_key: ordering_key,
+        event_time: event_time
+      }
+    else
+      %Binary.MessageMetadata{
+        properties: properties,
+        partition_key: partition_key,
+        ordering_key: ordering_key,
+        event_time: event_time,
+        deliver_at_time: deliver_at_time
+      }
+    end
+  end
+
+  # A send can wait for a connection indefinitely, and its keys can be slices of a large binary.
+  defp key(opts, option) do
+    if key = Keyword.get(opts, option), do: Protocol.detach(key)
   end
 end

@@ -287,7 +287,7 @@ defmodule Pulsar.Consumer.Worker do
     notify_activity(state, :became_active)
   end
 
-  def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{is_active: false}}, state) do
+  def handle_info({:broker_message, %Binary.CommandActiveConsumerChange{}}, state) do
     Logger.info("Consumer #{state.consumer_id} became a passive consumer for subscription #{state.subscription_name}")
 
     notify_activity(state, :became_passive)

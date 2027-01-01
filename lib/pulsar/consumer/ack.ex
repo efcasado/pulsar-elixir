@@ -18,6 +18,8 @@ defmodule Pulsar.Consumer.Ack do
   # A broker can deliver at most a uint32 of uncompressed bytes per batch. Each
   # message needs four bytes of metadata length and at least two for payload_size.
   @max_batch_size div(0xFFFFFFFF, 6)
+  # Brokers also set the index to -1 for a message that is not in a batch.
+  @no_index [nil, -1]
   @id_fields Map.keys(Binary.MessageIdData.__message_props__().field_props)
 
   defstruct acked: %{},
@@ -66,7 +68,7 @@ defmodule Pulsar.Consumer.Ack do
 
   defp consistent_batches?([id | rest], sizes) do
     key = entry_key(id)
-    size = if id.batch_index == -1, do: :whole, else: id.batch_size
+    size = if id.batch_index in @no_index, do: :whole, else: id.batch_size
     Map.get(sizes, key, size) == size and consistent_batches?(rest, Map.put(sizes, key, size))
   end
 
@@ -81,14 +83,16 @@ defmodule Pulsar.Consumer.Ack do
            first_chunk_message_id: chunk
          } = id
        )
-       when ledger in 0..@max_uint64 and entry in 0..@max_uint64 and partition in -1..0x7FFFFFFF and is_list(words) do
-    valid_batch?(index, size) and (is_nil(chunk) or valid_id?(chunk)) and encodable?(id) and
-      (index == -1 or deliverable?(outstanding(words), index))
+       when ledger in 0..@max_uint64 and entry in 0..@max_uint64 and is_list(words) do
+    valid_partition?(partition) and valid_batch?(index, size) and (is_nil(chunk) or valid_id?(chunk)) and
+      encodable?(id) and (index in @no_index or deliverable?(outstanding(words), index))
   end
 
   defp valid_id?(_), do: false
 
-  defp valid_batch?(-1, size), do: is_nil(size) or size in 0..@max_batch_size
+  defp valid_partition?(partition), do: is_nil(partition) or partition in -1..0x7FFFFFFF
+
+  defp valid_batch?(index, size) when index in @no_index, do: is_nil(size) or size in 0..@max_batch_size
   defp valid_batch?(index, size), do: size in 1..@max_batch_size and is_integer(index) and index >= 0 and index < size
 
   # The scalar checks cover ordinary ids. Only extended ids need a trial encoding.
@@ -127,7 +131,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
       iex> {[id], _acks} = Ack.record_ack(Ack.new(), [%MessageIdData{ledgerId: 7, entryId: 42}])
       iex> {id.entryId, id.batch_index}
-      {42, -1}
+      {42, nil}
 
   One from a batch comes back only once its entry is complete, since an ack names the entry it
   lands in. The id that goes out then names the entry rather than a message in it:
@@ -141,7 +145,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> {[], acks} = Ack.record_ack(acks, [in_batch.(1)])
       iex> {[entry], _acks} = Ack.record_ack(acks, [in_batch.(2)])
       iex> {entry.entryId, entry.batch_index}
-      {42, -1}
+      {42, nil}
 
   With `:batch_index_ack_enabled` the tracker can return an ID for a partial batch. Its bitset
   names the outstanding messages. It returns none when that bitset might not fit `max_ack_size`.
@@ -173,7 +177,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> ids = for entry <- [42, 41], do: %MessageIdData{ledgerId: 7, entryId: entry}
       iex> {[id], _acks} = Ack.record_ack(Ack.new(ack_type: :cumulative), ids)
       iex> {id.entryId, id.batch_index}
-      {42, -1}
+      {42, nil}
 
   An id no further along than one already acknowledged is dropped rather than sent, since the
   broker only ever moves the cursor forwards:
@@ -194,7 +198,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> id = %MessageIdData{ledgerId: 7, entryId: 42, batch_index: 0, batch_size: 3}
       iex> {[acked], _acks} = Ack.record_ack(Ack.new(ack_type: :cumulative), [id])
       iex> {acked.entryId, acked.batch_index}
-      {41, -1}
+      {41, nil}
 
   With batch-index acknowledgement, a cumulative ack can stop within the entry. The set carries
   the messages after the target as still outstanding:
@@ -205,7 +209,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> opts = [ack_type: :cumulative, batch_index_ack_enabled: true]
       iex> {[acked], _acks} = Ack.record_ack(Ack.new(opts), [id])
       iex> {acked.entryId, acked.batch_index, acked.ack_set}
-      {42, -1, [0b110]}
+      {42, nil, [0b110]}
 
   Acking the last message of the entry covers it in full, so it goes out whole either way:
 
@@ -214,7 +218,7 @@ defmodule Pulsar.Consumer.Ack do
       iex> id = %MessageIdData{ledgerId: 7, entryId: 42, batch_index: 2, batch_size: 3}
       iex> {[acked], _acks} = Ack.record_ack(Ack.new(ack_type: :cumulative), [id])
       iex> {acked.entryId, acked.batch_index, acked.ack_set}
-      {42, -1, []}
+      {42, nil, []}
   """
   @spec record_ack(t(), [message_id()]) :: {[message_id()], t()}
   def record_ack(%__MODULE__{ack_type: :cumulative} = ack, message_ids) do
@@ -300,11 +304,11 @@ defmodule Pulsar.Consumer.Ack do
       iex> id = %MessageIdData{ledgerId: 7, entryId: 42, batch_index: 2, batch_size: 3}
       iex> entry = Ack.entry_id(id)
       iex> {entry.batch_index, entry.batch_size}
-      {-1, nil}
+      {nil, nil}
   """
   @spec entry_id(message_id()) :: message_id()
   def entry_id(%Binary.MessageIdData{batch_index: index} = message_id) when is_integer(index) and index >= 0 do
-    %{message_id | batch_index: -1, batch_size: nil, ack_set: []}
+    %{message_id | batch_index: nil, batch_size: nil, ack_set: []}
   end
 
   def entry_id(message_id), do: message_id
@@ -466,7 +470,7 @@ defmodule Pulsar.Consumer.Ack do
 
   # `batch_size` is what the broker sizes its own bitset from.
   defp ack_set_id(message_id, outstanding, size) do
-    %{message_id | batch_index: -1, batch_size: size, ack_set: encode_bitset(outstanding, size)}
+    %{message_id | batch_index: nil, batch_size: size, ack_set: encode_bitset(outstanding, size)}
   end
 
   # Set bits are the messages still outstanding: the broker starts an entry with every bit set

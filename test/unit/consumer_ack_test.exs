@@ -38,13 +38,13 @@ defmodule Pulsar.Consumer.AckTest do
     test "sends an entry the call completes whole", %{ack: ack} do
       {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 3), batch_id(1, 3), batch_id(2, 3)])
 
-      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, nil, []}
     end
 
     test "sends an entry whole even when the call acks one of its messages twice", %{ack: ack} do
       {[acked], ack} = Ack.record_ack(ack, [batch_id(0, 3), batch_id(1, 3), batch_id(2, 3), batch_id(0, 3)])
 
-      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, nil, []}
       assert ack.acked == %{}
     end
 
@@ -52,7 +52,7 @@ defmodule Pulsar.Consumer.AckTest do
       {[_acked], ack} = Ack.record_ack(ack, [batch_id(0, 3)])
       {[acked], ack} = Ack.record_ack(ack, [batch_id(1, 3), batch_id(2, 3), batch_id(0, 3)])
 
-      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, nil, []}
       assert ack.acked == %{}
     end
   end
@@ -110,7 +110,7 @@ defmodule Pulsar.Consumer.AckTest do
     test "goes no further than the entry before, rather than acknowledging the rest", %{plain: ack} do
       {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 3)])
 
-      assert {acked.entryId, acked.batch_index, acked.ack_set} == {41, -1, []}
+      assert {acked.entryId, acked.batch_index, acked.ack_set} == {41, nil, []}
     end
 
     test "uses the before-ledger sentinel when the batch is the ledger's first entry", %{plain: ack} do
@@ -139,7 +139,7 @@ defmodule Pulsar.Consumer.AckTest do
       {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 3)])
 
       assert {acked.entryId, acked.batch_index, acked.ack_set, acked.batch_size} ==
-               {42, -1, [0b110], 3}
+               {42, nil, [0b110], 3}
     end
 
     test "clears the whole prefix through the cumulative target", %{indexed: ack} do
@@ -166,7 +166,7 @@ defmodule Pulsar.Consumer.AckTest do
       for ack <- [plain, indexed] do
         {[acked], _ack} = Ack.record_ack(ack, [batch_id(2, 3)])
 
-        assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, -1, []}
+        assert {acked.entryId, acked.batch_index, acked.ack_set} == {42, nil, []}
       end
     end
 
@@ -198,7 +198,7 @@ defmodule Pulsar.Consumer.AckTest do
     test "treats a batch of one as a whole entry, since there is nothing to stop before", %{plain: ack} do
       {[acked], _ack} = Ack.record_ack(ack, [batch_id(0, 1)])
 
-      assert {acked.entryId, acked.batch_index} == {42, -1}
+      assert {acked.entryId, acked.batch_index} == {42, nil}
     end
   end
 
@@ -210,7 +210,7 @@ defmodule Pulsar.Consumer.AckTest do
     test "drops what an ack of the whole entry must not carry" do
       entry = Ack.entry_id(%{batch_id(2, 3) | ack_set: [0b101]})
 
-      assert {entry.batch_index, entry.batch_size, entry.ack_set} == {-1, nil, []}
+      assert {entry.batch_index, entry.batch_size, entry.ack_set} == {nil, nil, []}
       assert {entry.ledgerId, entry.entryId} == {7, 42}
     end
   end
@@ -237,7 +237,7 @@ defmodule Pulsar.Consumer.AckTest do
     test "survives a protobuf round trip, so the broker sees what was meant" do
       owed = [0, 63, 64, 99]
 
-      message_id = %{id() | batch_index: -1, batch_size: 100, ack_set: encode(owed, 100)}
+      message_id = %{id() | batch_index: nil, batch_size: 100, ack_set: encode(owed, 100)}
       decoded = Binary.MessageIdData.decode(Binary.MessageIdData.encode(message_id))
 
       assert Ack.outstanding(decoded.ack_set) == Ack.outstanding(encode(owed, 100))
@@ -255,7 +255,7 @@ defmodule Pulsar.Consumer.AckTest do
       ack = Ack.record_nack(ack, [batch_id(1, 3)])
 
       assert ack.acked == %{}
-      assert {[%{batch_index: -1, entryId: 42}], ack} = Ack.take_nacked(ack)
+      assert {[%{batch_index: nil, entryId: 42}], ack} = Ack.take_nacked(ack)
       assert {[], _ack} = Ack.take_nacked(ack)
     end
 
@@ -297,7 +297,7 @@ defmodule Pulsar.Consumer.AckTest do
   end
 
   defp id(entry \\ 42) do
-    %Binary.MessageIdData{ledgerId: 7, entryId: entry, partition: -1, batch_index: -1}
+    %Binary.MessageIdData{ledgerId: 7, entryId: entry, partition: -1, batch_index: nil}
   end
 
   defp batch_id(index, size, opts \\ []) do

@@ -96,7 +96,7 @@ defmodule Pulsar.Producer.SendTest do
   test "describes each message in the metadata it goes out with", ctx do
     payload = String.duplicate("x", 200)
 
-    for {compression, type} <- [none: :NONE, lz4: :LZ4], version <- [nil, "", String.duplicate("v", 200)] do
+    for {compression, type} <- [none: nil, lz4: :LZ4], version <- [nil, "", String.duplicate("v", 200)] do
       state = %{ctx.state | compression: compression, schema_version: version, sequence_id: 299}
       before = System.system_time(:millisecond)
       send_message(state, payload)
@@ -106,9 +106,9 @@ defmodule Pulsar.Producer.SendTest do
       assert metadata.sequence_id == 300
       assert metadata.publish_time in before..System.system_time(:millisecond)
       assert metadata.uncompressed_size == 200
-      assert (metadata.compression || :NONE) == type
+      assert metadata.compression == type
       assert metadata.schema_version == version
-      assert metadata.num_messages_in_batch == 0
+      assert metadata.num_messages_in_batch == nil
       assert metadata.chunk_id == nil
     end
   end
@@ -398,7 +398,7 @@ defmodule Pulsar.Producer.SendTest do
   defp cast(state, payload) do
     from = {self(), make_ref()}
 
-    send = {:send_message, payload, ProducerState.encoded(state), from}
+    send = {:send_message, payload, ProducerState.metadata(state), from}
 
     {from, ProducerState.written(Worker.handle_cast(send, state))}
   end
@@ -407,7 +407,7 @@ defmodule Pulsar.Producer.SendTest do
     from = {self(), make_ref()}
 
     {:noreply, new_state} =
-      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
+      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.metadata(state), from}, state))
 
     {from, new_state}
   end

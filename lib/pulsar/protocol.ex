@@ -4,8 +4,6 @@ defmodule Pulsar.Protocol do
 
   alias Protobuf.Wire.Varint
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
-  alias Pulsar.Protocol.Metadata
 
   # A command's field in the BaseCommand oneof carries the same protobuf tag as
   # its entry in the BaseCommand.Type enum, so both directions of the mapping
@@ -78,8 +76,8 @@ defmodule Pulsar.Protocol do
   @doc """
   Frames a command for the wire.
 
-  A `CommandSend` also carries message metadata, encoded already, and a payload, which are
-  framed after the command and covered by a CRC32C checksum.
+  A `CommandSend` also carries message metadata and a payload, which are framed after the command
+  and covered by a CRC32C checksum.
   """
   @spec encode(struct()) :: binary()
   def encode(command) do
@@ -87,29 +85,24 @@ defmodule Pulsar.Protocol do
     <<4 + byte_size(command)::32, byte_size(command)::32, command::binary>>
   end
 
-  @spec encode(struct(), binary(), iodata()) :: iodata()
-  def encode(command_send, metadata, payload), do: encode(command_send, metadata, <<>>, payload)
-
-  @doc """
-  As `encode/3`, with more `fields` of the message metadata.
-  """
-  @spec encode(struct(), binary(), binary(), iodata()) :: iodata()
-  def encode(command_send, metadata, fields, payload) do
+  @spec encode(struct(), Binary.MessageMetadata.t(), iodata()) :: iodata()
+  def encode(command_send, metadata, payload) do
     command = encode_base_command(command_send)
-    metadata_size = byte_size(metadata) + byte_size(fields)
-    checksummed = [<<metadata_size::32>>, metadata, fields, payload]
+    metadata = Binary.MessageMetadata.encode(metadata)
+    metadata_size = byte_size(metadata)
+    checksummed = [<<metadata_size::32>>, metadata, payload]
     checksum = :crc32cer.nif_iolist(checksummed)
     total_size = 4 + byte_size(command) + 6 + IO.iodata_length(checksummed)
 
     header =
       <<total_size::32, byte_size(command)::32, command::binary, @magic_crc32c::16, checksum::32, metadata_size::32,
-        metadata::binary, fields::binary>>
+        metadata::binary>>
 
     [header, payload]
   end
 
-  # BaseCommand.encode/1 produces the same bytes, but checks a field for every command in the
-  # protocol.
+  # BaseCommand.encode/1 produces the same bytes, but looks up a field for every command in the
+  # protocol, which takes ten times as long.
   defp encode_base_command(%module{} = command) do
     encoded = module.encode(command)
 
@@ -286,15 +279,7 @@ defmodule Pulsar.Protocol do
   defp invalid(%Binary.CommandMessage{} = command, bytes, reason), do: {:invalid, command, bytes, reason}
   defp invalid(_command, _bytes, reason), do: {:error, reason}
 
-  # BaseCommand.decode/1 would do, but takes longer to find the command.
-  for module <- [Binary.CommandMessage, Binary.CommandSendReceipt] do
-    defp decode_command(<<unquote(Map.fetch!(@envelope_by_module, module)), size, command::bytes-size(size)>>)
-         when size < 128, do: decode_protobuf(unquote(module), command, :malformed_command)
-  end
-
-  defp decode_command(binary), do: decode_base_command(binary)
-
-  defp decode_base_command(binary) do
+  defp decode_command(binary) do
     with {:ok, base_command} <- decode_protobuf(Binary.BaseCommand, binary, :malformed_command),
          do: command_from_type(base_command)
   end
@@ -304,12 +289,19 @@ defmodule Pulsar.Protocol do
   defp decode_broker_entry_metadata(binary),
     do: decode_protobuf(Binary.BrokerEntryMetadata, binary, :malformed_broker_entry_metadata)
 
-  defp decode_message_metadata(binary) do
-    with :error <- Metadata.decode(binary), do: {:error, :malformed_message_metadata}
-  end
+  defp decode_message_metadata(binary), do: decode_protobuf(Binary.MessageMetadata, binary, :malformed_message_metadata)
+
+  @doc """
+  Decodes the metadata of a message in a batch.
+  """
+  @spec decode_single_metadata(binary()) :: {:ok, Binary.SingleMessageMetadata.t()} | {:error, atom()}
+  def decode_single_metadata(binary),
+    do: decode_protobuf(Binary.SingleMessageMetadata, binary, :malformed_message_metadata)
 
   defp decode_protobuf(module, binary, reason) do
-    with :error <- Codec.decode(module, binary), do: {:error, reason}
+    {:ok, module.decode(binary)}
+  rescue
+    _exception -> {:error, reason}
   end
 
   # An unknown type is not an error to protobuf: it keeps the raw integer.
@@ -357,6 +349,8 @@ defmodule Pulsar.Protocol do
 
   @ack_types %{individual: :Individual, cumulative: :Cumulative}
 
+  @compressions %{none: nil, lz4: :LZ4, zlib: :ZLIB, zstd: :ZSTD, snappy: :SNAPPY}
+
   @doc """
   Translates a `:subscription_type` option to the wire's subscription type.
   """
@@ -368,6 +362,13 @@ defmodule Pulsar.Protocol do
   """
   @spec to_producer_access_mode(atom()) :: atom()
   def to_producer_access_mode(access_mode), do: Map.fetch!(@access_modes, access_mode)
+
+  @doc """
+  Translates a `:compression` option to the wire's compression type, which an uncompressed message
+  leaves out.
+  """
+  @spec to_compression(atom()) :: atom()
+  def to_compression(compression), do: Map.fetch!(@compressions, compression)
 
   @doc """
   Translates an `:ack_type` option to the wire's ack type.
