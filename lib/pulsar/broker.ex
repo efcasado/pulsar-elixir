@@ -418,8 +418,7 @@ defmodule Pulsar.Broker do
   def connected(:info, {protocol, socket, data}, %__MODULE__{socket: socket} = broker) when protocol in [:tcp, :ssl] do
     case Pulsar.Protocol.decode_stream(broker.buffer, data, broker.max_frame_size) do
       {:ok, commands, buffer} ->
-        actions = Enum.map(commands, &{:next_event, :internal, {:command, &1}})
-        {:keep_state, %{broker | buffer: buffer}, actions}
+        {:keep_state, %{broker | buffer: buffer}, events(commands)}
 
       {:error, reason} ->
         # The stream cannot be resynchronised, so drop the connection and let the
@@ -469,6 +468,11 @@ defmodule Pulsar.Broker do
   def connected(:internal, {:command, {%Binary.CommandMessage{} = message, _rest} = delivery}, broker) do
     Logger.debug("Received #{inspect(message)}")
     handle_command(delivery, broker)
+  end
+
+  def connected(:internal, {:send_receipts, producer_id, receipts}, broker) do
+    Logger.debug("Received #{inspect(receipts)}")
+    forward(broker, :producer, producer_id, {:send_receipts, receipts})
   end
 
   def connected(:internal, {:command, command}, broker) do
@@ -700,9 +704,6 @@ defmodule Pulsar.Broker do
     forward(broker, :producer, id, {:broker_message, command, self()})
   end
 
-  defp handle_command(%Binary.CommandSendReceipt{producer_id: id} = receipt, broker),
-    do: forward(broker, :producer, id, {:send_receipt, receipt})
-
   defp handle_command(%Binary.CommandSendError{producer_id: id} = error, broker),
     do: forward(broker, :producer, id, {:send_error, error, self()})
 
@@ -769,6 +770,16 @@ defmodule Pulsar.Broker do
   end
 
   ## Private Functions
+
+  # A producer with many messages in flight gets many receipts in one read, and hears of those that
+  # follow one another in a single message.
+  defp events([%Binary.CommandSendReceipt{producer_id: id} | _] = commands) do
+    {receipts, rest} = Enum.split_while(commands, &match?(%Binary.CommandSendReceipt{producer_id: ^id}, &1))
+    [{:next_event, :internal, {:send_receipts, id, receipts}} | events(rest)]
+  end
+
+  defp events([command | rest]), do: [{:next_event, :internal, {:command, command}} | events(rest)]
+  defp events([]), do: []
 
   defp forward(broker, kind, id, message) do
     case Map.get(broker.registrations, id) do

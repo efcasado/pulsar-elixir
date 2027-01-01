@@ -90,7 +90,7 @@ defmodule Pulsar.Producer.SegmentTest do
       {kept, state} = send_message(state, "kept")
       [%{metadata: %{sequence_id: stored_sequence_id}}, _kept] = published()
       receipt = %Binary.CommandSendReceipt{sequence_id: stored_sequence_id, message_id: @message_id}
-      send(self(), {:send_receipt, receipt})
+      send(self(), {:send_receipts, [receipt]})
 
       state = seal(state)
 
@@ -151,7 +151,7 @@ defmodule Pulsar.Producer.SegmentTest do
       {:noreply, state} = Worker.handle_info({:send_error, error, state.broker_pid}, state)
       assert %{broker_pid: nil, phase: :reconnecting} = state
       receipt = %Binary.CommandSendReceipt{sequence_id: stored_sequence_id, message_id: @message_id}
-      send(self(), {:send_receipt, receipt})
+      send(self(), {:send_receipts, [receipt]})
 
       state = seal(state)
 
@@ -217,11 +217,11 @@ defmodule Pulsar.Producer.SegmentTest do
       assert state.pending_messages == 2
 
       receipt = %Binary.CommandSendReceipt{sequence_id: 1, message_id: @message_id}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       {refused, state} = route(state, "still full", :new)
       assert_replied(refused, {:error, :producer_queue_full})
 
-      {:noreply, state} = Worker.handle_info({:send_receipt, %{receipt | sequence_id: 2}}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [%{receipt | sequence_id: 2}]}, state)
       route(state, "next", :new)
       assert [%{payload: "next"}] = published()
     end

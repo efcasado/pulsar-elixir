@@ -132,12 +132,12 @@ defmodule Pulsar.Test.Support.BrokerStub do
   # producer's pending writes before the broker answers its close.
   defp answer(command, {caller, _tag}, state) do
     send(state.notify_pid, {:broker_request, command})
-    for receipt <- Enum.reverse(state.receipts), do: send(caller, receipt)
+    for receipts <- Enum.reverse(state.receipts), do: send(caller, receipts)
     {:reply, {:ok, :sent}, %{state | receipts: []}}
   end
 
-  # A receipt sent to it is one still on its way, held until the next request.
+  # Receipts sent to it are still on their way, held until the next request.
   @impl true
-  def handle_info({:send_receipt, _receipt} = receipt, state),
-    do: {:noreply, %{state | receipts: [receipt | state.receipts]}}
+  def handle_info({:send_receipts, _receipts} = receipts, state),
+    do: {:noreply, %{state | receipts: [receipts | state.receipts]}}
 end

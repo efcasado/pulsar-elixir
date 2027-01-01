@@ -572,32 +572,8 @@ defmodule Pulsar.Producer.Worker do
     {:noreply, %{state | batch_flush_timer: timer_ref}}
   end
 
-  # A topic with deduplication enabled acknowledges a send it discarded, using this in place of
-  # the message id it never assigned. The send did reach the broker, so the caller is told so.
-  def handle_info(
-        {:send_receipt,
-         %Binary.CommandSendReceipt{message_id: %{ledgerId: @unpersisted, entryId: @unpersisted}} = receipt},
-        state
-      ) do
-    {:noreply, report_deduplicated(receipt, state)}
-  end
-
-  def handle_info({:send_receipt, %Binary.CommandSendReceipt{} = receipt}, state) do
-    case Pending.acknowledge(state.pending_frames, receipt.sequence_id, receipt.message_id) do
-      {:ok, entry, message_id, pending} ->
-        if entry.chunk, do: emit_chunks_complete(entry.chunk, state)
-        state = %{state | pending_frames: pending, send_error_backoff: 0}
-        {:noreply, answer(state, entry.callers, {:ok, message_id})}
-
-      {:incomplete, pending} ->
-        {:noreply, %{state | pending_frames: pending, send_error_backoff: 0}}
-
-      # A chunk of a message that was given up on, which a partial send and a discarded chunk
-      # both leave behind: the entry is gone, but what reached the broker is still answered.
-      :error ->
-        Logger.debug("Received receipt for untracked sequence_id #{receipt.sequence_id}")
-        {:noreply, state}
-    end
+  def handle_info({:send_receipts, receipts}, state) do
+    {:noreply, Enum.reduce(receipts, state, &acknowledge/2)}
   end
 
   # A sealed segment's worker keeps what the broker refused for that, to hand it back.
@@ -795,8 +771,8 @@ defmodule Pulsar.Producer.Worker do
 
   defp collect_receipts(state) do
     receive do
-      {:send_receipt, _receipt} = receipt ->
-        {:noreply, state} = handle_info(receipt, state)
+      {:send_receipts, _receipts} = receipts ->
+        {:noreply, state} = handle_info(receipts, state)
         collect_receipts(state)
     after
       0 -> state
@@ -806,7 +782,7 @@ defmodule Pulsar.Producer.Worker do
   # A send error other than the seal's answers its caller, as it would have.
   defp collect_answers(state) do
     receive do
-      {:send_receipt, _receipt} = answer ->
+      {:send_receipts, _receipts} = answer ->
         {:noreply, state} = handle_info(answer, state)
         collect_answers(state)
 
@@ -1210,6 +1186,28 @@ defmodule Pulsar.Producer.Worker do
       %{count: count},
       producer_metadata(state)
     )
+  end
+
+  # A topic with deduplication enabled acknowledges a send it discarded, using this in place of
+  # the message id it never assigned. The send did reach the broker, so the caller is told so.
+  defp acknowledge(%{message_id: %{ledgerId: @unpersisted, entryId: @unpersisted}} = receipt, state),
+    do: report_deduplicated(receipt, state)
+
+  defp acknowledge(receipt, state) do
+    case Pending.acknowledge(state.pending_frames, receipt.sequence_id, receipt.message_id) do
+      {:ok, entry, message_id, pending} ->
+        if entry.chunk, do: emit_chunks_complete(entry.chunk, state)
+        answer(%{state | pending_frames: pending, send_error_backoff: 0}, entry.callers, {:ok, message_id})
+
+      {:incomplete, pending} ->
+        %{state | pending_frames: pending, send_error_backoff: 0}
+
+      # A chunk of a message that was given up on, which a partial send and a discarded chunk
+      # both leave behind: the entry is gone, but what reached the broker is still answered.
+      :error ->
+        Logger.debug("Received receipt for untracked sequence_id #{receipt.sequence_id}")
+        state
+    end
   end
 
   defp report_deduplicated(receipt, state) do
