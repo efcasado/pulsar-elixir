@@ -76,42 +76,28 @@ defmodule Pulsar.Protocol.Codec do
 
   def encode(%module{} = message), do: module.encode(message)
 
-  @doc """
-  Encodes the given fields of a `MessageMetadata`, except those that are `nil`.
-
-  Unlike `encode/1`, it writes a field that holds its default. A batch of one needs that, as its
-  count is what tells it from a message published on its own.
-  """
-  @spec encode_metadata(keyword()) :: binary()
-  def encode_metadata(fields) do
-    IO.iodata_to_binary(for {name, value} when not is_nil(value) <- fields, do: encode_metadata_field(name, value))
-  end
-
-  for {_tag, %{repeated?: false} = field} <- Binary.MessageMetadata.__message_props__().field_props do
-    key = IO.iodata_to_binary(field.encoded_fnum)
-
-    defp encode_metadata_field(unquote(field.name_atom), value),
-      do: [unquote(key), encode_value(unquote(Macro.escape(field.type)), value)]
-  end
-
   defp encode_repeated([], _key, _type, rest), do: rest
 
   defp encode_repeated([value | values], key, type, rest),
     do: [key, encode_value(type, value) | encode_repeated(values, key, type, rest)]
 
-  defp encode_value(type, n) when type in [:int32, :uint32] and n in 0..0x7FFFFFFF, do: varint(n)
-  defp encode_value(type, n) when type in [:int64, :uint64] and n in 0..0x7FFFFFFFFFFFFFFF, do: varint(n)
+  @doc """
+  Encodes the value of a field of the given type, without the key that announces it.
+  """
+  @spec encode_value(atom() | tuple(), term()) :: iodata()
+  def encode_value(type, n) when type in [:int32, :uint32] and n in 0..0x7FFFFFFF, do: varint(n)
+  def encode_value(type, n) when type in [:int64, :uint64] and n in 0..0x7FFFFFFFFFFFFFFF, do: varint(n)
 
-  defp encode_value(module, %module{} = message) do
+  def encode_value(module, %module{} = message) do
     encoded = encode(message)
     [varint(byte_size(encoded)), encoded]
   end
 
-  defp encode_value(:string, string) when is_binary(string) do
+  def encode_value(:string, string) when is_binary(string) do
     if valid_utf8?(string), do: [varint(byte_size(string)), string], else: Wire.encode(:string, string)
   end
 
-  defp encode_value(type, value), do: Wire.encode(type, value)
+  def encode_value(type, value), do: Wire.encode(type, value)
 
   @spec varint(non_neg_integer()) :: binary()
   def varint(n) when n < 128, do: <<n>>

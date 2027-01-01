@@ -5,7 +5,7 @@ defmodule Pulsar.Producer.ChunkTest do
   alias Pulsar.Producer.Chunk
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
-  alias Pulsar.Protocol.Codec
+  alias Pulsar.Protocol.Metadata
 
   @metadata [producer_name: "producer", sequence_id: 0, publish_time: 1_900_000_000_000]
 
@@ -49,12 +49,12 @@ defmodule Pulsar.Producer.ChunkTest do
     end
   end
 
-  defp metadata_size(options), do: byte_size(Codec.encode_metadata(@metadata ++ options))
+  defp metadata_size(options), do: byte_size(Metadata.encode(@metadata ++ options))
 
   # With a sequence id and a producer id as wide as a long-lived producer's.
   defp frame_size(slice, chunk, options) do
     command = %Binary.CommandSend{producer_id: 1_000_000, sequence_id: 1_000_000_000, is_chunk: true}
-    metadata = Codec.encode_metadata(Keyword.put(@metadata, :sequence_id, 1_000_000_000) ++ options)
+    metadata = Metadata.encode(Keyword.put(@metadata, :sequence_id, 1_000_000_000) ++ options)
 
     command |> Protocol.encode(metadata <> Chunk.metadata(chunk), slice) |> IO.iodata_length()
   end
