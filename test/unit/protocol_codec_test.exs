@@ -167,6 +167,16 @@ defmodule Pulsar.Protocol.CodecTest do
     assert Codec.decode(encoded, %Binary.MessageIdData{}) == Binary.MessageIdData.decode(encoded)
   end
 
+  test "keeps the order of repeated values with other fields between them" do
+    encoded =
+      for ack_set <- [[3, 4], [5, 6]],
+          into: <<>>,
+          do: Binary.MessageIdData.encode(%Binary.MessageIdData{ledgerId: 1, entryId: 2, ack_set: ack_set})
+
+    assert Codec.decode(encoded, %Binary.MessageIdData{}).ack_set == [3, 4, 5, 6]
+    assert Codec.decode(encoded, %Binary.MessageIdData{}) == Binary.MessageIdData.decode(encoded)
+  end
+
   test "raises on an unterminated varint and on field number zero" do
     for tail <- [<<8::5, 0::3, 0x80>>, <<0::5, 0::3, 1>>] do
       assert_raise Protobuf.DecodeError, fn ->
