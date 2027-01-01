@@ -51,7 +51,7 @@ defmodule Pulsar.Integration.Consumer.SchemaTest do
         schema: [type: :Int32]
       )
 
-    worker = Utils.await_lookups()
+    worker = Utils.await_lookups(consumer_group)
 
     assert Topology.workers(consumer_group) == [worker]
     assert Pulsar.Consumer.await_ready(consumer_group, timeout: 100) == {:error, :timeout}

@@ -73,15 +73,15 @@ defmodule Pulsar.Producer.Router do
   end
 
   @impl true
-  def handle_cast({:route, _payload, _opts, from, _caller}, %__MODULE__{controller: nil} = state) do
+  def handle_cast({:route, _payload, _metadata, from, _caller}, %__MODULE__{controller: nil} = state) do
     GenServer.reply(from, {:error, :not_ready})
     {:noreply, state}
   end
 
-  def handle_cast({:route, payload, opts, from, caller}, state) do
+  def handle_cast({:route, payload, metadata, from, caller}, state) do
     taken_at = now()
-    {payload, opts} = Pending.detach_send(payload, opts)
-    send = %{from: from, caller: caller, payload: payload, opts: opts, key: opts[:partition_key], taken_at: taken_at}
+    {payload, metadata} = Pending.detach_send(payload, metadata)
+    send = %{from: from, caller: caller, payload: payload, metadata: metadata, taken_at: taken_at}
     {:noreply, state |> dispatch(send, :new) |> arm_expiry()}
   end
 
@@ -149,7 +149,7 @@ defmodule Pulsar.Producer.Router do
   ## Routing
 
   defp dispatch(state, send, admission) do
-    case route(state, send.key) do
+    case route(state, send.metadata.partition_key) do
       {:ok, worker} -> forward(state, worker, send, admission)
       :wait -> hold(state, send, admission)
     end
@@ -194,7 +194,8 @@ defmodule Pulsar.Producer.Router do
 
   defp forward(state, worker, send, admission) do
     n = Map.get(send, :n, state.next)
-    GenServer.cast(worker, {:send_message, send.payload, send.opts, {self(), {:relay, n}}, send.taken_at, admission})
+    from = {self(), {:relay, n}}
+    GenServer.cast(worker, {:send_message, send.payload, send.metadata, from, send.taken_at, admission})
 
     relay = send |> Map.put(:n, n) |> Map.put(:worker, worker)
     %{state | relays: Map.put(state.relays, n, relay), next: max(state.next, n + 1)}

@@ -6,6 +6,7 @@ defmodule Pulsar.Test.Support.Delivery do
 
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Metadata
 
   @doc """
   The delivery of `payload` under `metadata`.
@@ -25,8 +26,9 @@ defmodule Pulsar.Test.Support.Delivery do
     }
 
     command = %{command | consumer_id: command.consumer_id || 0}
-    encode = if metadata.num_messages_in_batch == 1, do: &Protocol.encode_batch/3, else: &Protocol.encode/3
-    frame = IO.iodata_to_binary(encode.(command, metadata, payload))
+    batch_count = if metadata.num_messages_in_batch == 1, do: 1
+    encoded = Binary.MessageMetadata.encode(metadata) <> Metadata.encode(num_messages_in_batch: batch_count)
+    frame = IO.iodata_to_binary(Protocol.encode(command, encoded, payload))
     <<_total_size::32, size::32, _command::bytes-size(size), rest::binary>> = frame
 
     {command, rest}

@@ -88,6 +88,9 @@ defmodule Pulsar.Integration.Producer.DeduplicationTest do
 
       :ok = Pulsar.Producer.await_ready(standby, timeout: 10_000)
       assert {:ok, %MessageIdData{}} = Pulsar.Producer.send(standby, "standby")
+
+      # The broker fences the holder off if it asks for the topic only after the standby has left.
+      assert_receive {:telemetry_event, %{event: [_, _, :opened, _], metadata: %{topic: ^topic, success: true}}}, 10_000
       :ok = Pulsar.Producer.stop(standby, client: standby_client)
 
       assert {:ok, %MessageIdData{}} = Pulsar.Producer.await(held, 30_000)

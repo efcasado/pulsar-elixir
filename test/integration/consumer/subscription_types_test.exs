@@ -125,7 +125,7 @@ defmodule Pulsar.Integration.Consumer.SubscriptionTypesTest do
           Keyword.put(subscription_options(:exclusive), :client, contender_client)
       )
 
-    worker = Utils.await_lookups()
+    worker = Utils.await_lookups(contender)
 
     assert Topology.workers(contender) == [worker]
     assert Pulsar.Consumer.await_ready(contender, client: contender_client, timeout: 100) == {:error, :timeout}

@@ -57,8 +57,8 @@ defmodule Pulsar.Hash do
   takes its range directly and does not give the same answer as a `rem/2` over `phash2/1`.
 
   Raises unless the key is a binary, which `:erlang.phash2/2` accepted anything in place of.
-  Encoding is not checked: `:murmur3_32` hashes bytes, and a key that is not valid UTF-8 fails
-  the send at `partition_key`'s string field either way.
+  Only `:java_string_hash` needs the key to be valid UTF-8, which `Pulsar.Producer` checks for
+  every scheme.
   """
   @spec partition(scheme() | nil, term(), pos_integer()) :: non_neg_integer()
   def partition(scheme, key, partitions) when is_binary(key) do

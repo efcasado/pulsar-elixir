@@ -3,6 +3,7 @@ defmodule Pulsar.Producer.RouterTest do
   use ExUnit.Case, async: true
 
   alias Pulsar.Hash
+  alias Pulsar.Producer.Message
   alias Pulsar.Producer.Router
 
   @lower_half_key "key-5"
@@ -21,8 +22,9 @@ defmodule Pulsar.Producer.RouterTest do
     def init(test), do: {:ok, test}
 
     @impl true
-    def handle_cast({:send_message, payload, opts, from, taken_at, admission}, test) do
-      send(test, {:sent, self(), %{payload: payload, opts: opts, from: from, taken_at: taken_at, admission: admission}})
+    def handle_cast({:send_message, payload, metadata, from, taken_at, admission}, test) do
+      sent = %{payload: payload, metadata: metadata, from: from, taken_at: taken_at, admission: admission}
+      send(test, {:sent, self(), sent})
       {:noreply, test}
     end
 
@@ -84,7 +86,7 @@ defmodule Pulsar.Producer.RouterTest do
       assert_receive {:sent, ^child_worker, %{payload: ^payload}}
       assert [relay] = Map.values(:sys.get_state(router).relays)
 
-      for entry <- [held, relay], part <- [entry.payload, entry.key, entry.opts[:partition_key]] do
+      for entry <- [held, relay], part <- [entry.payload, entry.metadata.partition_key] do
         assert part == payload
         assert :binary.referenced_byte_size(part) == byte_size(payload)
       end
@@ -219,8 +221,9 @@ defmodule Pulsar.Producer.RouterTest do
       {parent, parent_worker} = start_segment()
       push_layout(router, %{{0, 1} => {@whole_range, parent}})
       opts = [partition_key: @lower_half_key, deliver_at_time: 1_234]
+      metadata = Message.encode(opts, false)
       send_message(router, "delayed", opts)
-      assert_receive {:sent, ^parent_worker, %{payload: "delayed", opts: ^opts, taken_at: taken_at}}
+      assert_receive {:sent, ^parent_worker, %{payload: "delayed", metadata: ^metadata, taken_at: taken_at}}
 
       {lower, lower_worker} = start_segment()
       {upper, _upper_worker} = start_segment()
@@ -228,7 +231,7 @@ defmodule Pulsar.Producer.RouterTest do
       assert_receive {:sealed, ^parent_worker, ^router}
       send(router, {:handed_back, parent_worker})
 
-      assert_receive {:sent, ^lower_worker, %{payload: "delayed", opts: ^opts, taken_at: ^taken_at}}
+      assert_receive {:sent, ^lower_worker, %{payload: "delayed", metadata: ^metadata, taken_at: ^taken_at}}
     end
 
     test "fails what a sealed segment had, if its worker goes down before handing back" do
@@ -497,7 +500,7 @@ defmodule Pulsar.Producer.RouterTest do
 
   defp send_message(router, payload, opts \\ [], caller \\ self()) do
     ref = make_ref()
-    GenServer.cast(router, {:route, payload, opts, {self(), ref}, caller})
+    GenServer.cast(router, {:route, payload, Message.encode(opts, false), {self(), ref}, caller})
     ref
   end
 

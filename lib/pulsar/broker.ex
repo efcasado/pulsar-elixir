@@ -14,6 +14,10 @@ defmodule Pulsar.Broker do
 
   require Logger
 
+  # In words, about 88 kB. Every message a connection passes on leaves garbage behind, which the
+  # default heap has to collect more often.
+  @min_heap_size 10_958
+
   defstruct [
     :name,
     :connection_slot,
@@ -100,7 +104,7 @@ defmodule Pulsar.Broker do
   """
   @spec start_link(String.t(), keyword()) :: {:ok, pid()} | :ignore | {:error, term()}
   def start_link(broker_url, opts) do
-    :gen_statem.start_link(__MODULE__, Keyword.put(opts, :url, broker_url), [])
+    :gen_statem.start_link(__MODULE__, Keyword.put(opts, :url, broker_url), spawn_opt: [min_heap_size: @min_heap_size])
   end
 
   @doc """
@@ -249,12 +253,6 @@ defmodule Pulsar.Broker do
   def partitioned_topic_metadata(broker, topic, timeout \\ 5_000) do
     send_request(broker, %Binary.CommandPartitionedTopicMetadata{topic: topic}, timeout)
   end
-
-  @doc """
-  Gets the consumers registered with this broker connection, keyed by consumer id.
-  """
-  @spec get_consumers(GenServer.server()) :: %{integer() => pid()}
-  def get_consumers(broker), do: :gen_statem.call(broker, :get_consumers)
 
   @doc """
   Gets the producers registered with this broker connection, keyed by producer id.
@@ -420,8 +418,7 @@ defmodule Pulsar.Broker do
   def connected(:info, {protocol, socket, data}, %__MODULE__{socket: socket} = broker) when protocol in [:tcp, :ssl] do
     case Pulsar.Protocol.decode_stream(broker.buffer, data, broker.max_frame_size) do
       {:ok, commands, buffer} ->
-        actions = Enum.map(commands, &{:next_event, :internal, {:command, &1}})
-        {:keep_state, %{broker | buffer: buffer}, actions}
+        {:keep_state, %{broker | buffer: buffer}, events(commands)}
 
       {:error, reason} ->
         # The stream cannot be resynchronised, so drop the connection and let the
@@ -471,6 +468,11 @@ defmodule Pulsar.Broker do
   def connected(:internal, {:command, {%Binary.CommandMessage{} = message, _rest} = delivery}, broker) do
     Logger.debug("Received #{inspect(message)}")
     handle_command(delivery, broker)
+  end
+
+  def connected(:internal, {:send_receipts, producer_id, receipts}, broker) do
+    Logger.debug("Received #{inspect(receipts)}")
+    forward(broker, :producer, producer_id, {:send_receipts, receipts})
   end
 
   def connected(:internal, {:command, command}, broker) do
@@ -615,10 +617,6 @@ defmodule Pulsar.Broker do
     end
   end
 
-  def connected({:call, from}, :get_consumers, broker) do
-    {:keep_state_and_data, [{:reply, from, registered(broker, :consumer)}]}
-  end
-
   def connected({:call, from}, :get_producers, broker) do
     {:keep_state_and_data, [{:reply, from, registered(broker, :producer)}]}
   end
@@ -687,90 +685,27 @@ defmodule Pulsar.Broker do
     end
   end
 
-  defp handle_command({%Binary.CommandMessage{consumer_id: consumer_id} = command, rest}, broker) do
-    case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} -> send(consumer_pid, {:broker_message, {command, detach(rest)}})
-      _registration -> Logger.warning("Received message for unknown consumer #{consumer_id}")
-    end
+  defp handle_command({%Binary.CommandMessage{consumer_id: id} = command, rest}, broker),
+    do: forward(broker, :consumer, id, {:broker_message, {command, detach(rest)}})
 
-    :keep_state_and_data
+  defp handle_command(%Binary.CommandCloseConsumer{consumer_id: id} = command, broker) do
+    Logger.warning("Broker requested consumer #{id} closure")
+    forward(broker, :consumer, id, {:broker_message, command})
   end
 
-  defp handle_command(%Binary.CommandCloseConsumer{consumer_id: consumer_id} = command, broker) do
-    case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} ->
-        Logger.warning("Broker requested consumer #{consumer_id} closure")
+  defp handle_command(%Binary.CommandActiveConsumerChange{consumer_id: id} = command, broker),
+    do: forward(broker, :consumer, id, {:broker_message, command})
 
-        send(consumer_pid, {:broker_message, command})
-        :keep_state_and_data
+  defp handle_command(%Binary.CommandReachedEndOfTopic{consumer_id: id} = command, broker),
+    do: forward(broker, :consumer, id, {:broker_message, command})
 
-      _registration ->
-        Logger.warning("Received close command for unknown consumer #{consumer_id}")
-        :keep_state_and_data
-    end
+  defp handle_command(%Binary.CommandCloseProducer{producer_id: id} = command, broker) do
+    Logger.warning("Broker requested producer #{id} closure")
+    forward(broker, :producer, id, {:broker_message, command, self()})
   end
 
-  defp handle_command(%Binary.CommandActiveConsumerChange{consumer_id: consumer_id} = command, broker) do
-    case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} ->
-        send(consumer_pid, {:broker_message, command})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received active consumer change for unknown consumer #{consumer_id}")
-        :keep_state_and_data
-    end
-  end
-
-  defp handle_command(%Binary.CommandReachedEndOfTopic{consumer_id: consumer_id} = command, broker) do
-    case Map.get(broker.registrations, consumer_id) do
-      {:consumer, consumer_pid, _monitor} ->
-        send(consumer_pid, {:broker_message, command})
-
-      # Informational, so an unknown consumer is only worth a debug line: nothing to clean up.
-      _registration ->
-        Logger.debug("Received end of topic for unknown consumer #{consumer_id}")
-    end
-
-    :keep_state_and_data
-  end
-
-  defp handle_command(%Binary.CommandCloseProducer{producer_id: producer_id} = command, broker) do
-    case Map.get(broker.registrations, producer_id) do
-      {:producer, producer_pid, _monitor} ->
-        Logger.warning("Broker requested producer #{producer_id} closure")
-        send(producer_pid, {:broker_message, command, self()})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received close command for unknown producer #{producer_id}")
-        :keep_state_and_data
-    end
-  end
-
-  defp handle_command(%Binary.CommandSendReceipt{producer_id: producer_id} = receipt, broker) do
-    case Map.get(broker.registrations, producer_id) do
-      {:producer, producer_pid, _monitor} ->
-        send(producer_pid, {:send_receipt, receipt})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received send receipt for unknown producer #{producer_id}")
-        :keep_state_and_data
-    end
-  end
-
-  defp handle_command(%Binary.CommandSendError{producer_id: producer_id} = error, broker) do
-    case Map.get(broker.registrations, producer_id) do
-      {:producer, producer_pid, _monitor} ->
-        send(producer_pid, {:send_error, error, self()})
-        :keep_state_and_data
-
-      _registration ->
-        Logger.warning("Received send error for unknown producer #{producer_id}")
-        :keep_state_and_data
-    end
-  end
+  defp handle_command(%Binary.CommandSendError{producer_id: id} = error, broker),
+    do: forward(broker, :producer, id, {:send_error, error, self()})
 
   defp handle_command(%Binary.CommandProducerSuccess{} = command, broker) do
     # A WaitForExclusive producer gets a second CommandProducerSuccess, with producer_ready: true,
@@ -835,6 +770,25 @@ defmodule Pulsar.Broker do
   end
 
   ## Private Functions
+
+  # A producer with many messages in flight gets many receipts in one read, and hears of those that
+  # follow one another in a single message.
+  defp events([%Binary.CommandSendReceipt{producer_id: id} | _] = commands) do
+    {receipts, rest} = Enum.split_while(commands, &match?(%Binary.CommandSendReceipt{producer_id: ^id}, &1))
+    [{:next_event, :internal, {:send_receipts, id, receipts}} | events(rest)]
+  end
+
+  defp events([command | rest]), do: [{:next_event, :internal, {:command, command}} | events(rest)]
+  defp events([]), do: []
+
+  defp forward(broker, kind, id, message) do
+    case Map.get(broker.registrations, id) do
+      {^kind, pid, _monitor} -> send(pid, message)
+      _registration -> Logger.warning("Received a command for unknown #{kind} #{id}")
+    end
+
+    :keep_state_and_data
+  end
 
   # Socket option lists are not keyword lists: `:inet6` and `{:raw, level, opt, value}`
   # are both valid and match neither `{key, value}` nor `Keyword.drop/2`.

@@ -315,7 +315,7 @@ defmodule Pulsar.Integration.Consumer.ScalableQueueTest do
       {:ok, consumer} =
         Consumer.start(topic, "test", DummyConsumer, consumer_type: :queue, client: client, force_create_topic: false)
 
-      worker = Utils.await_lookups()
+      worker = Utils.await_lookups(consumer)
       assert Topology.workers(consumer) == [worker]
       assert Consumer.await_ready(consumer, timeout: 100) == {:error, :timeout}
     end

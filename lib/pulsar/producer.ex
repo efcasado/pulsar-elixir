@@ -28,6 +28,7 @@ defmodule Pulsar.Producer do
 
   alias Pulsar.Backoff
   alias Pulsar.Client
+  alias Pulsar.Producer.Message
   alias Pulsar.Producer.Options
   alias Pulsar.Producer.Worker
   alias Pulsar.Protocol.Binary.Pulsar.Proto.MessageIdData
@@ -136,8 +137,8 @@ defmodule Pulsar.Producer do
   @doc """
   Publishes a message, given a producer's pid or name.
 
-  A name no producer is registered under returns `{:error, :not_found}`, as does a root that
-  belongs to a consumer.
+  A name no producer is registered under returns `{:error, :not_found}`, as does a pid that is not a
+  producer's root, such as a consumer's or that of a producer's worker.
 
   Returns `{:error, :not_ready}` until it can publish: while its topic topology is being
   discovered, while the partition it routed to is between lives, and while the worker it
@@ -200,9 +201,11 @@ defmodule Pulsar.Producer do
 
   - `:partition_key` - decides the partition of a partitioned topic, hashed under the
     producer's `:hashing_scheme`, and is carried with the message so a `:key_shared`
-    subscription can use it. Must be a binary; before 3.0 any term was accepted here
-  - `:properties` - a map of user properties carried with the message
-  - `:event_time` - the message's event time, in milliseconds
+    subscription can use it. Must be valid UTF-8, or the call raises
+  - `:properties` - a map of user properties carried with the message. Keys and values are converted
+    with `to_string/1`, and must be valid UTF-8, or the call raises
+  - `:event_time` - the message's event time, a `DateTime` or a number of milliseconds since 1970.
+    The call raises if it is earlier
   - `:deliver_at_time` / `:deliver_after` - delayed delivery. `:deliver_after` counts from this
     call. The broker delays whole entries, so a delayed message is published on its own rather
     than joining a batch
@@ -232,7 +235,7 @@ defmodule Pulsar.Producer do
         deadline = Topology.deadline(timeout)
 
         with {:ok, producer} <- resolve(producer, opts),
-             do: send_by(deadline, producer, message, fix_delivery(opts))
+             do: send_by(deadline, producer, message, Message.prepare(opts))
 
       timeout ->
         with {:ok, ref} <- send_async(producer, message, opts), do: await(ref, timeout)
@@ -284,7 +287,7 @@ defmodule Pulsar.Producer do
   def send_async(producer, message, opts)
       when (is_pid(producer) or is_binary(producer) or is_atom(producer)) and is_binary(message) do
     with {:ok, producer} <- resolve(producer, opts),
-         do: publish_async(producer, message, fix_delivery(opts))
+         do: publish_async(producer, message, Message.prepare(opts))
   end
 
   # A producer found by name comes with its routes, once it has them.
@@ -357,66 +360,37 @@ defmodule Pulsar.Producer do
   # Use the monitor alias as the reply tag so `await/2` receives either the reply or `:DOWN`.
   # Demonitoring deactivates the alias, which drops replies that arrive after a timeout.
   defp publish_async(producer, message, opts) do
-    with {:ok, worker} <- resolve_worker(producer, opts), do: hand_over(worker, message, opts)
+    with {:ok, {target, batching?}} <- resolve_worker(producer, opts),
+         do: hand_over(target, message, Message.encode(opts, batching?))
   end
 
-  defp hand_over(worker, _message, _opts) when worker == self(), do: {:error, :calling_self}
+  defp hand_over(worker, _message, _metadata) when worker == self(), do: {:error, :calling_self}
 
   # The router answers `:calling_self` itself, for a send it would route to its caller.
-  defp hand_over({:router, router}, message, opts) do
+  defp hand_over({:router, router}, message, metadata) do
     ref = Process.monitor(router, alias: :demonitor)
-    GenServer.cast(router, {:route, message, opts, {ref, ref}, self()})
+    GenServer.cast(router, {:route, message, metadata, {ref, ref}, self()})
 
     {:ok, ref}
   end
 
-  defp hand_over(worker, message, opts) do
+  defp hand_over(worker, message, metadata) do
     ref = Process.monitor(worker, alias: :demonitor)
-    GenServer.cast(worker, {:send_message, message, opts, {ref, ref}})
+    GenServer.cast(worker, {:send_message, message, metadata, {ref, ref}})
 
     {:ok, ref}
-  end
-
-  # A delay counts from this call, however long the send then waits for a producer, or moves
-  # between the segments of a scalable topic.
-  defp fix_delivery(opts) do
-    case {Keyword.pop(opts, :deliver_after), Keyword.get(opts, :deliver_at_time)} do
-      {{nil, opts}, _at} ->
-        opts
-
-      {{_delay, opts}, at} when not is_nil(at) ->
-        opts
-
-      {{delay, opts}, nil} when is_integer(delay) ->
-        Keyword.put(opts, :deliver_at_time, System.system_time(:millisecond) + delay)
-
-      {{_delay, _opts}, nil} ->
-        raise ArgumentError, ":deliver_after must be an integer number of milliseconds"
-    end
   end
 
   # Reading another process is most of the cost of finding a worker, so what kind of process it is
   # gets read only for one without routes.
   defp resolve_worker({producer, nil}, opts) do
-    with :error <- Routes.find(producer, partition_key(opts)) do
-      case Topology.kind(producer) do
-        # Its name is registered before its init/1 runs.
-        :root -> {:error, :not_ready}
-        :supervisor -> {:error, :not_found}
-        :worker -> {:ok, producer}
-      end
+    with :error <- Routes.find(producer, Keyword.get(opts, :partition_key)) do
+      # A root's name is registered before its init/1 runs.
+      if Topology.kind(producer) == :root, do: {:error, :not_ready}, else: {:error, :not_found}
     end
   end
 
-  defp resolve_worker({_producer, routes}, opts), do: Routes.route(routes, partition_key(opts))
-
-  # A bad key fails its caller here, rather than the router.
-  defp partition_key(opts) do
-    case Keyword.get(opts, :partition_key) do
-      key when is_binary(key) or is_nil(key) -> key
-      _key -> raise ArgumentError, ":partition_key must be a binary"
-    end
-  end
+  defp resolve_worker({_producer, routes}, opts), do: Routes.route(routes, Keyword.get(opts, :partition_key))
 
   @doc false
   def id(opts), do: Keyword.get_lazy(opts, :name, fn -> "#{Keyword.get(opts, :topic)}-producer" end)

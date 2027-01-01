@@ -11,6 +11,7 @@ defmodule Pulsar.Consumer.Decoder do
   alias Pulsar.Consumer.ChunkedMessageContext
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Metadata
 
   require Logger
 
@@ -410,7 +411,7 @@ defmodule Pulsar.Consumer.Decoder do
   # count towards the entry, so keep their ids and the original indexes of the messages we deliver.
   defp parse_batch_messages(<<size::32, metadata::bytes-size(size), data::binary>>, batch, index, messages, skipped)
        when index < batch.id.batch_size do
-    with {:ok, %{payload_size: payload_size} = single} <- Protocol.decode_single_metadata(metadata),
+    with {:ok, %{payload_size: payload_size} = single} <- Metadata.decode_single(metadata),
          <<payload::bytes-size(^payload_size), rest::binary>> <- data do
       id = %{batch.id | batch_index: index}
 

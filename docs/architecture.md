@@ -220,8 +220,9 @@ workers and the stable root remain. A callback that wants the whole resource sto
 the notification to a process that can call the facade.
 
 Producer publishing resolves the logical root, selects a partition, and sends through
-that partition's worker. Consumer workers receive broker messages and invoke the configured
-`Pulsar.Consumer.Callback` in the worker process.
+that partition's worker. The calling process encodes the options of its message, such as its key and
+properties, and the worker adds what only it knows, such as the sequence id. Consumer workers
+receive broker messages and invoke the configured `Pulsar.Consumer.Callback` in the worker process.
 
 ## Partitioned and Non-Partitioned Resources
 
@@ -404,7 +405,7 @@ the router took them in.
 
 The router then tells the controller, which removes the sealed segment. The router can route to
 a new segment as soon as its worker starts. The worker holds those sends until it first
-registers, and only then encodes them: the broker's answer says which sequence id comes next,
+registers, and only then numbers them: the broker's answer says which sequence id comes next,
 which a worker restarted under the same producer name cannot know before. A sealed segment's
 worker that registers finds the segment terminated and waits to be told. A router that restarts is sent the layout again: it tells every
 sealed segment in the tree to hand back, so that each is removed. The sends it was holding are

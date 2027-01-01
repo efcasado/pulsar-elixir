@@ -8,7 +8,7 @@ defmodule Pulsar.MixProject do
 
     [
       app: :pulsar,
-      version: "4.0.0",
+      version: "4.1.3",
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: elixirc_paths(Mix.env()),
@@ -25,6 +25,9 @@ defmodule Pulsar.MixProject do
       source_url: "https://github.com/efcasado/pulsar-elixir",
       docs: [
         main: "Pulsar",
+        logo: "brand/svg/symbol.svg",
+        favicon: "brand/favicon/favicon.svg",
+        assets: %{"brand/svg" => "brand/svg"},
         extras: [
           "README.md",
           "CHANGELOG.md",
@@ -111,7 +114,7 @@ defmodule Pulsar.MixProject do
       {:nimble_lz4, "~> 1.1"},
       {:nimble_options, "~> 1.1"},
       {:oauth2, "~> 2.1"},
-      {:protobuf, github: "efcasado/protobuf", ref: "f2275d3562ec5cf97311f8700506da7999278be1"},
+      {:protobuf, github: "efcasado/protobuf", ref: "7a82359da7e68f0cdca6c6e08d70dc127de08bdc"},
       {:snappyer, "~> 1.2"},
       {:telemetry, "~> 1.0"},
       {:uniq, "~> 0.6.2"},
@@ -141,7 +144,7 @@ defmodule Pulsar.MixProject do
   defp package do
     [
       name: "pulsar_elixir",
-      files: ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md),
+      files: ~w(lib brand/svg brand/favicon/favicon.svg .formatter.exs mix.exs README.md LICENSE CHANGELOG.md),
       licenses: ~w(MIT),
       links: %{
         "GitHub" => "https://github.com/efcasado/pulsar-elixir",

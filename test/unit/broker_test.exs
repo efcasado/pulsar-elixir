@@ -99,9 +99,22 @@ defmodule Pulsar.BrokerTest do
   test "a queued delivery does not retain a large split frame for another consumer" do
     command = %Proto.CommandMessage{consumer_id: 1, message_id: %Proto.MessageIdData{ledgerId: 1, entryId: 1}}
     metadata = %Proto.MessageMetadata{producer_name: "p", sequence_id: 1, publish_time: 1}
-    large = IO.iodata_to_binary(Protocol.encode(%{command | consumer_id: 2}, metadata, :binary.copy("x", 1_000_000)))
+
+    large =
+      IO.iodata_to_binary(
+        Protocol.encode(
+          %{command | consumer_id: 2},
+          Proto.MessageMetadata.encode(metadata),
+          :binary.copy("x", 1_000_000)
+        )
+      )
+
     properties = for i <- 1..10, do: %Proto.KeyValue{key: "k#{i}", value: String.duplicate("x", 48)}
-    small = IO.iodata_to_binary(Protocol.encode(command, %{metadata | properties: properties}, "hi"))
+
+    small =
+      IO.iodata_to_binary(
+        Protocol.encode(command, Proto.MessageMetadata.encode(%{metadata | properties: properties}), "hi")
+      )
 
     <<head::binary-size(1_000_000), tail::binary>> = large
     assert {:ok, [], buffer} = Protocol.decode_stream(<<>>, head)
@@ -136,6 +149,34 @@ defmodule Pulsar.BrokerTest do
 
     assert {:keep_state, _broker, actions} = Broker.connected(:info, {:tcp, :new_socket, ping}, reconnected)
     assert [{:next_event, :internal, {:command, %Proto.CommandPing{}}}] = actions
+  end
+
+  test "hands a producer the receipts that follow one another in one message, in order with the rest" do
+    message_id = %Proto.MessageIdData{ledgerId: 1, entryId: 2}
+    receipt = &%Proto.CommandSendReceipt{producer_id: &1, sequence_id: &2, message_id: message_id}
+    error = %Proto.CommandSendError{producer_id: 1, sequence_id: 3, error: :PersistenceError, message: "failed"}
+    commands = [receipt.(1, 1), receipt.(1, 2), error, receipt.(1, 4), receipt.(2, 1), receipt.(1, 5)]
+    read = commands |> Enum.map(&Protocol.encode/1) |> IO.iodata_to_binary()
+
+    connection = self()
+    other = spawn_link(fn -> receive(do: (message -> send(connection, {:other, message}))) end)
+    registrations = %{1 => {:producer, self(), make_ref()}, 2 => {:producer, other, make_ref()}}
+    broker = %Broker{socket: :socket, registrations: registrations}
+
+    assert {:keep_state, broker, events} = Broker.connected(:info, {:tcp, :socket, read}, broker)
+    for {:next_event, :internal, event} <- events, do: Broker.connected(:internal, event, broker)
+
+    assert_receive {:other, {:send_receipts, others}}
+    assert others == [receipt.(2, 1)]
+
+    assert Process.info(self(), :messages) ==
+             {:messages,
+              [
+                {:send_receipts, [receipt.(1, 1), receipt.(1, 2)]},
+                {:send_error, error, connection},
+                {:send_receipts, [receipt.(1, 4)]},
+                {:send_receipts, [receipt.(1, 5)]}
+              ]}
   end
 
   test "writes a frame it is given as it is" do

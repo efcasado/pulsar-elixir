@@ -72,7 +72,7 @@ defmodule Pulsar.Producer.BatchTest do
 
     test "leaves each message its own sequence id, event time and properties", %{state: state} do
       state = %{state | sequence_id: 6}
-      flush(state, [[event_time: ~U[2030-01-01 00:00:00Z], properties: %{"a" => 1}], [event_time: 5]])
+      flush(state, [[event_time: 1_893_456_000_000, properties: %{"a" => 1}], [event_time: 5]])
 
       assert [entry] = published()
       assert [{first, "msg-0"}, {second, "msg-1"}] = messages_in_batch(entry.payload)
@@ -81,7 +81,7 @@ defmodule Pulsar.Producer.BatchTest do
       assert {second.sequence_id, second.event_time, second.properties} == {8, 5, []}
     end
 
-    test "encodes each message's metadata as protobuf does", %{state: state} do
+    test "gives each message the metadata protobuf reads from its options", %{state: state} do
       long = String.duplicate("é", 100)
 
       sends =
@@ -101,37 +101,22 @@ defmodule Pulsar.Producer.BatchTest do
       assert [entry] = published()
 
       expected =
-        for {opts, index} <- Enum.with_index(sends), into: <<>> do
+        for {opts, index} <- Enum.with_index(sends) do
           payload = "msg-#{index}"
 
-          metadata =
-            Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
-              payload_size: byte_size(payload),
-              partition_key: opts[:partition_key],
-              ordering_key: opts[:ordering_key],
-              properties: Protocol.to_key_value_list(opts[:properties]),
-              event_time: opts[:event_time],
-              sequence_id: index + 1
-            })
+          metadata = %Binary.SingleMessageMetadata{
+            payload_size: byte_size(payload),
+            partition_key: opts[:partition_key],
+            ordering_key: opts[:ordering_key],
+            properties: Protocol.to_key_value_list(opts[:properties]),
+            event_time: opts[:event_time] || 0,
+            sequence_id: index + 1
+          }
 
-          <<byte_size(metadata)::32, metadata::binary, payload::binary>>
+          {metadata, payload}
         end
 
-      assert entry.payload == expected
-    end
-
-    test "names the option that cannot be encoded", %{state: state} do
-      for {option, value} <- [
-            partition_key: <<255>>,
-            properties: %{<<255>> => "value"},
-            properties: %{"key" => <<255>>},
-            event_time: -1,
-            event_time: 2 ** 64
-          ] do
-        assert_raise Protobuf.EncodeError, ~r/##{option}/, fn -> flush(state, [[{option, value}]]) end
-      end
-
-      assert_raise FunctionClauseError, fn -> flush(state, [[properties: [a: 1]]]) end
+      assert messages_in_batch(entry.payload) == expected
     end
 
     test "carries no entry hashes for a partition", %{state: state} do
@@ -331,7 +316,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       id = %Binary.MessageIdData{ledgerId: 1, entryId: 2}
       receipt = %Binary.CommandSendReceipt{sequence_id: second.command.sequence_id, message_id: id}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert state.pending_messages == 2
       assert_replied(b, {:ok, id})
       assert_replied(d, {:ok, id})
@@ -340,7 +325,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       id = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
       receipt = %Binary.CommandSendReceipt{sequence_id: first.command.sequence_id, message_id: id}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert state.pending_messages == 0
       assert_replied(a, {:ok, id})
       assert_replied(c, {:ok, id})
@@ -351,7 +336,10 @@ defmodule Pulsar.Producer.BatchTest do
 
       {:noreply, state} =
         ProducerState.written(
-          Worker.handle_cast({:send_message, "routed", [], {self(), make_ref()}, taken_at, :new}, state)
+          Worker.handle_cast(
+            {:send_message, "routed", ProducerState.encoded(state), {self(), make_ref()}, taken_at, :new},
+            state
+          )
         )
 
       assert state.batch.started_at == taken_at
@@ -364,7 +352,10 @@ defmodule Pulsar.Producer.BatchTest do
       state =
         for {key, taken_at} <- sends, reduce: state do
           acc ->
-            send = {:send_message, "routed", [partition_key: key], {self(), make_ref()}, taken_at, :new}
+            send =
+              {:send_message, "routed", ProducerState.encoded(acc, partition_key: key), {self(), make_ref()}, taken_at,
+               :new}
+
             {:noreply, next} = Worker.handle_cast(send, acc)
             next
         end
@@ -503,7 +494,7 @@ defmodule Pulsar.Producer.BatchTest do
       assert state.pending_messages == 1
       assert [batch] = published()
       receipt = %Binary.CommandSendReceipt{sequence_id: batch.command.sequence_id, message_id: %Binary.MessageIdData{}}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert_replied(first, {:ok, receipt.message_id})
       assert state.pending_messages == 0
     end
@@ -538,7 +529,7 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   defp send_message(state, payload, opts, from \\ {self(), make_ref()}) do
-    ProducerState.written(Worker.handle_cast({:send_message, payload, opts, from}, state))
+    ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state, opts), from}, state))
   end
 
   defp key_based(state), do: %{state | batch_builder: :key_based}

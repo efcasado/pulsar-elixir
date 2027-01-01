@@ -3,14 +3,14 @@ defmodule Pulsar.Producer.Batch do
 
   alias Pulsar.Hash
   alias Pulsar.Protocol
-  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Metadata
 
   @type message :: %{
           payload: binary(),
+          # Its options, encoded by Pulsar.Producer.Message.
+          fields: binary(),
           partition_key: String.t() | nil,
           ordering_key: binary() | nil,
-          properties: map() | nil,
-          event_time: integer() | nil,
           taken_at: integer(),
           size: non_neg_integer()
         }
@@ -64,53 +64,25 @@ defmodule Pulsar.Producer.Batch do
   def entry_hash_range(entry), do: entry |> Enum.map(&entry_hash/1) |> Enum.min_max()
 
   @doc """
-  Encodes an entry whose messages, oldest first, take the sequence ids from `sequence_id` on.
-  Returns `metadata` with what describes the entry, and its payload, uncompressed.
+  Encodes the payload of an entry, uncompressed. Its messages, oldest first, take the sequence ids
+  from `sequence_id` on.
   """
-  @spec encode(t(), integer(), Binary.MessageMetadata.t()) :: {Binary.MessageMetadata.t(), iodata()}
-  def encode([{first, _from} | _rest] = entry, sequence_id, metadata) do
-    count = length(entry)
-
+  @spec encode(t(), integer()) :: iodata()
+  def encode(entry, sequence_id) do
     payload = encode_messages(entry, sequence_id)
 
     # A pending batch can outlive every caller. Copy the entry once if a slice would pin a large binary.
-    payload =
-      if Enum.any?(entry, fn {message, _from} -> Protocol.large_parent?(message.payload) end),
-        do: IO.iodata_to_binary(payload),
-        else: payload
-
-    metadata = %{
-      metadata
-      | sequence_id: sequence_id,
-        # Advertising only the first id repeats the ids consumers see and leaves the broker's
-        # high-water mark short of what was handed out.
-        highest_sequence_id: sequence_id + count - 1,
-        num_messages_in_batch: count,
-        uncompressed_size: IO.iodata_length(payload),
-        # Key_Shared reads the sticky key off the entry rather than the messages inside it, and
-        # invents one per entry when it finds none, scattering a key across consumers.
-        partition_key: first.partition_key,
-        ordering_key: first.ordering_key
-    }
-
-    {metadata, payload}
+    if Enum.any?(entry, fn {message, _from} -> Protocol.large_parent?(message.payload) end),
+      do: IO.iodata_to_binary(payload),
+      else: payload
   end
 
   defp encode_messages([], _sequence_id), do: []
 
   defp encode_messages([{message, _from} | rest], sequence_id) do
-    metadata = encode_metadata(message, sequence_id)
-    [<<byte_size(metadata)::32, metadata::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
-  end
-
-  defp encode_metadata(message, sequence_id) do
-    Binary.SingleMessageMetadata.encode(%Binary.SingleMessageMetadata{
-      payload_size: message.size,
-      partition_key: message.partition_key,
-      ordering_key: message.ordering_key,
-      properties: Protocol.to_key_value_list(message.properties),
-      event_time: message.event_time,
-      sequence_id: sequence_id
-    })
+    [
+      Metadata.encode_single(message.fields, message.size, sequence_id),
+      message.payload | encode_messages(rest, sequence_id + 1)
+    ]
   end
 end

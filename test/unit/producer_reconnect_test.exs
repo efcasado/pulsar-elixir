@@ -117,7 +117,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       # Still on its way when the error came, and reaching it while it registers: a send the broker
       # did store, which it answers rather than send again.
-      send(self(), {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      send(self(), {:send_receipts, [%Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}]})
       _state = registered(state, ctx.broker)
       refute_received {:broker_request, %Binary.CommandCloseProducer{}}
       assert_replied(stored, {:ok, message_id()})
@@ -133,7 +133,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, left}, state)
-      send(left, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      send(left, {:send_receipts, [%Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}]})
       _state = registered(state, ctx.broker)
 
       producer_id = state.producer_id
@@ -158,7 +158,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
-      send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      send(broker, {:send_receipts, [%Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}]})
       {held, state} = send_message(state, "held")
       assert {:noreply, %{phase: {:fenced, ^fence}}} = Worker.handle_info({:retry_register, 0}, state)
 
@@ -178,7 +178,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
       error = %Binary.CommandSendError{sequence_id: failed_id, error: :PersistenceError, message: "storage down"}
       {:noreply, state} = Worker.handle_info({:send_error, error, broker}, state)
-      send(broker, {:send_receipt, %Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}})
+      send(broker, {:send_receipts, [%Binary.CommandSendReceipt{sequence_id: stored_id, message_id: message_id()}]})
       {:noreply, state} = Worker.handle_info({:retry_register, 0}, state)
       _state = registered(state, ctx.broker)
 
@@ -261,23 +261,20 @@ defmodule Pulsar.Producer.ReconnectTest do
 
     test "a partial batch and a waiting send release large parent binaries on disconnect", ctx do
       payload = binary_part(:binary.copy("x", 4_000_000), 100, 1024)
-      opts = [partition_key: payload, properties: %{payload => [payload, [payload]]}]
-      send = {:send_message, payload, opts, {self(), make_ref()}}
+      opts = [partition_key: payload, ordering_key: payload]
       state = %{ctx.state | batch_enabled: true, send_timeout: false}
+      send = {:send_message, payload, ProducerState.encoded(state, opts), {self(), make_ref()}}
       {:noreply, state} = Worker.handle_cast(send, state)
       state = disconnect(state, ctx.broker)
       {:noreply, state} = Worker.handle_cast(send, state)
 
       assert [{message, _from}] = state.batch.messages
-      assert [{waiting, waiting_opts, _from, _taken_at}] = state.waiting
+      assert [{waiting, metadata, _from, _taken_at}] = state.waiting
 
-      for {body, fields} <- [{message.payload, message}, {waiting, waiting_opts}] do
-        assert [{key, [value, [nested]]}] = Map.to_list(fields[:properties])
-
-        for part <- [body, fields[:partition_key], key, value, nested] do
-          assert part == payload
-          assert :binary.referenced_byte_size(part) == byte_size(payload)
-        end
+      for {body, keys} <- [{message.payload, message}, {waiting, metadata}],
+          part <- [body, keys.partition_key, keys.ordering_key] do
+        assert part == payload
+        assert :binary.referenced_byte_size(part) == byte_size(payload)
       end
     end
 
@@ -622,7 +619,10 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   defp send_message(state, payload) do
     from = {self(), make_ref()}
-    {:noreply, state} = ProducerState.written(Worker.handle_cast({:send_message, payload, [], from}, state))
+
+    {:noreply, state} =
+      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.encoded(state), from}, state))
+
     {from, state}
   end
 
@@ -645,7 +645,7 @@ defmodule Pulsar.Producer.ReconnectTest do
 
   defp receipt(state, sequence_id) do
     receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id()}
-    {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+    {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
     state
   end
 

@@ -4,6 +4,7 @@ defmodule Pulsar.ProtocolTest do
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
   alias Pulsar.Protocol.Binary.Pulsar.Proto.BaseCommand
+  alias Pulsar.Protocol.Metadata
 
   @magic_message 0x0E01
   @magic_broker_entry 0x0E02
@@ -231,7 +232,7 @@ defmodule Pulsar.ProtocolTest do
             meta <- [metadata, %{metadata | partition_key: "key"}, %{metadata | schema_version: nil}] do
           encoded = BaseCommand.encode(%BaseCommand{type: :SEND, send: send})
           expected = raw_message_frame(encoded, Binary.MessageMetadata.encode(meta), ctx.payload)
-          assert IO.iodata_to_binary(Protocol.encode(send, meta, ctx.payload)) == expected
+          assert IO.iodata_to_binary(Protocol.encode(send, Binary.MessageMetadata.encode(meta), ctx.payload)) == expected
         end
       end
     end
@@ -267,13 +268,13 @@ defmodule Pulsar.ProtocolTest do
             ] do
           encoded = BaseCommand.encode(%BaseCommand{type: :SEND, send: send})
           expected = raw_message_frame(encoded, Binary.MessageMetadata.encode(meta), ctx.payload)
-          assert IO.iodata_to_binary(Protocol.encode_batch(send, meta, ctx.payload)) == expected
+          assert IO.iodata_to_binary(Protocol.encode(send, Binary.MessageMetadata.encode(meta), ctx.payload)) == expected
         end
       end
     end
 
     test "lays out command, magic, checksum, metadata and payload", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, ctx.payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), ctx.payload))
 
       assert <<total_size::32, command_size::32, command::bytes-size(command_size), @magic_message::16, _checksum::32,
                metadata_size::32, metadata::bytes-size(metadata_size), payload::binary>> = frame
@@ -285,14 +286,17 @@ defmodule Pulsar.ProtocolTest do
     end
 
     test "carries is_chunk, which no consumer-facing struct exposes", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode(%{ctx.command | is_chunk: true}, ctx.metadata, ctx.payload))
+      frame =
+        IO.iodata_to_binary(
+          Protocol.encode(%{ctx.command | is_chunk: true}, Binary.MessageMetadata.encode(ctx.metadata), ctx.payload)
+        )
 
       assert {:ok, {command, _metadata, _payload, nil}} = Protocol.decode(frame)
       assert command.is_chunk
     end
 
     test "checksum covers the metadata size, metadata and payload", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, ctx.payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), ctx.payload))
 
       <<_total_size::32, command_size::32, _command::bytes-size(command_size), @magic_message::16, checksum::32,
         checksummed::binary>> = frame
@@ -301,7 +305,7 @@ defmodule Pulsar.ProtocolTest do
     end
 
     test "round-trips through decode/1", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, ctx.payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), ctx.payload))
 
       assert {:ok, {command, metadata, payload, nil}} = Protocol.decode(frame)
       assert command == ctx.command
@@ -310,7 +314,8 @@ defmodule Pulsar.ProtocolTest do
     end
 
     test "preserves an explicit one-message batch marker", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode_batch(ctx.command, ctx.metadata, ctx.payload))
+      metadata = Binary.MessageMetadata.encode(ctx.metadata) <> Metadata.encode(num_messages_in_batch: 1)
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, metadata, ctx.payload))
 
       assert {:ok, {_command, metadata, _payload, nil}} = Protocol.decode(frame)
       assert metadata.num_messages_in_batch == 1
@@ -318,7 +323,7 @@ defmodule Pulsar.ProtocolTest do
 
     test "does not mistake the batch count's tag byte in another field for the count", ctx do
       metadata = %{ctx.metadata | producer_name: "X"}
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, metadata, ctx.payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(metadata), ctx.payload))
 
       assert {:ok, {_command, decoded, _payload, nil}} = Protocol.decode(frame)
       assert decoded == %{metadata | num_messages_in_batch: 0}
@@ -326,7 +331,7 @@ defmodule Pulsar.ProtocolTest do
 
     test "preserves a non-default batch count and the rest of the metadata", ctx do
       metadata = %{ctx.metadata | num_messages_in_batch: 100, partition_key: "key"}
-      frame = IO.iodata_to_binary(Protocol.encode_batch(ctx.command, metadata, ctx.payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(metadata), ctx.payload))
 
       assert {:ok, {_command, ^metadata, _payload, nil}} = Protocol.decode(frame)
     end
@@ -334,20 +339,22 @@ defmodule Pulsar.ProtocolTest do
     test "frames a payload in pieces as it does the whole", ctx do
       pieces = [["hel", "lo"], " ", [["world"]]]
 
-      frame = Protocol.encode(ctx.command, ctx.metadata, pieces)
+      frame = Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), pieces)
       assert [_header, ^pieces] = frame
-      assert IO.iodata_to_binary(frame) == IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, ctx.payload))
+
+      assert IO.iodata_to_binary(frame) ==
+               IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), ctx.payload))
     end
 
     test "handles an empty payload", ctx do
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, ""))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), ""))
 
       assert {:ok, {_command, _metadata, "", nil}} = Protocol.decode(frame)
     end
 
     test "handles a payload large enough to need multi-byte varints", ctx do
       payload = :binary.copy("x", 100_000)
-      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, ctx.metadata, payload))
+      frame = IO.iodata_to_binary(Protocol.encode(ctx.command, Binary.MessageMetadata.encode(ctx.metadata), payload))
 
       assert {:ok, {_command, _metadata, ^payload, nil}} = Protocol.decode(frame)
     end

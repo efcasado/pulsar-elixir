@@ -12,6 +12,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
   alias Pulsar.Test.Support.BrokerStub
   alias Pulsar.Test.Support.Delivery
   alias Pulsar.Test.Support.Flow
+  alias Pulsar.Test.Support.ProducerRoot
 
   defmodule Callback do
     @moduledoc false
@@ -73,9 +74,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     end
   end
 
-  # Stands in for the dead letter producer. `Pulsar.Producer.send/3` routes a bare pid through
-  # `Topology.kind/1`, which calls anything that is not a supervisor a worker,
-  # so answering `{:send_message, ...}` is all it takes to be one.
+  # Stands in for the dead letter producer's worker.
   defmodule DeadLetterProducer do
     @moduledoc false
     use GenServer
@@ -86,7 +85,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
     def init(state), do: {:ok, state}
 
     @impl true
-    def handle_cast({:send_message, payload, _opts, from}, {refuse, notify_pid} = state) do
+    def handle_cast({:send_message, payload, _metadata, from}, {refuse, notify_pid} = state) do
       if payload in refuse do
         GenServer.reply(from, {:error, :message_too_large})
       else
@@ -1070,7 +1069,7 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
     test "acknowledges nothing when the dead letter producer has gone" do
       state = diverting_state()
-      :ok = stop_supervised(DeadLetterProducer)
+      :ok = stop_supervised(ProducerRoot)
 
       error = assert_raise MatchError, fn -> deliver(state, ["a"], redelivery_count: 1) end
 
@@ -1170,7 +1169,8 @@ defmodule Pulsar.Consumer.BatchAckTest do
 
   # A consumer whose dead letter producer is the stub above, past its redelivery limit.
   defp diverting_state(opts \\ []) do
-    producer = start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self()}})
+    worker = start_supervised!({DeadLetterProducer, {Keyword.get(opts, :refuse, []), self()}})
+    producer = start_supervised!({ProducerRoot, worker})
     table = :ets.new(:dead_letter, [:set, :protected])
     :ets.insert(table, {:producer, producer})
     dead_letter = %DeadLetter{topic: "dlq", subscription: "order-service", max_redelivery: 1, table: table}

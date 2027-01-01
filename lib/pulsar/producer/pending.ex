@@ -7,6 +7,7 @@ defmodule Pulsar.Producer.Pending do
 
   alias Pulsar.Producer.Batch
   alias Pulsar.Producer.Chunk
+  alias Pulsar.Producer.Message
   alias Pulsar.Protocol
   alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
 
@@ -28,26 +29,18 @@ defmodule Pulsar.Producer.Pending do
 
   @type entries :: %{optional(integer()) => t()}
 
-  # A send held for a segment or a new connection can wait indefinitely. Its keys and
-  # properties can be slices of the same input as its payload.
-  @spec detach_send(binary(), keyword()) :: {binary(), keyword()}
-  def detach_send(payload, opts), do: {Protocol.detach(payload), Enum.map(opts, &detach_field/1)}
+  # A send held for a segment or a new connection can wait indefinitely. Its keys can be slices of
+  # the same input as its payload.
+  @spec detach_send(binary(), Message.t()) :: {binary(), Message.t()}
+  def detach_send(payload, metadata), do: {Protocol.detach(payload), Map.new(metadata, &detach_field/1)}
 
   @spec detach_batch(Batch.t()) :: Batch.t()
   def detach_batch(messages) do
     for {message, from} <- messages, do: {Map.new(message, &detach_field/1), from}
   end
 
-  defp detach_field({:properties, properties}) when is_non_struct_map(properties) do
-    {:properties, Map.new(properties, fn {key, value} -> {detach_property(key), detach_property(value)} end)}
-  end
-
   defp detach_field({key, value}) when is_binary(value), do: {key, Protocol.detach(value)}
   defp detach_field(field), do: field
-
-  defp detach_property(value) when is_binary(value), do: Protocol.detach(value)
-  defp detach_property([head | tail]), do: [detach_property(head) | detach_property(tail)]
-  defp detach_property(value), do: value
 
   @doc """
   Records the broker's receipt for `sequence_id`.
