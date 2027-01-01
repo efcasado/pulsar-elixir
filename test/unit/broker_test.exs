@@ -144,6 +144,34 @@ defmodule Pulsar.BrokerTest do
     assert [{:next_event, :internal, {:command, %Proto.CommandPing{}}}] = actions
   end
 
+  test "hands a producer the receipts that follow one another in one message, in order with the rest" do
+    message_id = %Proto.MessageIdData{ledgerId: 1, entryId: 2}
+    receipt = &%Proto.CommandSendReceipt{producer_id: &1, sequence_id: &2, message_id: message_id}
+    error = %Proto.CommandSendError{producer_id: 1, sequence_id: 3, error: :PersistenceError, message: "failed"}
+    commands = [receipt.(1, 1), receipt.(1, 2), error, receipt.(1, 4), receipt.(2, 1), receipt.(1, 5)]
+    read = commands |> Enum.map(&Protocol.encode/1) |> IO.iodata_to_binary()
+
+    connection = self()
+    other = spawn_link(fn -> receive(do: (message -> send(connection, {:other, message}))) end)
+    registrations = %{1 => {:producer, self(), make_ref()}, 2 => {:producer, other, make_ref()}}
+    broker = %Broker{socket: :socket, registrations: registrations}
+
+    assert {:keep_state, broker, events} = Broker.connected(:info, {:tcp, :socket, read}, broker)
+    for {:next_event, :internal, event} <- events, do: Broker.connected(:internal, event, broker)
+
+    assert_receive {:other, {:send_receipts, others}}
+    assert others == [receipt.(2, 1)]
+
+    assert Process.info(self(), :messages) ==
+             {:messages,
+              [
+                {:send_receipts, [receipt.(1, 1), receipt.(1, 2)]},
+                {:send_error, error, connection},
+                {:send_receipts, [receipt.(1, 4)]},
+                {:send_receipts, [receipt.(1, 5)]}
+              ]}
+  end
+
   test "writes a frame it is given as it is" do
     {client, server} = socket_pair()
     frame = Protocol.encode(%Proto.CommandAck{consumer_id: 1, ack_type: :Individual, message_id: []})

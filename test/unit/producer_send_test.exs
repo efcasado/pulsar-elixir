@@ -2,6 +2,7 @@ defmodule Pulsar.Producer.SendTest do
   @moduledoc false
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog, only: [with_log: 1]
   import Pulsar.Test.Support.BrokerStub, only: [published: 0]
 
   alias Pulsar.Producer.Worker
@@ -61,6 +62,35 @@ defmodule Pulsar.Producer.SendTest do
       assert_received {^sent, ^ref, %{chunk_id: ^chunk_id, chunk_size: ^chunk_size},
                        %{producer_name: ^name, uuid: ^uuid, sequence_id: ^sequence_id}}
     end
+  end
+
+  test "answers each send from the receipts that came together, whatever each one says", ctx do
+    {whole, state} = send_message(ctx.state, "a")
+    {discarded, state} = send_message(state, "b")
+    {chunked, state} = send_message(%{state | chunking_enabled: true, max_message_size: 8}, String.duplicate("x", 16))
+    {waiting, state} = send_message(state, "c")
+
+    unpersisted = %Binary.MessageIdData{ledgerId: 2 ** 64 - 1, entryId: 2 ** 64 - 1}
+
+    receipts =
+      for {sequence_id, message_id} <- [
+            {1, message_id(1)},
+            {2, unpersisted},
+            {99, message_id(99)},
+            {3, message_id(3)},
+            {4, message_id(4)}
+          ],
+          do: %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id}
+
+    {{:noreply, state}, _log} = with_log(fn -> Worker.handle_info({:send_receipts, receipts}, state) end)
+
+    assert_replied(whole, {:ok, message_id(1)})
+    assert_replied(discarded, {:ok, :deduplicated})
+    {_pid, tag} = chunked
+    assert_received {^tag, {:ok, %{num_chunks: 2}}}
+    {_pid, tag} = waiting
+    refute_received {^tag, _reply}
+    assert {state.pending_messages, Map.keys(state.pending_frames)} == {1, [5]}
   end
 
   test "describes each message in the metadata it goes out with", ctx do
@@ -143,7 +173,7 @@ defmodule Pulsar.Producer.SendTest do
       [sequence_id] = Map.keys(state.pending_frames)
 
       receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id()}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert_replied(from, {:ok, message_id()})
 
       # The timer still comes due; by then it is carrying nothing.
@@ -313,7 +343,7 @@ defmodule Pulsar.Producer.SendTest do
       [sequence_id] = Map.keys(state.pending_frames)
 
       receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id()}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
 
       send_message(state, "b")
       assert [%{payload: "a"}, %{payload: "b"}] = published()
@@ -338,7 +368,7 @@ defmodule Pulsar.Producer.SendTest do
 
       [sequence_id] = Map.keys(state.pending_frames)
       receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id()}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
 
       assert_replied(from, {:ok, message_id()})
       assert state.pending_messages == 0
@@ -404,7 +434,7 @@ defmodule Pulsar.Producer.SendTest do
 
   defp receipt(state, sequence_id) do
     receipt = %Binary.CommandSendReceipt{sequence_id: sequence_id, message_id: message_id(sequence_id)}
-    {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+    {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
     state
   end
 

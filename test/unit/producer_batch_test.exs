@@ -316,7 +316,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       id = %Binary.MessageIdData{ledgerId: 1, entryId: 2}
       receipt = %Binary.CommandSendReceipt{sequence_id: second.command.sequence_id, message_id: id}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert state.pending_messages == 2
       assert_replied(b, {:ok, id})
       assert_replied(d, {:ok, id})
@@ -325,7 +325,7 @@ defmodule Pulsar.Producer.BatchTest do
 
       id = %Binary.MessageIdData{ledgerId: 1, entryId: 1}
       receipt = %Binary.CommandSendReceipt{sequence_id: first.command.sequence_id, message_id: id}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert state.pending_messages == 0
       assert_replied(a, {:ok, id})
       assert_replied(c, {:ok, id})
@@ -494,7 +494,7 @@ defmodule Pulsar.Producer.BatchTest do
       assert state.pending_messages == 1
       assert [batch] = published()
       receipt = %Binary.CommandSendReceipt{sequence_id: batch.command.sequence_id, message_id: %Binary.MessageIdData{}}
-      {:noreply, state} = Worker.handle_info({:send_receipt, receipt}, state)
+      {:noreply, state} = Worker.handle_info({:send_receipts, [receipt]}, state)
       assert_replied(first, {:ok, receipt.message_id})
       assert state.pending_messages == 0
     end
