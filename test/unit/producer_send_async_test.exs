@@ -292,7 +292,7 @@ defmodule Pulsar.Producer.SendAsyncTest do
 
   defp send_async_to(worker, payload) do
     ref = Process.monitor(worker, alias: :demonitor)
-    GenServer.cast(worker, {:send_message, payload, Message.metadata([], false), {ref, ref}})
+    GenServer.cast(worker, {:send_message, payload, Message.encode(payload, [], false), {ref, ref}})
 
     ref
   end
@@ -308,7 +308,7 @@ defmodule Pulsar.Producer.SendAsyncTest do
 
     {ref,
      ProducerState.written(
-       Worker.handle_cast({:send_message, payload, ProducerState.metadata(state), {self(), ref}}, state)
+       Worker.handle_cast({:send_message, payload, ProducerState.metadata(state, payload), {self(), ref}}, state)
      )}
   end
 end

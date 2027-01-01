@@ -337,7 +337,7 @@ defmodule Pulsar.Producer.BatchTest do
       {:noreply, state} =
         ProducerState.written(
           Worker.handle_cast(
-            {:send_message, "routed", ProducerState.metadata(state), {self(), make_ref()}, taken_at, :new},
+            {:send_message, "routed", ProducerState.metadata(state, "routed"), {self(), make_ref()}, taken_at, :new},
             state
           )
         )
@@ -353,8 +353,8 @@ defmodule Pulsar.Producer.BatchTest do
         for {key, taken_at} <- sends, reduce: state do
           acc ->
             send =
-              {:send_message, "routed", ProducerState.metadata(acc, partition_key: key), {self(), make_ref()}, taken_at,
-               :new}
+              {:send_message, "routed", ProducerState.metadata(acc, "routed", partition_key: key), {self(), make_ref()},
+               taken_at, :new}
 
             {:noreply, next} = Worker.handle_cast(send, acc)
             next
@@ -529,7 +529,7 @@ defmodule Pulsar.Producer.BatchTest do
   end
 
   defp send_message(state, payload, opts, from \\ {self(), make_ref()}) do
-    send = {:send_message, payload, ProducerState.metadata(state, opts), from}
+    send = {:send_message, payload, ProducerState.metadata(state, payload, opts), from}
     ProducerState.written(Worker.handle_cast(send, state))
   end
 

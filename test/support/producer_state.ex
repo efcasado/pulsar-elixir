@@ -21,8 +21,8 @@ defmodule Pulsar.Test.Support.ProducerState do
   end
 
   @doc "The options of a send, as its caller hands them to this worker."
-  @spec metadata(Worker.t(), keyword()) :: Message.t()
-  def metadata(state, opts \\ []), do: opts |> Message.prepare() |> Message.metadata(state.batch_enabled)
+  @spec metadata(Worker.t(), binary(), keyword()) :: Message.t()
+  def metadata(state, payload, opts \\ []), do: Message.encode(payload, Message.prepare(opts), state.batch_enabled)
 
   @doc """
   Performs the write a callback has queued, which a worker does on a message to itself, and returns

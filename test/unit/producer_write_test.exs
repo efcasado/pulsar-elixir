@@ -53,7 +53,10 @@ defmodule Pulsar.Producer.WriteTest do
     state = %{ctx.state | broker_max_message_size: 200, max_pending_messages: 1}
 
     {:noreply, state} =
-      Worker.handle_cast({:send_message, String.duplicate("x", 300), ProducerState.metadata(state), from}, state)
+      Worker.handle_cast(
+        {:send_message, String.duplicate("x", 300), ProducerState.metadata(state, String.duplicate("x", 300)), from},
+        state
+      )
 
     state |> queue("small") |> write()
 
@@ -163,7 +166,7 @@ defmodule Pulsar.Producer.WriteTest do
   # Without the write, which the worker does on a message to itself.
   defp queue(state, payload) do
     {:noreply, state} =
-      Worker.handle_cast({:send_message, payload, ProducerState.metadata(state), {self(), make_ref()}}, state)
+      Worker.handle_cast({:send_message, payload, ProducerState.metadata(state, payload), {self(), make_ref()}}, state)
 
     state
   end

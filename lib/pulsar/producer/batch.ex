@@ -3,11 +3,11 @@ defmodule Pulsar.Producer.Batch do
 
   alias Pulsar.Hash
   alias Pulsar.Protocol
-  alias Pulsar.Protocol.Binary.Pulsar.Proto, as: Binary
+  alias Pulsar.Protocol.Metadata
 
   @type message :: %{
           payload: binary(),
-          metadata: %Binary.SingleMessageMetadata{},
+          options: Pulsar.Producer.Message.t(),
           taken_at: integer(),
           size: non_neg_integer()
         }
@@ -41,7 +41,7 @@ defmodule Pulsar.Producer.Batch do
     |> Enum.map(&Map.fetch!(grouped, &1))
   end
 
-  defp key({message, _from}), do: message.metadata.ordering_key || message.metadata.partition_key
+  defp key({message, _from}), do: message.options.ordering_key || message.options.partition_key
 
   # The number of splits at or below the hash: the splits are the ascending start hashes of every
   # bucket after the first.
@@ -77,9 +77,10 @@ defmodule Pulsar.Producer.Batch do
   defp encode_messages([], _sequence_id), do: []
 
   defp encode_messages([{message, _from} | rest], sequence_id) do
-    metadata =
-      Binary.SingleMessageMetadata.encode(%{message.metadata | payload_size: message.size, sequence_id: sequence_id})
+    options = message.options.encoded
+    position = Metadata.BatchPosition.encode(%Metadata.BatchPosition{sequence_id: sequence_id})
+    size = byte_size(options) + byte_size(position)
 
-    [<<byte_size(metadata)::32, metadata::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
+    [<<size::32, options::binary, position::binary>>, message.payload | encode_messages(rest, sequence_id + 1)]
   end
 end

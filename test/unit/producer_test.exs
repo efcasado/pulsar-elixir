@@ -61,7 +61,7 @@ defmodule Pulsar.ProducerTest do
     test "are encoded by its caller, for a batch only when the producer batches and the send has no delay" do
       opts = [properties: %{"a" => 1}, partition_key: "tenant-1", event_time: 5]
       delayed = [deliver_at_time: 1_900_000_000_000] ++ opts
-      encoded = fn opts, batching? -> {:ok, opts |> Message.prepare() |> Message.metadata(batching?)} end
+      encoded = fn opts, batching? -> {:ok, Message.encode("payload", Message.prepare(opts), batching?)} end
 
       batching = start_echo_topology(batch_enabled: true)
       assert Producer.send(batching, "payload", opts) == encoded.(opts, true)

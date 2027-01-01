@@ -398,7 +398,7 @@ defmodule Pulsar.Producer.SendTest do
   defp cast(state, payload) do
     from = {self(), make_ref()}
 
-    send = {:send_message, payload, ProducerState.metadata(state), from}
+    send = {:send_message, payload, ProducerState.metadata(state, payload), from}
 
     {from, ProducerState.written(Worker.handle_cast(send, state))}
   end
@@ -407,7 +407,9 @@ defmodule Pulsar.Producer.SendTest do
     from = {self(), make_ref()}
 
     {:noreply, new_state} =
-      ProducerState.written(Worker.handle_cast({:send_message, payload, ProducerState.metadata(state), from}, state))
+      ProducerState.written(
+        Worker.handle_cast({:send_message, payload, ProducerState.metadata(state, payload), from}, state)
+      )
 
     {from, new_state}
   end

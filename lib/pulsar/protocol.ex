@@ -77,7 +77,7 @@ defmodule Pulsar.Protocol do
   Frames a command for the wire.
 
   A `CommandSend` also carries message metadata and a payload, which are framed after the command
-  and covered by a CRC32C checksum.
+  and covered by a CRC32C checksum. `options` is the part of the metadata that is encoded already.
   """
   @spec encode(struct()) :: binary()
   def encode(command) do
@@ -85,18 +85,18 @@ defmodule Pulsar.Protocol do
     <<4 + byte_size(command)::32, byte_size(command)::32, command::binary>>
   end
 
-  @spec encode(struct(), Binary.MessageMetadata.t(), iodata()) :: iodata()
-  def encode(command_send, metadata, payload) do
+  @spec encode(struct(), struct(), binary(), iodata()) :: iodata()
+  def encode(command_send, %module{} = metadata, options \\ <<>>, payload) do
     command = encode_base_command(command_send)
-    metadata = Binary.MessageMetadata.encode(metadata)
-    metadata_size = byte_size(metadata)
-    checksummed = [<<metadata_size::32>>, metadata, payload]
+    metadata = module.encode(metadata)
+    metadata_size = byte_size(metadata) + byte_size(options)
+    checksummed = [<<metadata_size::32>>, metadata, options, payload]
     checksum = :crc32cer.nif_iolist(checksummed)
     total_size = 4 + byte_size(command) + 6 + IO.iodata_length(checksummed)
 
     header =
       <<total_size::32, byte_size(command)::32, command::binary, @magic_crc32c::16, checksum::32, metadata_size::32,
-        metadata::binary>>
+        metadata::binary, options::binary>>
 
     [header, payload]
   end
